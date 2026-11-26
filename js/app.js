@@ -260,13 +260,25 @@
   const BRIDGE_PORT = cfg.port || 4318;
 
   /* ============================================================================
-     EDGE STORE & DEVICE PAIRING (v31)
+     EDGE STORE & DEVICE PAIRING (v32)
      The store lives on the THEO Edge relay Worker. No key ships in this public page: each owner device is paired
      once (6-digit code from THEO on the PC, or automatically when THEO Remote is already paired in this browser)
      and keeps a store key derived from the edge access key. Staff task links never need a key.
      ============================================================================ */
   const PAIR_STORE_KEY = 'theo_cmd_store_key_v1';
   const THEO_REMOTE_PREFS_KEY = 'theo_remote_prefs_v1';
+  const CF_PLANNER_MIGRATE_URL = 'https://planner.husseinbdeir.workers.dev/';
+  const PLANNER_MIGRATE_META_KEY = 'theo_cmd_migrated_from_v1';
+  const PLANNER_THEME_KEY = 'theo_cmd_theme_v2';
+  const PLANNER_MIGRATE_ALLOWLIST = new Set([
+    PAIR_STORE_KEY,
+    STORAGE_KEY,
+    NOTIF_PREFS_KEY,
+    NOTIF_INBOX_KEY,
+    NOTIF_CHECKED_KEY,
+    PLANNER_THEME_KEY,
+    PUSH_BANNER_DISMISSED_KEY
+  ]);
 
   function sha256HexSync(text) {
     const K = [
@@ -435,6 +447,264 @@
   function updatePairBannerState() {
     const banner = document.getElementById('planner-pair-banner');
     if (banner) banner.hidden = Boolean(CLOUD_KEY);
+  }
+
+  function isPlannerOldGithubOrigin() {
+    try {
+      return typeof location !== 'undefined' && location.hostname === 'husseinbdeir.github.io';
+    } catch {
+      return false;
+    }
+  }
+
+  function getPlannerMigrationMeta() {
+    try {
+      const parsed = JSON.parse(localStorage.getItem(PLANNER_MIGRATE_META_KEY) || 'null');
+      return parsed && typeof parsed === 'object' && !Array.isArray(parsed) ? parsed : null;
+    } catch {
+      return null;
+    }
+  }
+
+  function savePlannerMigrationMeta(meta) {
+    try {
+      if (!meta) localStorage.removeItem(PLANNER_MIGRATE_META_KEY);
+      else localStorage.setItem(PLANNER_MIGRATE_META_KEY, JSON.stringify(meta));
+    } catch {}
+  }
+
+  function parsePlannerHashMigrationSync() {
+    if (typeof window === 'undefined' || typeof location === 'undefined') return null;
+    const h = String(location.hash || '');
+    if (!h.startsWith('#migrate=')) return null;
+    const rawToken = h.slice(9);
+    try {
+      if (window.history && window.history.replaceState) {
+        window.history.replaceState(null, '', location.pathname + location.search);
+      } else {
+        location.hash = '';
+      }
+    } catch {}
+    if (isPlannerOldGithubOrigin()) return null;
+    if (!rawToken || rawToken.length > 262144) return { ok: false, reason: 'size' };
+    let parsed = null;
+    try {
+      const bytes = b64UrlToU8(rawToken);
+      parsed = JSON.parse(new TextDecoder().decode(bytes));
+    } catch {
+      return { ok: false, reason: 'parse' };
+    }
+    if (
+      !parsed ||
+      typeof parsed !== 'object' ||
+      Array.isArray(parsed) ||
+      parsed.v !== 1 ||
+      parsed.app !== 'planner' ||
+      !parsed.kv ||
+      typeof parsed.kv !== 'object' ||
+      Array.isArray(parsed.kv)
+    ) {
+      return { ok: false, reason: 'schema' };
+    }
+    return { ok: true, payload: parsed };
+  }
+
+  function applyPlannerHashMigration(migRes) {
+    if (!migRes || !migRes.ok || !migRes.payload) return { ok: false, reason: migRes?.reason || 'invalid' };
+    const kv = migRes.payload.kv;
+    let existingPairKey = '';
+    try {
+      existingPairKey = localStorage.getItem(PAIR_STORE_KEY) || '';
+    } catch {}
+    if (isStoreKeyShape(existingPairKey) && kv[PAIR_STORE_KEY] !== existingPairKey) {
+      return { ok: false, reason: 'key-mismatch' };
+    }
+    const importedKeys = [];
+    for (const [k, v] of Object.entries(kv)) {
+      if (
+        typeof k !== 'string' ||
+        k === '__proto__' ||
+        k === 'constructor' ||
+        k === 'prototype' ||
+        !PLANNER_MIGRATE_ALLOWLIST.has(k)
+      ) {
+        continue;
+      }
+      if (v === undefined || v === null) continue;
+      if (k === PAIR_STORE_KEY) {
+        if (typeof v === 'string' && isStoreKeyShape(v) && !isStoreKeyShape(existingPairKey)) {
+          try {
+            localStorage.setItem(PAIR_STORE_KEY, v);
+          } catch {}
+          CLOUD_KEY = v;
+          existingPairKey = v;
+          importedKeys.push(k);
+        }
+      } else if (k === PLANNER_THEME_KEY) {
+        if (v === 'light' || v === 'dark') {
+          try {
+            localStorage.setItem(PLANNER_THEME_KEY, v);
+          } catch {}
+          state.theme = v;
+          importedKeys.push(k);
+        }
+      } else if (k === PUSH_BANNER_DISMISSED_KEY) {
+        if (v === '1') {
+          try {
+            localStorage.setItem(PUSH_BANNER_DISMISSED_KEY, '1');
+          } catch {}
+          state.pushBannerDismissed = true;
+          importedKeys.push(k);
+        }
+      } else if (k === NOTIF_PREFS_KEY) {
+        if (v && typeof v === 'object' && !Array.isArray(v)) {
+          state.notifPrefs = normalizeNotifPrefs(v);
+          try {
+            localStorage.setItem(NOTIF_PREFS_KEY, JSON.stringify(state.notifPrefs));
+          } catch {}
+          importedKeys.push(k);
+        }
+      } else if (k === NOTIF_CHECKED_KEY) {
+        if (Array.isArray(v)) {
+          const merged = new Set([
+            ...(state.checkedNotifKeys || []),
+            ...v.filter((x) => typeof x === 'string' && x.length > 0 && x.length <= 160)
+          ]);
+          state.checkedNotifKeys = Array.from(merged).slice(-250);
+          saveNotificationInboxState();
+          importedKeys.push(k);
+        }
+      } else if (k === NOTIF_INBOX_KEY) {
+        if (Array.isArray(v)) {
+          const safeItems = v
+            .filter((x) => x && typeof x === 'object' && !Array.isArray(x) && (x.id || x.tag))
+            .slice(0, 60)
+            .map((x) => ({
+              id: String(x.id || x.tag).slice(0, 160),
+              tag: String(x.tag || x.id).slice(0, 160),
+              title: String(x.title || 'Planner').slice(0, 200),
+              body: String(x.body || '').slice(0, 500),
+              tab: String(x.tab || 'planning').slice(0, 32),
+              taskId: String(x.taskId || '').slice(0, 80),
+              openPrayer: Boolean(x.openPrayer),
+              url: './',
+              ts: Number(x.ts || Date.now()),
+              checked: Boolean(x.checked)
+            }));
+          const existingMap = new Map((state.notifications || []).map((x) => [x.id || x.tag, x]));
+          for (const item of safeItems) {
+            if (!existingMap.has(item.id)) existingMap.set(item.id, item);
+          }
+          state.notifications = Array.from(existingMap.values()).slice(0, 60);
+          saveNotificationInboxState();
+          importedKeys.push(k);
+        }
+      } else if (k === STORAGE_KEY) {
+        if (v && typeof v === 'object' && !Array.isArray(v)) {
+          mergeIncomingLedger(v, false);
+          saveLocalState();
+          importedKeys.push(k);
+        }
+      }
+    }
+    const oldPushDeviceId =
+      typeof migRes.payload.oldPushDeviceId === 'string'
+        ? migRes.payload.oldPushDeviceId.replace(/[^a-zA-Z0-9_-]/g, '').slice(0, 80)
+        : '';
+    savePlannerMigrationMeta({
+      oldPushDeviceId,
+      pushRetired: !oldPushDeviceId,
+      needsPushPrompt: true,
+      importedCount: importedKeys.length,
+      migratedAt: Date.now()
+    });
+    return { ok: true, oldPushDeviceId, importedKeys };
+  }
+
+  async function buildPlannerMigrationUrl() {
+    saveLocalState();
+    try {
+      await Promise.race([
+        syncAll().catch(() => {}),
+        new Promise((r) => setTimeout(r, 2500))
+      ]);
+    } catch {}
+    const kv = {};
+    try {
+      const pairKey = localStorage.getItem(PAIR_STORE_KEY) || '';
+      if (isStoreKeyShape(pairKey)) kv[PAIR_STORE_KEY] = pairKey;
+    } catch {}
+    try {
+      const themeVal = localStorage.getItem(PLANNER_THEME_KEY);
+      if (themeVal === 'light' || themeVal === 'dark') kv[PLANNER_THEME_KEY] = themeVal;
+    } catch {}
+    try {
+      if (localStorage.getItem(PUSH_BANNER_DISMISSED_KEY) === '1') {
+        kv[PUSH_BANNER_DISMISSED_KEY] = '1';
+      }
+    } catch {}
+    for (const [k, fallbackObj] of [
+      [NOTIF_PREFS_KEY, null],
+      [NOTIF_CHECKED_KEY, null],
+      [NOTIF_INBOX_KEY, null],
+      [STORAGE_KEY, null]
+    ]) {
+      try {
+        const raw = localStorage.getItem(k);
+        if (raw) {
+          const val = JSON.parse(raw);
+          if (val !== null && val !== undefined) kv[k] = val;
+        } else if (fallbackObj) {
+          kv[k] = fallbackObj;
+        }
+      } catch {}
+    }
+    const oldSub = normalizePushSubEntry(getSavedPushSub());
+    const oldPushDeviceId = oldSub ? computeCmdDeviceId(oldSub.endpoint) : '';
+    const encodeObj = (obj) =>
+      u8ToB64Url(new TextEncoder().encode(JSON.stringify(obj)));
+    const payload = { v: 1, app: 'planner', oldPushDeviceId, ts: Date.now(), kv };
+    let encoded = encodeObj(payload);
+    if (encoded.length > 180000) {
+      delete kv[NOTIF_INBOX_KEY];
+      encoded = encodeObj(payload);
+    }
+    if (encoded.length > 180000) {
+      delete kv[NOTIF_CHECKED_KEY];
+      encoded = encodeObj(payload);
+    }
+    if (encoded.length > 240000 && kv[PAIR_STORE_KEY]) {
+      delete kv[STORAGE_KEY];
+      encoded = encodeObj(payload);
+    }
+    return `${CF_PLANNER_MIGRATE_URL}#migrate=${encoded}`;
+  }
+
+  function updateMigrationBannerState() {
+    const banner = document.getElementById('planner-migrate-banner');
+    const copy = document.getElementById('planner-migrate-copy');
+    const btn = document.getElementById('btn-planner-migrate');
+    const dismissBtn = document.getElementById('btn-planner-migrate-dismiss');
+    if (!banner || !copy || !btn) return;
+    if (isPlannerOldGithubOrigin()) {
+      banner.hidden = false;
+      copy.innerHTML = '<strong>Planner moved</strong> to planner.husseinbdeir.workers.dev';
+      btn.textContent = 'Move Now';
+      if (dismissBtn) dismissBtn.hidden = true;
+      return;
+    }
+    const meta = getPlannerMigrationMeta();
+    const pushOn = isThisDevicePushEnabled();
+    if (meta && meta.needsPushPrompt) {
+      banner.hidden = false;
+      copy.innerHTML = pushOn
+        ? '<strong>Moved to Cloudflare</strong> — old GitHub push slot retired'
+        : '<strong>Moved to Cloudflare</strong> — tap to re-enable Push alerts here';
+      btn.textContent = pushOn ? 'Done' : 'Enable Push';
+      if (dismissBtn) dismissBtn.hidden = false;
+      return;
+    }
+    banner.hidden = true;
   }
 
   function todayIso() {
@@ -873,9 +1143,10 @@
       state.dailyScores[iso] = normalizeDayScoreRecord(curRec, iso);
     }
 
-    if (incoming.dailyScores && typeof incoming.dailyScores === 'object') {
+    if (incoming.dailyScores && typeof incoming.dailyScores === 'object' && !Array.isArray(incoming.dailyScores)) {
       for (const [iso, rec] of Object.entries(incoming.dailyScores)) {
-        if (!rec || typeof rec !== 'object') continue;
+        if (!/^\d{4}-\d{2}-\d{2}$/.test(iso)) continue;
+        if (!rec || typeof rec !== 'object' || Array.isArray(rec)) continue;
         const normInc = normalizeDayScoreRecord(rec, iso);
         const cur = state.dailyScores[iso];
         if (!cur || Number(normInc.updatedAt || 0) >= Number(cur.updatedAt || 0)) {
@@ -3169,8 +3440,8 @@
             const isPrayer = Boolean(payload.openPrayer || payload.tab === 'prayers');
             reg.showNotification(payload.title || 'Planner', {
               body: payload.body || '',
-              icon: './icon-192.png?v=31',
-              badge: './icon-192.png?v=31',
+              icon: './icon-192.png?v=32',
+              badge: './icon-192.png?v=32',
               tag: payload.tag || 'theo-cmd-notif',
               renotify: false,
               requireInteraction: Boolean(payload.requireInteraction),
@@ -4084,7 +4355,7 @@
   }
 
   function getDelegationMagicUrl(item) {
-    const base = 'https://husseinbdeir.github.io/planner/';
+    const base = 'https://planner.husseinbdeir.workers.dev/';
     return `${base}?task=${encodeURIComponent(item.id)}&token=${encodeURIComponent(item.taskToken || '')}`;
   }
 
@@ -4334,9 +4605,20 @@
         if (docs.delegated_tasks && typeof docs.delegated_tasks === 'object') {
           mergeDelegatedCloudStatus(docs.delegated_tasks);
         }
+        const migMetaAtStart = getPlannerMigrationMeta();
+        const oldDevToRetire =
+          migMetaAtStart && !migMetaAtStart.pushRetired && migMetaAtStart.oldPushDeviceId
+            ? migMetaAtStart.oldPushDeviceId
+            : '';
         if (docs.push_registry && Array.isArray(docs.push_registry.items)) {
+          if (oldDevToRetire) {
+            docs.push_registry = {
+              ...docs.push_registry,
+              items: docs.push_registry.items.filter((d) => d && d.id !== oldDevToRetire)
+            };
+          }
           state.cloudPushDevices = docs.push_registry.items.filter(
-            (d) => normalizePushSubEntry(d) !== null
+            (d) => normalizePushSubEntry(d) !== null && (!oldDevToRetire || d.id !== oldDevToRetire)
           );
           try {
             localStorage.setItem(CLOUD_PUSH_DEVS_KEY, JSON.stringify(state.cloudPushDevices));
@@ -4348,9 +4630,10 @@
         await scheduleAllActiveTaskCloudPushes(docs).catch(() => {});
         seedUncheckedDueNotifications();
 
-        // Ensure local browser Web Push subscription is also registered in shared push_registry
+        // Ensure local browser Web Push subscription is registered AND retire any old origin device id from push_registry
         const localSub = normalizePushSubEntry(getSavedPushSub());
         let nextPushRegistry = docs.push_registry;
+        let retiredOldDeviceNow = false;
         if (localSub && localSub.endpoint) {
           const rawExisting = Array.isArray(docs.push_registry?.items)
             ? [...docs.push_registry.items]
@@ -4365,9 +4648,10 @@
               (d) => isPlannerSubDevice(d) && curPlat && getDevicePlatformClass(d?.ua) === curPlat
             ) ||
             {};
-          // Keep all non-Planner entries + Planner entries from other platforms; replace any stale Planner entry for this same platform/endpoint
+          // Keep all non-Planner entries + Planner entries from other platforms; replace stale Planner entry for this platform/endpoint and remove migrated oldDevToRetire
           const filteredItems = rawExisting.filter((d) => {
             if (!d) return false;
+            if (oldDevToRetire && d.id === oldDevToRetire) return false;
             const ep = d.endpoint || d.subscription?.endpoint || '';
             if (ep === localSub.endpoint) return false;
             if (isPlannerSubDevice(d) && curPlat && getDevicePlatformClass(d.ua) === curPlat) {
@@ -4400,6 +4684,9 @@
             items: filteredItems,
             updatedAt: new Date().toISOString()
           };
+          if (oldDevToRetire) retiredOldDeviceNow = true;
+        } else if (oldDevToRetire) {
+          retiredOldDeviceNow = true;
         }
 
         updatePushHudState();
@@ -4449,7 +4736,7 @@
           patchPayload.push_registry = nextPushRegistry;
         }
 
-        await fetch(CLOUD_URL, {
+        const patchRes = await fetch(CLOUD_URL, {
           method: 'POST',
           headers: { 'Content-Type': 'text/plain;charset=UTF-8' },
           body: JSON.stringify({
@@ -4460,11 +4747,20 @@
           })
         });
 
-        syncedOk = true;
-        if (syncBtn) syncBtn.hidden = true;
-        if (dot) dot.className = state.bridgeOrigin ? 'sync-dot' : 'sync-dot cloud';
-        if (lbl) lbl.textContent = state.bridgeOrigin ? 'Bridge+Cloud' : 'Cloud Live';
-        requestBackgroundRender();
+        if (patchRes && patchRes.ok) {
+          if (retiredOldDeviceNow) {
+            const latestMeta = getPlannerMigrationMeta();
+            if (latestMeta) {
+              savePlannerMigrationMeta({ ...latestMeta, pushRetired: true });
+              updateMigrationBannerState();
+            }
+          }
+          syncedOk = true;
+          if (syncBtn) syncBtn.hidden = true;
+          if (dot) dot.className = state.bridgeOrigin ? 'sync-dot' : 'sync-dot cloud';
+          if (lbl) lbl.textContent = state.bridgeOrigin ? 'Bridge+Cloud' : 'Cloud Live';
+          requestBackgroundRender();
+        }
       }
     } catch {}
 
@@ -8535,6 +8831,11 @@
       applicationServerKey: b64UrlToU8(VAPID_PUBLIC_B64)
     });
     localStorage.setItem(PUSH_REG_KEY, JSON.stringify(sub.toJSON()));
+    const migMeta = getPlannerMigrationMeta();
+    if (migMeta && migMeta.needsPushPrompt) {
+      savePlannerMigrationMeta({ ...migMeta, needsPushPrompt: false });
+      updateMigrationBannerState();
+    }
     updatePushHudState();
     showToast('🔔 Planner Lock-Screen Web Push Active! Arming Prayers, Tasks & Timers…');
     await syncAll().catch(() => {});
@@ -8578,6 +8879,38 @@
         await subscribeCurrentBrowserPush();
       }
       openNotificationCenterSheet();
+    });
+
+    let migrateInFlight = false;
+    document.getElementById('btn-planner-migrate')?.addEventListener('click', async () => {
+      if (migrateInFlight) return;
+      migrateInFlight = true;
+      const btn = document.getElementById('btn-planner-migrate');
+      if (btn) btn.disabled = true;
+      try {
+        if (isPlannerOldGithubOrigin()) {
+          const target = await buildPlannerMigrationUrl();
+          window.location.href = target;
+          return;
+        }
+        if (!isThisDevicePushEnabled()) {
+          await subscribeCurrentBrowserPush();
+        } else {
+          const meta = getPlannerMigrationMeta();
+          if (meta) savePlannerMigrationMeta({ ...meta, needsPushPrompt: false });
+          updateMigrationBannerState();
+        }
+        renderAll();
+      } finally {
+        migrateInFlight = false;
+        if (btn) btn.disabled = false;
+      }
+    });
+
+    document.getElementById('btn-planner-migrate-dismiss')?.addEventListener('click', () => {
+      const meta = getPlannerMigrationMeta();
+      if (meta) savePlannerMigrationMeta({ ...meta, needsPushPrompt: false });
+      updateMigrationBannerState();
     });
 
     document.getElementById('planner-pair-form')?.addEventListener('submit', async (ev) => {
@@ -10381,6 +10714,7 @@
   }
 
   async function init() {
+    const migRes = parsePlannerHashMigrationSync();
     if (isStandalone()) {
       document.documentElement.classList.add('ios-standalone');
     }
@@ -10411,7 +10745,7 @@
         }
       });
       navigator.serviceWorker
-        .register('./sw.js?v=31', { updateViaCache: 'none' })
+        .register('./sw.js?v=32', { updateViaCache: 'none' })
         .then(async (reg) => {
           reg.update().catch(() => {});
           if (reg.waiting) reg.waiting.postMessage({ type: 'SKIP_WAITING' });
@@ -10446,6 +10780,16 @@
     }
 
     loadLocalState();
+    if (migRes) {
+      const applyRes = migRes.ok ? applyPlannerHashMigration(migRes) : migRes;
+      if (!applyRes.ok) {
+        showToast(
+          applyRes.reason === 'key-mismatch'
+            ? 'Migration skipped: this device is already paired with another key.'
+            : `Migration link could not be imported (${applyRes.reason}). Re-open Planner on GitHub Pages and tap Move Now.`
+        );
+      }
+    }
     seedUncheckedDueNotifications();
 
     const initTab = params.get('tab');
@@ -10521,6 +10865,7 @@
     });
     updatePushHudState();
     updatePairBannerState();
+    updateMigrationBannerState();
     bindOwnerEvents();
     renderAll();
 

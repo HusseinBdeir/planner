@@ -9,13 +9,13 @@
   <meta name="apple-mobile-web-app-title" content="Planner">
   <meta name="description" content="Planner — Executive Planning, Horizon Agenda, BHFIRMS Delegation &amp; Accountability, Daily 100% Score &amp; Shia Prayer Times.">
   <title>Planner — Executive Planning, Delegation, Tasks, Score &amp; Prayer Times</title>
-  <link rel="manifest" href="manifest.json?v=31">
-  <link rel="icon" type="image/svg+xml" href="icon.svg?v=31">
-  <link rel="apple-touch-icon" href="icon-180.png?v=31">
+  <link rel="manifest" href="manifest.json?v=32">
+  <link rel="icon" type="image/svg+xml" href="icon.svg?v=32">
+  <link rel="apple-touch-icon" href="icon-180.png?v=32">
   <link rel="preconnect" href="https://fonts.googleapis.com">
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
   <link href="https://fonts.googleapis.com/css2?family=Archivo:wght@600;700;800&family=Instrument+Sans:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500;600;700&display=swap" rel="stylesheet">
-  <link rel="stylesheet" href="css/command.css?v=31">
+  <link rel="stylesheet" href="css/command.css?v=32">
   <script id="pre">
     (() => {
       try {
@@ -40,7 +40,7 @@
     <!-- Architectural Rev 10 Top HUD Ribbon -->
     <header class="hud-ribbon" id="hud-ribbon">
       <div class="hud-left">
-        <img src="icon.svg?v=31" alt="Planner" class="hud-logo">
+        <img src="icon.svg?v=32" alt="Planner" class="hud-logo">
         <div class="hud-brand-copy">
           <div class="hud-brand-row">
             <span class="hud-brand-name">PLANNER</span>
@@ -168,6 +168,18 @@
       <!-- Subtle 1-Line Smart Context Strip (Only shown when @Assignee or $Hold detected) -->
       <div class="live-advisor-drawer" id="live-advisor-drawer" hidden></div>
 
+      <!-- Origin Migration Banner (GitHub Pages launcher or post-move Push alert confirmation) -->
+      <div class="planner-push-banner" id="planner-migrate-banner" hidden>
+        <div class="planner-push-banner-copy">
+          <svg class="push-banner-svg" viewBox="0 0 18 18" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round"><path d="M3.5 9h11M10.5 5l4 4-4 4"/></svg>
+          <span id="planner-migrate-copy"><strong>Planner moved</strong> to Cloudflare</span>
+        </div>
+        <div class="planner-push-banner-actions">
+          <button type="button" class="planner-push-activate-btn" id="btn-planner-migrate">Move Now</button>
+          <button type="button" class="planner-push-center-btn" id="btn-planner-migrate-dismiss" aria-label="Dismiss migration banner" hidden>✕</button>
+        </div>
+      </div>
+
       <!-- Device Pairing Banner (shown only while this device holds no store key) -->
       <div class="planner-push-banner planner-pair-banner" id="planner-pair-banner" hidden>
         <div class="planner-push-banner-copy">
@@ -259,7 +271,7 @@
   <!-- Toast Stack -->
   <div class="toast-stack" id="toast-stack" aria-live="polite"></div>
 
-  <script src="js/endpoints.js?v=31"></script>
-  <script src="js/app.js?v=31"></script>
+  <script src="js/endpoints.js?v=32"></script>
+  <script src="js/app.js?v=32"></script>
 </body>
 </html>
