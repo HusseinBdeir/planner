@@ -367,7 +367,22 @@ async function main() {
     await runCdpScenario('Planner CDP #migrate=: wrong app schema rejected & hash stripped', { url: `#migrate=${badSchema}` }, async ({ ev }) => {
       assert.equal(await ev('location.hash'), '');
       assert.equal(await ev(`localStorage.getItem('theo_cmd_store_key_v1')`), null);
+      const surfCount = await ev(`document.querySelectorAll('.pwa-status-bar-surface').length`);
+      const surfDisp = await ev(`getComputedStyle(document.querySelector('.pwa-status-bar-surface')).display`);
+      assert.equal(surfCount, 1, 'Planner must render .pwa-status-bar-surface once');
+      assert.equal(surfDisp, 'none', '.pwa-status-bar-surface must stay hidden on non-iOS browsers');
     });
+
+    const cmdIdx = fs.readFileSync(path.join(ROOT, 'index.html'), 'utf8');
+    const cmdCss = fs.readFileSync(path.join(ROOT, 'css', 'command.css'), 'utf8');
+    const cmdSw = fs.readFileSync(path.join(ROOT, 'sw.js'), 'utf8');
+    const cmdMan = fs.readFileSync(path.join(ROOT, 'manifest.json'), 'utf8');
+    const cmdApp = fs.readFileSync(path.join(ROOT, 'js', 'app.js'), 'utf8');
+    assert.ok(cmdSw.includes("const CACHE_NAME = 'bhf-planner-v33';"), 'sw.js must be bumped to bhf-planner-v33');
+    assert.ok(cmdIdx.includes('manifest.json?v=33') && cmdIdx.includes('css/command.css?v=33') && cmdIdx.includes('class="pwa-status-bar-surface"'), 'index.html v33 & status-bar surface mismatch');
+    assert.ok(cmdApp.includes("sw.js?v=33'"), 'js/app.js must register sw.js?v=33');
+    assert.ok(cmdMan.includes('icon-192.png?v=33'), 'manifest.json must reference ?v=33 icons');
+    assert.ok(cmdCss.includes('--ios-pwa-top-clear') && cmdCss.includes('@supports (-webkit-touch-callout: none)'), 'command.css must guard --ios-pwa-top-clear under @supports');
 
     console.log('verify_planner_migration: ALL CDP & WORKER CHECKS PASS');
   } finally {
