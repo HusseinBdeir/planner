@@ -105,7 +105,7 @@ async function main() {
   const appJs = fs.readFileSync(path.join(ROOT, 'js', 'app.js'), 'utf8');
 
   assert.equal(manifest.id, './', 'manifest.id must be ./');
-  assert.ok(sw.includes("CACHE_NAME = 'bhf-planner-v32'"), 'sw.js must be v32');
+  assert.ok(sw.includes("CACHE_NAME = 'bhf-planner-v33'"), 'sw.js must be v33');
   assert.ok(sw.includes("u.hostname === 'planner.husseinbdeir.workers.dev'"), 'isCommandClientUrl must match Cloudflare root host');
   assert.ok(!appJs.includes('https://husseinbdeir.github.io/planner/'), 'delegation URL must point to planner.husseinbdeir.workers.dev');
   assert.ok(appJs.includes("const base = 'https://planner.husseinbdeir.workers.dev/';"), 'getDelegationMagicUrl must use Cloudflare URL');
