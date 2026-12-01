@@ -1,19 +1,19 @@
-/* Planner — Standalone Executive & Personal PWA for Planning, Tasks, Delegation, 100% Score & Shia Prayer Times (Service Worker v34) */
-const CACHE_NAME = 'bhf-planner-v34';
+/* Planner: Standalone Executive & Personal PWA for Planning, Tasks, Delegation, 100% Score & Shia Prayer Times (Service Worker v35) */
+const CACHE_NAME = 'bhf-planner-v35';
 const NAV_CACHE = 'theo-cmd-nav-handoff-v1';
 const PENDING_NAV_URL = './__theo_cmd_pending_nav.json';
 const UNREAD_NOTIFS_URL = './__theo_cmd_unread_notifs.json';
 const APP_SHELL = [
   './',
   './index.html',
-  './css/command.css?v=34',
-  './js/endpoints.js?v=34',
-  './js/app.js?v=34',
-  './manifest.json?v=34',
-  './icon.svg?v=34',
-  './icon-180.png?v=34',
-  './icon-192.png?v=34',
-  './icon-512.png?v=34'
+  './css/command.css?v=35',
+  './js/endpoints.js?v=35',
+  './js/app.js?v=35',
+  './manifest.json?v=35',
+  './icon.svg?v=35',
+  './icon-180.png?v=35',
+  './icon-192.png?v=35',
+  './icon-512.png?v=35'
 ];
 
 self.addEventListener('install', (event) => {
@@ -83,8 +83,8 @@ function buildNotifOptions(d, isRepeat = false) {
   const nav = buildCmdDeepLink(d);
   return {
     body: d.body || 'Tap to open Planner.',
-    icon: './icon-192.png?v=34',
-    badge: './icon-192.png?v=34',
+    icon: './icon-192.png?v=35',
+    badge: './icon-192.png?v=35',
     tag: d.tag || 'theo-cmd-notif',
     renotify: !isRepeat,
     silent: Boolean(isRepeat),

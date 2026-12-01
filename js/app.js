@@ -380,6 +380,17 @@
 
   let CLOUD_KEY = loadPairedStoreKey();
 
+  function hasPairedStoreKey() {
+    if (!isStoreKeyShape(CLOUD_KEY)) {
+      const refreshed = loadPairedStoreKey();
+      if (isStoreKeyShape(refreshed)) {
+        CLOUD_KEY = refreshed;
+        updatePairBannerState();
+      }
+    }
+    return isStoreKeyShape(CLOUD_KEY);
+  }
+
   function decodePairBundleEdgeKey(bundle) {
     try {
       const b64 = String(bundle || '').replace(/-/g, '+').replace(/_/g, '/');
@@ -2345,8 +2356,7 @@
       pDot.style.background = thisArmed ? 'var(--emerald)' : 'var(--brass)';
     }
 
-    const baseTitle = 'Planner — Planning, Tasks, Delegation, Score & Prayer Times';
-    document.title = count > 0 ? `(${count}) ${baseTitle}` : baseTitle;
+    document.title = 'Planner';
 
     // Native iOS Home Screen / Android / Desktop App Icon Red Badge (W3C Badging API)
     try {
@@ -2481,7 +2491,35 @@
     updateAppBadgeCount(true);
   }
 
+  function isAutoSeededDefaultNotif(n) {
+    if (!n || typeof n !== 'object') return false;
+    const id = String(n.id || '');
+    const tag = String(n.tag || '');
+    const alertKey = String(n.alertKey || '');
+    if (tag.includes('-test-')) return false;
+    return (
+      id.startsWith('prayer_') ||
+      alertKey.startsWith('prayer_') ||
+      tag.startsWith('prayer-') ||
+      tag.startsWith('cmd-morning-') ||
+      tag.startsWith('cmd-evening-')
+    );
+  }
+
+  function pruneUnarmedDefaultNotifications() {
+    if (hasPairedStoreKey() || isThisDevicePushEnabled()) return false;
+    const prev = Array.isArray(state.notifications) ? state.notifications : [];
+    const next = prev.filter((n) => !isAutoSeededDefaultNotif(n));
+    if (next.length === prev.length) return false;
+    state.notifications = next;
+    saveNotificationInboxState();
+    updateAppBadgeCount(true);
+    return true;
+  }
+
   function seedUncheckedDueNotifications() {
+    pruneUnarmedDefaultNotifications();
+    if (!hasPairedStoreKey() && !isThisDevicePushEnabled()) return;
     const nowMs = Date.now();
     const checkedSet = new Set(state.checkedNotifKeys || []);
     const existingIds = new Set(
@@ -2600,14 +2638,18 @@
   }
 
   async function syncNotificationsWithSwCache() {
+    const allowAutoSeeded = hasPairedStoreKey() || isThisDevicePushEnabled();
     const checkedSet = new Set(state.checkedNotifKeys || []);
     const byKey = new Map();
-    for (const n of state.notifications || []) {
-      if (n && (n.id || n.tag)) {
-        byKey.set(n.tag || n.id, n);
-      }
-    }
     let changed = false;
+    for (const n of state.notifications || []) {
+      if (!n || !(n.id || n.tag)) continue;
+      if (!allowAutoSeeded && isAutoSeededDefaultNotif(n)) {
+        changed = true;
+        continue;
+      }
+      byKey.set(n.tag || n.id, n);
+    }
 
     try {
       if ('caches' in window) {
@@ -2624,6 +2666,10 @@
             if (!raw || typeof raw !== 'object') continue;
             const k = String(raw.tag || raw.id || '').trim();
             if (!k) continue;
+            if (!allowAutoSeeded && isAutoSeededDefaultNotif(raw)) {
+              changed = true;
+              continue;
+            }
             const existing = byKey.get(k);
             const isChecked = Boolean(
               raw.checked || checkedSet.has(raw.id) || checkedSet.has(raw.tag)
@@ -2663,7 +2709,15 @@
           const activeOs = await reg.getNotifications();
           for (const osNotif of activeOs) {
             const k = String(osNotif.tag || '').trim();
-            if (!k || byKey.has(k) || checkedSet.has(k)) continue;
+            if (!k) continue;
+            if (!allowAutoSeeded && isAutoSeededDefaultNotif({ tag: k })) {
+              try {
+                osNotif.close();
+              } catch {}
+              changed = true;
+              continue;
+            }
+            if (byKey.has(k) || checkedSet.has(k)) continue;
             const d = osNotif.data || {};
             byKey.set(k, {
               id: k,
@@ -2690,7 +2744,7 @@
         .slice(0, 60);
       saveNotificationInboxState();
     }
-    updateAppBadgeCount(false);
+    updateAppBadgeCount(!allowAutoSeeded);
   }
 
   function updatePushHudState() {
@@ -3440,8 +3494,8 @@
             const isPrayer = Boolean(payload.openPrayer || payload.tab === 'prayers');
             reg.showNotification(payload.title || 'Planner', {
               body: payload.body || '',
-              icon: './icon-192.png?v=34',
-              badge: './icon-192.png?v=34',
+              icon: './icon-192.png?v=35',
+              badge: './icon-192.png?v=35',
               tag: payload.tag || 'theo-cmd-notif',
               renotify: false,
               requireInteraction: Boolean(payload.requireInteraction),
@@ -3476,6 +3530,7 @@
   function checkLivePrayerNotificationsTick() {
     const cfg = normalizePrayerConfig(state.prayerConfig);
     renderPrayerHudPill();
+    if (!hasPairedStoreKey() && !isThisDevicePushEnabled()) return;
     if (!cfg.enabled || state.notifPrefs.enabled === false || state.notifPrefs.prayers === false) return;
 
     const nowMs = Date.now();
@@ -3572,7 +3627,7 @@
     }
 
     // Also check daily 08:00 Morning Radar & 21:00 Evening 100% Score Check-In while app is open
-    if (state.notifPrefs.score !== false) {
+    if ((hasPairedStoreKey() || isThisDevicePushEnabled()) && state.notifPrefs.score !== false) {
       const nowLocal = new Date(nowMs);
       const iso = todayIso();
       const hr = nowLocal.getHours();
@@ -8831,6 +8886,7 @@
       applicationServerKey: b64UrlToU8(VAPID_PUBLIC_B64)
     });
     localStorage.setItem(PUSH_REG_KEY, JSON.stringify(sub.toJSON()));
+    seedUncheckedDueNotifications();
     const migMeta = getPlannerMigrationMeta();
     if (migMeta && migMeta.needsPushPrompt) {
       savePlannerMigrationMeta({ ...migMeta, needsPushPrompt: false });
@@ -10745,7 +10801,7 @@
         }
       });
       navigator.serviceWorker
-        .register('./sw.js?v=34', { updateViaCache: 'none' })
+        .register('./sw.js?v=35', { updateViaCache: 'none' })
         .then(async (reg) => {
           reg.update().catch(() => {});
           if (reg.waiting) reg.waiting.postMessage({ type: 'SKIP_WAITING' });
@@ -10758,8 +10814,6 @@
               }
             });
           });
-          await syncNotificationsWithSwCache();
-          consumePendingCommandNav();
           try {
             const existingSub = await reg.pushManager.getSubscription();
             if (existingSub) {
@@ -10767,6 +10821,8 @@
               updatePushHudState();
             }
           } catch {}
+          await syncNotificationsWithSwCache();
+          consumePendingCommandNav();
         })
         .catch(() => {});
     }

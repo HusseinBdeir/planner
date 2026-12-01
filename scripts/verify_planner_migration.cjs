@@ -105,7 +105,10 @@ async function main() {
   const appJs = fs.readFileSync(path.join(ROOT, 'js', 'app.js'), 'utf8');
 
   assert.equal(manifest.id, './', 'manifest.id must be ./');
-  assert.ok(sw.includes("CACHE_NAME = 'bhf-planner-v34'"), 'sw.js must be v34');
+  assert.equal(manifest.name, 'Planner', 'manifest.name must be Planner');
+  assert.ok(sw.includes("CACHE_NAME = 'bhf-planner-v35'"), 'sw.js must be v35');
+  assert.ok(html.includes('<title>Planner</title>'), 'index.html title must be Planner');
+  assert.ok(!html.includes('<title>Planner —'), 'index.html title must not have subtitle');
   const scoreShortcut = (manifest.shortcuts || []).find((s) => s && s.url === './?tab=score');
   assert.ok(scoreShortcut && scoreShortcut.short_name === 'Score', 'manifest.json score shortcut short_name must be Score');
   assert.ok(sw.includes("u.hostname === 'planner.husseinbdeir.workers.dev'"), 'isCommandClientUrl must match Cloudflare root host');
@@ -240,7 +243,7 @@ async function main() {
       await waitFor('document.readyState === "complete"');
       await sleep(1100);
       try {
-        await fn({ ev, waitFor, relayCalls });
+        await fn({ ev, waitFor, relayCalls, S });
         console.log(`[PASS] ${name}`);
       } finally {
         await cdp.send('Target.disposeBrowserContext', { browserContextId }).catch(() => {});
@@ -383,17 +386,74 @@ async function main() {
       assert.equal(dockTasksLbl, 'Tasks', 'Mobile dock tasks tab must read Tasks');
       assert.equal(dockScoreLbl, 'Score', 'Mobile dock score tab must read Score');
       assert.equal(hudScoreAria, 'Open Score', '#hud-score-btn aria-label must read Open Score');
+      assert.equal(await ev('document.title'), 'Planner', 'document.title must be Planner');
     });
+
+    await runCdpScenario('Planner CDP: unpaired unarmed browser prunes stale prayer inbox & cache items and keeps title Planner', { url: '' }, async ({ ev, waitFor, S }) => {
+      await ev(`(async () => {
+        const now = Date.now();
+        const stale = [{ id: 'prayer_2026-12-01_maghrib', tag: 'prayer-2026-12-01-maghrib', alertKey: 'prayer_2026-12-01_maghrib', title: 'Maghrib', body: 'Entered', tab: 'prayers', openPrayer: true, ts: now - 60000, checked: false }];
+        localStorage.setItem('theo_cmd_notif_inbox_v1', JSON.stringify(stale));
+        const cache = await caches.open('theo-cmd-nav-handoff-v1');
+        await cache.put('./__theo_cmd_unread_notifs.json', new Response(JSON.stringify({ updatedAt: now, items: stale }), { headers: { 'Content-Type': 'application/json' } }));
+      })()`);
+      await S('Page.reload', { ignoreCache: true });
+      await waitFor('document.readyState === "complete"');
+      await sleep(1100);
+      const res = await ev(`(async () => {
+        const b = document.getElementById('push-count-badge');
+        const inbox = JSON.parse(localStorage.getItem('theo_cmd_notif_inbox_v1') || '[]');
+        let cacheItems = [];
+        try {
+          const c = await caches.open('theo-cmd-nav-handoff-v1');
+          const r = await c.match('./__theo_cmd_unread_notifs.json');
+          if (r) cacheItems = (await r.json()).items || [];
+        } catch {}
+        return { title: document.title, badgeHidden: b?.hidden, badgeText: b?.textContent, inboxLen: inbox.length, cacheLen: cacheItems.length };
+      })()`);
+      assert.equal(res.title, 'Planner');
+      assert.equal(res.badgeHidden, true, 'unpaired phantom bell badge must stay hidden');
+      assert.equal(res.badgeText, '0');
+      assert.equal(res.inboxLen, 0, 'stale auto-seeded prayer must be pruned from inbox');
+      assert.equal(res.cacheLen, 0, 'stale auto-seeded prayer must be pruned from SW handoff cache');
+    });
+
+    await runCdpScenario(
+      'Planner CDP: paired browser with overdue alarm shows bell count while document.title remains Planner',
+      {
+        url: '',
+        preScript: `try {
+          if (!localStorage.getItem('theo_cmd_store_key_v1')) {
+            localStorage.setItem('theo_cmd_store_key_v1', '${KEY_A}');
+            localStorage.setItem('theo_command_state_v1', JSON.stringify({
+              reminders: [{ id: 'rem_alarm_1', title: 'Check valve', horizon: 'today', hasAlarm: true, dueAt: Date.now() - 60000, updatedAt: Date.now() }],
+              deletedIds: [],
+              dailyScores: {},
+              teamRoster: []
+            }));
+          }
+        } catch {}`
+      },
+      async ({ ev }) => {
+        const res = await ev(`(() => {
+          const b = document.getElementById('push-count-badge');
+          return { title: document.title, badgeHidden: b?.hidden, badgeNum: Number(b?.textContent || 0) };
+        })()`);
+        assert.equal(res.title, 'Planner', 'document.title must never include (N) prefix');
+        assert.equal(res.badgeHidden, false, 'paired overdue alarm must show bell badge');
+        assert.ok(res.badgeNum >= 1, `expected bell badge >= 1, got ${res.badgeNum}`);
+      }
+    );
 
     const cmdIdx = fs.readFileSync(path.join(ROOT, 'index.html'), 'utf8');
     const cmdCss = fs.readFileSync(path.join(ROOT, 'css', 'command.css'), 'utf8');
     const cmdSw = fs.readFileSync(path.join(ROOT, 'sw.js'), 'utf8');
     const cmdMan = fs.readFileSync(path.join(ROOT, 'manifest.json'), 'utf8');
     const cmdApp = fs.readFileSync(path.join(ROOT, 'js', 'app.js'), 'utf8');
-    assert.ok(cmdSw.includes("const CACHE_NAME = 'bhf-planner-v34';"), 'sw.js must be bumped to bhf-planner-v34');
-    assert.ok(cmdIdx.includes('manifest.json?v=34') && cmdIdx.includes('css/command.css?v=34') && cmdIdx.includes('class="pwa-status-bar-surface"'), 'index.html v34 & status-bar surface mismatch');
-    assert.ok(cmdApp.includes("sw.js?v=34'"), 'js/app.js must register sw.js?v=34');
-    assert.ok(cmdMan.includes('icon-192.png?v=34'), 'manifest.json must reference ?v=34 icons');
+    assert.ok(cmdSw.includes("const CACHE_NAME = 'bhf-planner-v35';"), 'sw.js must be bumped to bhf-planner-v35');
+    assert.ok(cmdIdx.includes('manifest.json?v=35') && cmdIdx.includes('css/command.css?v=35') && cmdIdx.includes('class="pwa-status-bar-surface"'), 'index.html v35 & status-bar surface mismatch');
+    assert.ok(cmdApp.includes("sw.js?v=35'"), 'js/app.js must register sw.js?v=35');
+    assert.ok(cmdMan.includes('icon-192.png?v=35'), 'manifest.json must reference ?v=35 icons');
     assert.ok(cmdCss.includes('--ios-pwa-top-clear') && cmdCss.includes('@supports (-webkit-touch-callout: none)'), 'command.css must guard --ios-pwa-top-clear under @supports');
 
     console.log('verify_planner_migration: ALL CDP & WORKER CHECKS PASS');
