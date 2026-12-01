@@ -15,6 +15,22 @@
 
   const DEFAULT_KNOWN_STAFF = ['Karim', 'Jad', 'Ali'];
 
+  const ARABIC_STAFF_ALIASES = {
+    'كريم': 'Karim',
+    'جاد': 'Jad',
+    'علي': 'Ali'
+  };
+
+  function normalizeSpeechTranscript(raw) {
+    return String(raw || '')
+      .replace(/[\u0660-\u0669]/g, (ch) => String(ch.charCodeAt(0) - 0x0660))
+      .replace(/[\u06F0-\u06F9]/g, (ch) => String(ch.charCodeAt(0) - 0x06F0))
+      .replace(/(\d)\u066C(\d{3})\b/g, '$1,$2')
+      .replace(/\u066C/g, ',')
+      .replace(/\u060C/g, ',')
+      .replace(/\u061B/g, ';');
+  }
+
   const ACRONYM_MAP = {
     wtc: 'WTC',
     bbc: 'BBC',
@@ -53,32 +69,32 @@
     {
       id: 'manufacturing',
       tag: 'WTC · Mfg',
-      rx: /\b(wtc|bbc|bbconstruction|lions|concrete|ready[\s-]?mix|batch|cement|clinker|quarry|crusher|sand|gravel|aggregate|filter\s*press|filter\s*cloth|sintered|tile\s*plant|mixer|pump|ipt|diesel|mazraa|haj\s*ibrahim|araco|tonnage|m3|plant)\b/i
+      rx: /\b(wtc|bbc|bbconstruction|lions|concrete|ready[\s-]?mix|batch|cement|clinker|quarry|crusher|sand|gravel|aggregate|filter\s*press|filter\s*cloth|sintered|tile\s*plant|mixer|pump|ipt|diesel|mazraa|haj\s*ibrahim|araco|tonnage|m3|plant)\b|(?:^|[\s,.;:!؟?!])(?:مزرعة|الحاج\s*[اإ]براهيم|باطون|ترابة|كسارة|مجبل|فلتر|خلاط)(?=$|[\s,.;:!؟?!])/i
     },
     {
       id: 'hospitality',
       tag: 'Resorts',
-      rx: /\b(blanca|la\s*una|launa|palms|voile|platinum|resort|resorts|hospitality|beach|cabana|bungalow|chalet|pool|kitchen|waiter|lifeguard|cashier|till|rawbt|rehire)\b/i
+      rx: /\b(blanca|la\s*una|launa|palms|voile|platinum|resort|resorts|hospitality|beach|cabana|bungalow|chalet|pool|kitchen|waiter|lifeguard|cashier|till|rawbt|rehire)\b|(?:^|[\s,.;:!؟?!])(?:بلانكا|لا\s*[أا]ونا|بالمز|فوال|بلاتينوم|منتجع|شاليه|مسبح)(?=$|[\s,.;:!؟?!])/i
     },
     {
       id: 'trading',
       tag: 'Korri · Trading',
-      rx: /\b(korri|shacman|truck|trucks|tractor|trailer|vin|customs|clearance|spare\s*parts?|brake\s*pads?|workshop|mechanic|aftersales|oem|freight|forwarder|yaxin|trading)\b/i
+      rx: /\b(korri|shacman|truck|trucks|tractor|trailer|vin|customs|clearance|spare\s*parts?|brake\s*pads?|workshop|mechanic|aftersales|oem|freight|forwarder|yaxin|trading)\b|(?:^|[\s,.;:!؟?!])(?:كوري|شكمان|شاحنة|شاحنات|جمرك|قطع\s*غيار)(?=$|[\s,.;:!؟?!])/i
     },
     {
       id: 'realestate_ins',
       tag: 'RE · Ins',
-      rx: /\b(4235|real\s*estate|property|properties|tenant|lease|rent|landlord|apartment|building|deed|insurance|policy|policies|brokerage|bordereau|bordereaux|underwrit\w*|claim|claims)\b/i
+      rx: /\b(4235|real\s*estate|property|properties|tenant|lease|rent|landlord|apartment|building|deed|insurance|policy|policies|brokerage|bordereau|bordereaux|underwrit\w*|claim|claims)\b|(?:^|[\s,.;:!؟?!])(?:عقار|عقارات|[إا]يجار|مستأجر|تأمين|بوليصة)(?=$|[\s,.;:!؟?!])/i
     },
     {
       id: 'holding',
       tag: 'Holding',
-      rx: /\b(bdeir\s*holding|holding|intercompany|group\s*transfer|vat|mof|nssf|audit|coa|journal|soa|payroll|salary|salaries|bank|kyc|tax|ey|lawyer|notary|accountant|treasury)\b/i
+      rx: /\b(bdeir\s*holding|holding|intercompany|group\s*transfer|vat|mof|nssf|audit|coa|journal|soa|payroll|salary|salaries|bank|kyc|tax|ey|lawyer|notary|accountant|treasury)\b|(?:^|[\s,.;:!؟?!])(?:القابضة|ضريبة|قيمة\s*مضافة|رواتب|معاشات|محاسب|مصرف|بنك)(?=$|[\s,.;:!؟?!])/i
     },
     {
       id: 'tech',
       tag: 'Tech',
-      rx: /\b(isabi|theo|pwa|cloudflare|worker|workers|d1|r2|wrangler|github|vscode|claude|antigravity|kiosk|apk|adb|face\s*id|smart\s*scan|swift|boxmind|aeg|script|gate|deploy|bug)\b/i
+      rx: /\b(isabi|theo|pwa|cloudflare|worker|workers|d1|r2|wrangler|github|vscode|claude|antigravity|kiosk|apk|adb|face\s*id|smart\s*scan|swift|boxmind|aeg|script|gate|deploy|bug)\b|(?:^|[\s,.;:!؟?!])(?:[إا]يسابي|ثيو|تطبيق)(?=$|[\s,.;:!؟?!])/i
     }
   ];
 
@@ -100,7 +116,9 @@
 
   const FAMILY_WORDS_RX = /\b(family|mom|mother|dad|father|parents|wife|kids|brother|sister|uncle|aunt|cousin|home|house|groceries|dinner|lunch with|birthday|doctor|dentist|school|pharmacy|gift)\b/i;
 
-  const ACTION_VERB_HEAD_RX = /^(?:pay|send|wire|transfer|settle|check|verify|confirm|inspect|audit|review|call|text|whatsapp|ping|message|email|reply|follow\s*up|ask|tell|have|delegate|assign|order|buy|book|schedule|prepare|Prepare|fix|build|deploy|ship|update|renew|collect|deliver|pick\s*up|drop\s*off|meet|visit|dinner|lunch|grab|clean|test|sign|submit|upload|print|draft|write|read|track|hold|wait|park|remind|@[A-Za-z])/i;
+  const ACTION_VERB_HEAD_RX = /^(?:pay|send|wire|transfer|settle|check|verify|confirm|inspect|audit|review|call|text|whatsapp|ping|message|email|reply|follow\s*up|ask|tell|have|delegate|assign|order|buy|book|schedule|prepare|fix|build|deploy|ship|update|renew|collect|deliver|pick\s*up|drop\s*off|meet|visit|dinner|lunch|grab|clean|test|sign|submit|upload|print|draft|write|read|track|hold|wait|park|remind|@[A-Za-z])/i;
+
+  const ARABIC_ACTION_HEAD_RX = /^(?:ادفع|دفع|حول|حوّل|تحويل|اس[أا]ل|قول|قل|خلي|خلّي|خبر|خبّر|اطلب|ابعث|ابعت|ت[أا]كد|تحقق|شيك|شيّك|فحص|افحص|راجع|اتصل|كلم|كلّم|احكي|راسل|اشتري|اطبع|جهز|جهّز|حضّر|حضر|صلح|صلّح|تابع|سدد|سدّد|استلم|سلّم|سلم|[أا]رسل|ذكرني|ذكّرني)(?=$|[\s,.;:!؟?!])/;
 
   const STEP_VERB_HEAD_RX = /^(?:check|call|send|verify|confirm|pay|buy|get|bring|pull|gather|download|export|email|text|whatsapp|review|audit|print|prepare|update|fix|open|close|sign|submit|upload|ask|tell|book|order|pick|pack|clean|test|deploy|read|write|follow|measure|inspect|compare|collect|wire|transfer|draft|approve|file|notify|reconcile|schedule|run|count)\b/i;
 
@@ -240,19 +258,62 @@
   }
 
   function splitBySafeCommas(line) {
-    // Protect commas inside numbers ($3,200) and calendar dates (Dec 5, 2026)
-    const protectedText = String(line || '')
+    // Protect commas inside numbers ($3,200), calendar dates (Dec 5, 2026), decimals, abbreviations, and domains
+    const protectedText = normalizeSpeechTranscript(line)
       .replace(/(\d),(\d{3})\b/g, '$1__NUMCOMMA__$2')
-      .replace(/\b((?:jan|feb|mar|apr|may|jun|jul|aug|sep|sept|oct|nov|dec)[a-z]*\s+\d{1,2}),(\s*\d{4})\b/gi, '$1__DATECOMMA__$2');
+      .replace(/\b((?:jan|feb|mar|apr|may|jun|jul|aug|sep|sept|oct|nov|dec)[a-z]*\s+\d{1,2}),(\s*\d{4})\b/gi, '$1__DATECOMMA__$2')
+      .replace(/(\d)\.(\d)/g, '$1__NUMDOT__$2')
+      .replace(/\b(S\.A\.L|e\.g|i\.e|Mr|Mrs|Ms|Dr|vs)\./gi, '$1__ABBRDOT__')
+      .replace(/\b([a-z0-9-]+)\.(com|dev|io|org|net|lb)\b/gi, '$1__DOMDOT__$2');
 
     // Split on explicit multi-plan connectors first
     const connectorSplit = protectedText
-      .split(/\s*(?:;\s*|\.\s+(?:also|then|plus)\s+|,\s+(?:and\s+also|also|plus|and\s+then)\s+|\bthen\s+(?=tomorrow|tmrw|on\s+(?:mon|tue|wed|thu|fri|sat|sun)|after\s+(?:fajr|dohor|dhuhr|maghrib)))/i)
+      .split(/\s*(?:;\s*|\.\s+(?:also|then|plus)\s+|,\s+(?:and\s+also|also|plus|and\s+then|وكمان|وبعدين)\s+|\bthen\s+(?=tomorrow|tmrw|on\s+(?:mon|tue|wed|thu|fri|sat|sun)|after\s+(?:fajr|dohor|dhuhr|maghrib)))/i)
       .map((s) => s.trim())
       .filter(Boolean);
 
-    const out = [];
+    const cleanLeadingAnd = (p) =>
+      String(p || '')
+        .replace(/^(?:and|then|plus|also|ok|okay|second|third|next|وكمان|كمان|وبعدين|ثم)\s+/i, '')
+        .replace(/^و(?=(?:ادفع|دفع|حول|حوّل|اس[أا]ل|قول|قل|خلي|خلّي|خبر|خبّر|اطلب|ابعث|ابعت|ت[أا]كد|تحقق|شيك|شيّك|فحص|افحص|راجع|اتصل|كلم|كلّم|احكي|راسل|اشتري|جهز|جهّز|تابع|سدد|سدّد|استلم|سلّم|سلم|[أا]رسل|ذكرني|ذكّرني)(?=$|[\s,.;:!؟?!]))/, '')
+        .trim();
+
+    const isIndependentClauseHead = (clause) => {
+      const p = cleanLeadingAnd(clause);
+      if (!p || p.length < 4) return false;
+      const hasActionHead = ACTION_VERB_HEAD_RX.test(p) || ARABIC_ACTION_HEAD_RX.test(p);
+      const hasTemporal =
+        /\b(?:today|tmrw|tmr|tomorrow|bokra|bukra|tonight|morning|afternoon|evening|after\s+(?:fajr|dohor|dhuhr|maghrib)|before\s+(?:dohor|dhuhr|maghrib)|mon(?:day)?|tue(?:sday)?|wed(?:nesday)?|thu(?:rsday)?|fri(?:day)?|sat(?:urday)?|sun(?:day)?|in\s+\d+\s*[mhd]|at\s+\d)\b/i.test(p) ||
+        /(?:^|[\s,.;:!؟?!])(?:بكرة|بكرا|غد[ااً]?|اليوم|هلق|الليلة|المسا|المساء|الصبح|بعد\s+(?:الفجر|الصبح|الظهر|الضهر|المغرب)|قبل\s+(?:الظهر|الضهر|المغرب))(?=$|[\s,.;:!؟?!])/.test(p);
+      const hasPerson =
+        /^@[A-Za-z]|\b(?:tell|ask|delegate to|call|text|whatsapp|with parents|with mom|with dad)\b/i.test(p) ||
+        /^(?:قول|قل|خلي|خلّي|خبر|خبّر|اطلب\s+من|ابعث|ابعت|اتصل|كلم|كلّم)(?=$|[\s,.;:!؟?!])/.test(p);
+      return { p, hasActionHead, hasTemporal, hasPerson };
+    };
+
+    // Split Whisper sentence-ending punctuation when the next sentence opens an independent plan/delegation
+    const sentenceSplit = [];
     for (const chunk of connectorSplit) {
+      const parts = chunk.split(/\s*[.!?؟]+\s+/).map((s) => s.trim()).filter(Boolean);
+      if (parts.length <= 1) {
+        sentenceSplit.push(chunk);
+        continue;
+      }
+      let buf = parts[0];
+      for (let i = 1; i < parts.length; i++) {
+        const nextMeta = isIndependentClauseHead(parts[i]);
+        if (buf.length >= 6 && nextMeta && (nextMeta.hasActionHead || nextMeta.hasPerson)) {
+          sentenceSplit.push(buf);
+          buf = nextMeta.p;
+        } else {
+          buf = `${buf}. ${parts[i]}`;
+        }
+      }
+      if (buf) sentenceSplit.push(buf);
+    }
+
+    const out = [];
+    for (const chunk of sentenceSplit) {
       const rawCommaParts = chunk.split(',').map((s) => s.trim()).filter(Boolean);
       if (rawCommaParts.length <= 1) {
         out.push(chunk);
@@ -260,15 +321,11 @@
       }
       // Only split comma-separated parts if EVERY part looks like an independent action/delegation/timed clause
       // (prevents splitting noun lists like "check Blanca, La Una, and Palms reports")
-      const cleanLeadingAnd = (p) => p.replace(/^(?:and|then|plus)\s+/i, '').trim();
       const allIndependent = rawCommaParts.every((part, idx) => {
-        const p = cleanLeadingAnd(part);
-        if (!p || p.length < 4) return false;
-        const hasActionHead = ACTION_VERB_HEAD_RX.test(p);
-        const hasTemporal = /\b(?:today|tmrw|tmr|tomorrow|bokra|bukra|tonight|morning|afternoon|evening|after\s+(?:fajr|dohor|dhuhr|maghrib)|before\s+(?:dohor|dhuhr|maghrib)|mon(?:day)?|tue(?:sday)?|wed(?:nesday)?|thu(?:rsday)?|fri(?:day)?|sat(?:urday)?|sun(?:day)?|in\s+\d+\s*[mhd]|at\s+\d)\b/i.test(p);
-        const hasPerson = /^@[A-Za-z]|\b(?:tell|ask|delegate to|call|text|whatsapp|with parents|with mom|with dad)\b/i.test(p);
-        if (idx === 0) return hasActionHead || hasPerson || hasTemporal;
-        return hasActionHead || hasPerson;
+        const meta = isIndependentClauseHead(part);
+        if (!meta) return false;
+        if (idx === 0) return meta.hasActionHead || meta.hasPerson || meta.hasTemporal;
+        return meta.hasActionHead || meta.hasPerson;
       });
       if (allIndependent) {
         for (const part of rawCommaParts) {
@@ -281,12 +338,21 @@
     }
 
     return out
-      .map((s) => s.replace(/__NUMCOMMA__/g, ',').replace(/__DATECOMMA__/g, ',').trim())
+      .map((s) =>
+        s
+          .replace(/__NUMCOMMA__/g, ',')
+          .replace(/__DATECOMMA__/g, ',')
+          .replace(/__NUMDOT__/g, '.')
+          .replace(/__ABBRDOT__/g, '.')
+          .replace(/__DOMDOT__/g, '.')
+          .replace(/[.!?؟]+$/, '')
+          .trim()
+      )
       .filter(Boolean);
   }
 
   function splitBrainDump(rawText) {
-    const raw = String(rawText || '').replace(/\r\n?/g, '\n').trim();
+    const raw = normalizeSpeechTranscript(rawText).replace(/\r\n?/g, '\n').trim();
     if (!raw) return [];
 
     const lines = raw.split('\n').map((l) => l.trim()).filter(Boolean);
@@ -412,7 +478,7 @@
   }
 
   function parseTemporalSignals(segment, opts = {}) {
-    const text = String(segment || '').trim();
+    const text = normalizeSpeechTranscript(segment).trim();
     const s = text.toLowerCase();
     const nowMs = Number(opts.nowMs || Date.now());
     const timeZone = String(opts.timeZone || 'Asia/Beirut');
@@ -614,12 +680,23 @@
       }
     }
 
-    // 4c. Relative named days
+    // 4c. Relative named days (EN + Franco-Arabic + Arabic + FR)
     if (!planDate) {
-      const baadM = s.match(/\b(?:day\s+after\s+tomorrow|baad\s+bokra|baad\s+bukra|apres[\s-]demain)\b/i);
-      const tmrwM = !baadM ? s.match(/\b(?:tomorrow|tmrw|tmr|bokra|bukra|demain)\b/i) : null;
-      const tonightM = !baadM && !tmrwM ? s.match(/\b(?:tonight|this\s+evening|el\s+layle|layle|ce\s+soir)\b/i) : null;
-      const todayM = !baadM && !tmrwM && !tonightM ? s.match(/\b(?:today|elyom|lyom|aujourd'?hui)\b/i) : null;
+      const baadM =
+        s.match(/\b(?:day\s+after\s+tomorrow|baad\s+bokra|baad\s+bukra|apres[\s-]demain)\b/i) ||
+        text.match(/(?:^|[\s,.;:!؟?!])(بعد\s+(?:بكرة|بكرا|غد))(?=$|[\s,.;:!؟?!])/);
+      const tmrwM = !baadM
+        ? s.match(/\b(?:tomorrow|tmrw|tmr|bokra|bukra|demain)\b/i) ||
+          text.match(/(?:^|[\s,.;:!؟?!])(بكرة|بكرا|غد[ااً])(?=$|[\s,.;:!؟?!])/)
+        : null;
+      const tonightM = !baadM && !tmrwM
+        ? s.match(/\b(?:tonight|this\s+evening|el\s+layle|layle|ce\s+soir)\b/i) ||
+          text.match(/(?:^|[\s,.;:!؟?!])(الليلة|المساء|المسا)(?=$|[\s,.;:!؟?!])/)
+        : null;
+      const todayM = !baadM && !tmrwM && !tonightM
+        ? s.match(/\b(?:today|elyom|lyom|aujourd'?hui)\b/i) ||
+          text.match(/(?:^|[\s,.;:!؟?!])(اليوم|هلق)(?=$|[\s,.;:!؟?!])/)
+        : null;
       const eowM = !baadM && !tmrwM && !tonightM && !todayM ? s.match(/\b(?:end\s+of\s+week|eow)\b/i) : null;
       const eomM = !eowM ? s.match(/\b(?:end\s+of\s+month|eom)\b/i) : null;
       const weekendM = s.match(/\b(?:this\s+weekend|weekend)\b/i);
@@ -627,22 +704,22 @@
       if (baadM) {
         planDate = shiftIso(todayIso, 2);
         explicitDate = true;
-        matchedPhrases.push(baadM[0]);
+        matchedPhrases.push((baadM[1] || baadM[0]).trim());
       } else if (tmrwM) {
         planDate = tomIso;
         explicitDate = true;
         dateLabel = 'Tomorrow';
-        matchedPhrases.push(tmrwM[0]);
+        matchedPhrases.push((tmrwM[1] || tmrwM[0]).trim());
       } else if (tonightM) {
         planDate = todayIso;
         explicitDate = true;
         dateLabel = 'Tonight';
-        matchedPhrases.push(tonightM[0]);
+        matchedPhrases.push((tonightM[1] || tonightM[0]).trim());
       } else if (todayM) {
         planDate = todayIso;
         explicitDate = true;
         dateLabel = 'Today';
-        matchedPhrases.push(todayM[0]);
+        matchedPhrases.push((todayM[1] || todayM[0]).trim());
       } else if (eowM) {
         const wd = localNow.weekday;
         const delta = (5 - wd + 7) % 7; // upcoming Friday
@@ -709,12 +786,25 @@
     let prayerAnchor = '';
     let prayerTargetMs = 0;
     const prayerM = s.match(/\b(after|before|baad(?:\s+el)?)\s+(fajr|dohor|dhuhr|maghrib|maghreb)\b/i);
-    if (prayerM) {
-      const prep = prayerM[1].toLowerCase();
-      const pRaw = prayerM[2].toLowerCase();
-      const pId = pRaw === 'fajr' ? 'fajr' : pRaw.startsWith('maghr') ? 'maghrib' : 'dhuhr';
+    const arPrayerM = !prayerM
+      ? text.match(/(?:^|[\s,.;:!؟?!])((بعد|قبل)\s*(?:صلاة\s*)?(الفجر|الظهر|الضهر|المغرب)|(?:بعد)\s*(?:صلاة\s*)?(الصبح))(?=$|[\s,.;:!؟?!])/)
+      : null;
+    if (prayerM || arPrayerM) {
+      let prep = '';
+      let pId = 'dhuhr';
+      if (prayerM) {
+        prep = prayerM[1].toLowerCase();
+        const pRaw = prayerM[2].toLowerCase();
+        pId = pRaw === 'fajr' ? 'fajr' : pRaw.startsWith('maghr') ? 'maghrib' : 'dhuhr';
+        matchedPhrases.push(prayerM[0]);
+      } else {
+        const arPrep = arPrayerM[2] || 'بعد';
+        const arP = arPrayerM[3] || arPrayerM[4] || '';
+        prep = arPrep === 'قبل' ? 'before' : 'after';
+        pId = arP === 'الفجر' || arP === 'الصبح' ? 'fajr' : arP === 'المغرب' ? 'maghrib' : 'dhuhr';
+        matchedPhrases.push(arPrayerM[1].trim());
+      }
       const isBefore = prep === 'before';
-      matchedPhrases.push(prayerM[0]);
       if (pId === 'fajr') {
         daySlot = 'morning';
         prayerAnchor = 'After Fajr';
@@ -739,18 +829,27 @@
     }
 
     if (!daySlot) {
-      const mornM = s.match(/\b(?:this\s+)?(?:morning|soboh|matin|am)\b/i);
-      const aftM = !mornM ? s.match(/\b(?:this\s+)?(?:afternoon|midday|noon)\b/i) : null;
-      const eveM = !mornM && !aftM ? s.match(/\b(?:tonight|this\s+evening|evening|night|el\s+layle|ce\s+soir)\b/i) : null;
+      const mornM =
+        s.match(/\b(?:this\s+)?(?:morning|soboh|matin|am)\b/i) ||
+        text.match(/(?:^|[\s,.;:!؟?!])(الصبح|صباح[ااً])(?=$|[\s,.;:!؟?!])/);
+      const aftM = !mornM
+        ? s.match(/\b(?:this\s+)?(?:afternoon|midday|noon)\b/i) ||
+          text.match(/(?:^|[\s,.;:!؟?!])(الظهر|الضهر|بعد\s+الظهر|بعد\s+الضهر)(?=$|[\s,.;:!؟?!])/)
+        : null;
+      const eveM = !mornM && !aftM
+        ? s.match(/\b(?:tonight|this\s+evening|evening|night|el\s+layle|ce\s+soir)\b/i) ||
+          text.match(/(?:^|[\s,.;:!؟?!])(المسا|المساء|الليلة|بالليل)(?=$|[\s,.;:!؟?!])/)
+        : null;
       if (mornM) {
         daySlot = 'morning';
-        if (!/^am$/i.test(mornM[0])) matchedPhrases.push(mornM[0]);
+        const mTxt = (mornM[1] || mornM[0]).trim();
+        if (!/^am$/i.test(mTxt)) matchedPhrases.push(mTxt);
       } else if (aftM) {
         daySlot = 'afternoon';
-        matchedPhrases.push(aftM[0]);
+        matchedPhrases.push((aftM[1] || aftM[0]).trim());
       } else if (eveM) {
         daySlot = 'evening';
-        matchedPhrases.push(eveM[0]);
+        matchedPhrases.push((eveM[1] || eveM[0]).trim());
       }
     }
 
@@ -818,30 +917,45 @@
   }
 
   function routeDomainAndPerson(segment, opts = {}) {
-    const text = String(segment || '').trim();
+    const text = normalizeSpeechTranscript(segment).trim();
     const s = text.toLowerCase();
     const roster = Array.isArray(opts.teamRoster) ? opts.teamRoster : [];
     const learned = opts.learnedRouting && typeof opts.learnedRouting === 'object' ? opts.learnedRouting : null;
 
-    // 1. Person / delegation detection (case-insensitive)
+    // 1. Person / delegation detection (case-insensitive + Arabic staff aliases)
     let assigneeName = '';
     let assigneeId = '';
     let assigneeBu = '';
     let isDelegated = false;
 
+    const mapAliasName = (rawCand) => {
+      const clean = String(rawCand || '').trim();
+      if (!clean) return '';
+      if (ARABIC_STAFF_ALIASES[clean]) return ARABIC_STAFF_ALIASES[clean];
+      return clean.charAt(0).toUpperCase() + clean.slice(1);
+    };
+
     const atMatch = text.match(/@([A-Za-z][A-Za-z0-9_]{1,18})/);
     if (atMatch && atMatch[1]) {
-      const cand = atMatch[1];
-      assigneeName = cand.charAt(0).toUpperCase() + cand.slice(1);
+      assigneeName = mapAliasName(atMatch[1]);
       isDelegated = true;
     } else {
       const delMatch = text.match(
         /\b(?:delegate\s+to|assign\s+to|tell|have|ask)\s+([A-Za-z]{3,18})(?=\s+(?:to|about|for|on|re|check|prepare|send|fix|inspect|verify|handle|complete|update|review|clean|call|pay)\b|\s|$)/i
       );
+      const arDelMatch = !delMatch
+        ? text.match(/(?:^|[\s,.;:!؟?!])(?:قول|قل|خلي|خلّي|خبر|خبّر|اطلب\s+من|اس[أا]ل|ابعث|ابعت)\s*(?:لـ?\s*|ل)?(كريم|جاد|علي|[A-Za-z]{3,18})(?=$|[\s,.;:!؟?!])/)
+        : null;
       if (delMatch && delMatch[1]) {
         const lowerCand = delMatch[1].toLowerCase();
         if (!DELEGATE_STOP_NAMES.has(lowerCand)) {
-          assigneeName = lowerCand.charAt(0).toUpperCase() + lowerCand.slice(1);
+          assigneeName = mapAliasName(lowerCand);
+          isDelegated = true;
+        }
+      } else if (arDelMatch && arDelMatch[1]) {
+        const lowerCand = arDelMatch[1].toLowerCase();
+        if (!DELEGATE_STOP_NAMES.has(lowerCand)) {
+          assigneeName = mapAliasName(arDelMatch[1]);
           isDelegated = true;
         }
       }
@@ -854,6 +968,9 @@
         knownPeople.push({ id: '', name: nm, bu: '' });
       }
     }
+    const hasActionCueForPerson =
+      /\b(check|prepare|send|fix|inspect|verify|handle|complete|follow\s*up|update|review|deliver)\b/i.test(s) ||
+      /(?:^|[\s,.;:!؟?!])(?:يفحص|فحص|يشيك|شيك|شيّك|يتابع|تابع|يدفع|ادفع|يحضر|حضّر|حضر|يصلح|صلح)(?=$|[\s,.;:!؟?!])/.test(text);
     if (!assigneeName) {
       for (const m of knownPeople) {
         if (!m || !m.name) continue;
@@ -862,10 +979,25 @@
           assigneeName = m.name;
           assigneeId = m.id || '';
           assigneeBu = m.bu || '';
-          if (/\b(check|prepare|send|fix|inspect|verify|handle|complete|follow\s*up|update|review|deliver)\b/i.test(s)) {
+          if (hasActionCueForPerson) {
             isDelegated = true;
           }
           break;
+        }
+      }
+      if (!assigneeName) {
+        for (const [arName, enName] of Object.entries(ARABIC_STAFF_ALIASES)) {
+          const rxAr = new RegExp(`(?:^|[\\s,.;:!؟?!])(?:ل)?${arName}(?=$|[\\s,.;:!؟?!])`);
+          if (rxAr.test(text)) {
+            const matchedRoster = knownPeople.find((m) => String(m?.name || '').toLowerCase() === enName.toLowerCase());
+            assigneeName = matchedRoster ? matchedRoster.name : enName;
+            assigneeId = matchedRoster?.id || '';
+            assigneeBu = matchedRoster?.bu || '';
+            if (hasActionCueForPerson) {
+              isDelegated = true;
+            }
+            break;
+          }
         }
       }
     } else {
@@ -910,10 +1042,22 @@
       }
     }
     let amount = 0;
+    const amtK = text.match(/\$\s*([0-9]+(?:\.[0-9]+)?)\s*k\b/i);
+    const amtPlainK =
+      !amtK && /\b(pay|wire|hold|transfer|settle|whish|omt)\b/i.test(s)
+        ? text.match(/\b([0-9]+(?:\.[0-9]+)?)\s*k\b/i)
+        : null;
     const amtMatch =
-      text.match(/\$\s*([0-9]+(?:,[0-9]{3})*(?:\.[0-9]+)?)/) ||
-      text.match(/\b([0-9]+(?:,[0-9]{3})*)\s*(?:usd|dollars|\$)\b/i);
-    if (amtMatch && amtMatch[1]) {
+      !amtK && !amtPlainK
+        ? text.match(/\$\s*([0-9]+(?:,[0-9]{3})*(?:\.[0-9]+)?)/) ||
+          text.match(/\b([0-9]+(?:,[0-9]{3})*(?:\.[0-9]+)?)\s*(?:usd|dollars?|\$)\b/i) ||
+          text.match(/([0-9]+(?:,[0-9]{3})*(?:\.[0-9]+)?)\s*(?:دولار|دولارات)/)
+        : null;
+    if (amtK && amtK[1]) {
+      amount = Math.round((Number(amtK[1]) || 0) * 1000);
+    } else if (amtPlainK && amtPlainK[1]) {
+      amount = Math.round((Number(amtPlainK[1]) || 0) * 1000);
+    } else if (amtMatch && amtMatch[1]) {
       amount = Number(amtMatch[1].replace(/,/g, '')) || 0;
     }
 
@@ -976,7 +1120,8 @@
       category = 'want_to_do';
     } else if (
       isDelegated ||
-      /\b(talk to|call|text|message|follow\s*up|reach out|check in with|speak with|speak to|meet with|remind|reply to|contact)\b/i.test(s)
+      /\b(talk to|call|text|message|follow\s*up|reach out|check in with|speak with|speak to|meet with|remind|reply to|contact)\b/i.test(s) ||
+      /(?:^|[\s,.;:!؟?!])(?:اتصل|كلم|كلّم|احكي|راسل)(?=$|[\s,.;:!؟?!])/.test(text)
     ) {
       if (FAMILY_WORDS_RX.test(s) && !isDelegated) {
         category = 'family';
@@ -985,7 +1130,9 @@
       }
     } else if (
       /\b(didn'?t show|did not show|not showing|show up|showed up|on the app|in the app|certain app|pending transaction|verify|reconcile|cleared|reflected|refund)\b/i.test(s) ||
-      (/\b(paid|sent|transferred)\b/i.test(s) && /\b(app|account|show|check|pending|yet|still|whish|omt)\b/i.test(s))
+      (/\b(paid|sent|transferred)\b/i.test(s) && /\b(app|account|show|check|pending|yet|still|whish|omt)\b/i.test(s)) ||
+      (/(?:^|[\s,.;:!؟?!])(?:ت[أا]كد|تحقق|شيك|شيّك)(?=$|[\s,.;:!؟?!])/.test(text) &&
+        (/\b(app|whish|omt|bank)\b/i.test(s) || /(?:تطبيق|حساب|وصل)/.test(text)))
     ) {
       category = 'verify';
     } else if (
@@ -996,6 +1143,7 @@
       category = 'family';
     } else if (
       /\b(pay|payment|invoice|supplier|vendor|installment|transfer|settle|wire|deposit|cheque|hold payment|wait to pay)\b/i.test(s) ||
+      /(?:^|[\s,.;:!؟?!])(?:ادفع|دفع|حول|حوّل|تحويل|سدد|سدّد|فاتورة|مورد|دفعة)(?=$|[\s,.;:!؟?!])/.test(text) ||
       amount > 0
     ) {
       category = 'payments';
@@ -1039,23 +1187,30 @@
   }
 
   function cleanPlanTitle(segment, extracted = {}) {
-    let t = String(segment || '').trim();
+    let t = normalizeSpeechTranscript(segment).trim();
     if (!t) return '';
 
-    // Strip leading @assignee or delegation verb
+    // Strip leading @assignee or delegation verb (EN + Arabic)
     t = t.replace(/^@[A-Za-z0-9_]+\s*[:,-]?\s*/i, '');
     if (extracted.isDelegated && extracted.assigneeName) {
       const escName = extracted.assigneeName.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+      const arAliasEntry = Object.entries(ARABIC_STAFF_ALIASES).find(
+        ([, en]) => en.toLowerCase() === extracted.assigneeName.toLowerCase()
+      );
+      const namePattern = arAliasEntry ? `(?:${escName}|${arAliasEntry[0]})` : escName;
       const delPrefixRx = new RegExp(
         `^(?:please\\s+)?(?:delegate\\s+to|assign\\s+to|tell|ask|have)\\s+${escName}\\s*(?:to|about|for|on|re)?\\s*`,
         'i'
       );
-      const strippedDel = t.replace(delPrefixRx, '').trim();
+      const arDelPrefixRx = new RegExp(
+        `^(?:قول|قل|خلي|خلّي|خبر|خبّر|اطلب\\s+من|اس[أا]ل|ابعث|ابعت)\\s*(?:لـ?\\s*|ل)?${namePattern}\\s*`
+      );
+      const strippedDel = t.replace(delPrefixRx, '').replace(arDelPrefixRx, '').trim();
       if (strippedDel.length >= 3) t = strippedDel;
     }
 
     // Strip conversational filler prefixes
-    const fillerRx = /^(?:please\s+|remember\s+to\s+|don'?t\s+forget\s+to\s+|remind\s+me\s+to\s+|i\s+need\s+to\s+|we\s+need\s+to\s+|plan\s+to\s+|need\s+to\s+|gotta\s+|must\s+)/i;
+    const fillerRx = /^(?:please\s+|remember\s+to\s+|don'?t\s+forget\s+to\s+|remind\s+me\s+to\s+|i\s+need\s+to\s+|we\s+need\s+to\s+|plan\s+to\s+|need\s+to\s+|gotta\s+|must\s+|ذكرني\s+|ذكّرني\s+)/i;
     const afterFiller = t.replace(fillerRx, '').trim();
     if (afterFiller.length >= 3) t = afterFiller;
 
@@ -1065,7 +1220,7 @@
       if (!ph || ph.length < 2) continue;
       const escPh = ph.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
       const cand = t
-        .replace(new RegExp(`(?:^|\\s)${escPh}(?=\\s|$|[.,!?;])`, 'ig'), ' ')
+        .replace(new RegExp(`(?:^|\\s)${escPh}(?=\\s|$|[.,!?;؟])`, 'ig'), ' ')
         .replace(/\s{2,}/g, ' ')
         .replace(/^(?:on|at|by|for|in|to)\s+/i, '')
         .replace(/\s+(?:on|at|by|for|in|this|next)$/i, '')
@@ -1073,8 +1228,8 @@
       if (cand.length >= 4) t = cand;
     }
 
-    t = t.replace(/\s{2,}/g, ' ').replace(/^[\s,.:;-]+|[\s,.:;-]+$/g, '').trim();
-    if (!t) t = String(segment || '').trim();
+    t = t.replace(/\s{2,}/g, ' ').replace(/^[\s,.:;؟-]+|[\s,.:;؟-]+$/g, '').trim();
+    if (!t) t = normalizeSpeechTranscript(segment).trim();
     t = formatAcronyms(t);
     return t.charAt(0).toUpperCase() + t.slice(1);
   }

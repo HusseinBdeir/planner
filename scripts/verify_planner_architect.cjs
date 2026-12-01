@@ -259,7 +259,35 @@ async function runEngineUnitSuite() {
   assert.strictEqual(payRes.items[0].isHold, true);
   assert.strictEqual(payRes.items[0].amount, 6000);
 
-  console.log('[PASS] Suite A: PlannerEngine parity + 12+ NLP/Prayer/Capacity/Learning assertions passed');
+  // 13. Multi-sentence Whisper punctuation splitting + CJS/ESM parity
+  const whisperMulti =
+    'Pay WTC cement $1,800 tomorrow morning. Tell Karim to check mixer 4 this afternoon. Dinner with family after Maghrib.';
+  const wCjs = cjsEngine.parseAndPlanText(whisperMulti, baseCtx);
+  const wEsm = esmEngine.parseAndPlanText(whisperMulti, baseCtx);
+  assert.deepStrictEqual(wCjs, wEsm, 'Whisper multi-sentence parity');
+  assert.strictEqual(wCjs.items.length, 3, 'period-delimited Whisper sentences split into 3 plans');
+  assert.strictEqual(wCjs.items[0].amount, 1800);
+  assert.strictEqual(wCjs.items[0].buId, 'manufacturing');
+  assert.strictEqual(wCjs.items[1].assigneeName, 'Karim');
+  assert.strictEqual(wCjs.items[1].daySlot, 'afternoon');
+  assert.strictEqual(wCjs.items[2].category, 'family');
+  assert.strictEqual(wCjs.items[2].daySlot, 'evening');
+
+  // 14. Spoken Arabic script + Eastern Arabic-Indic numerals + prayer anchor parity
+  const arSpeech = 'قول لكريم يفحص خلاط WTC بكرة بعد الظهر، وادفع ٣٢٠٠ دولار بعد المغرب';
+  const arCjs = cjsEngine.parseAndPlanText(arSpeech, baseCtx);
+  const arEsm = esmEngine.parseAndPlanText(arSpeech, baseCtx);
+  assert.deepStrictEqual(arCjs, arEsm, 'Arabic speech parity');
+  assert.strictEqual(arCjs.items.length, 2, 'Arabic speech splits cleanly into 2 plans');
+  assert.strictEqual(arCjs.items[0].assigneeName, 'Karim');
+  assert.strictEqual(arCjs.items[0].buId, 'manufacturing');
+  assert.strictEqual(arCjs.items[0].planDate, '2026-12-01');
+  assert.strictEqual(arCjs.items[0].daySlot, 'afternoon');
+  assert.strictEqual(arCjs.items[1].amount, 3200);
+  assert.strictEqual(arCjs.items[1].category, 'payments');
+  assert.strictEqual(arCjs.items[1].daySlot, 'evening');
+
+  console.log('[PASS] Suite A: PlannerEngine parity + 14 NLP/Speech/Prayer/Capacity/Learning assertions passed');
 }
 
 async function runCdpUiSuite() {
@@ -364,6 +392,12 @@ async function runCdpUiSuite() {
             payload = { ok: true, items: tokensState };
           } else if (bodyObj?.op === 'revoke_ingest_token') {
             payload = { ok: true };
+          } else if (bodyObj?.op === 'transcribe_voice') {
+            payload = {
+              ok: true,
+              transcript: 'Tell Karim check WTC filter press tomorrow after dohor, hold $2,400 supplier wire',
+              wordCount: 13
+            };
           }
           const origin = req.headers.Origin || req.headers.origin || base;
           await S('Fetch.fulfillRequest', {
@@ -494,19 +528,101 @@ async function runCdpUiSuite() {
       await t.waitFor(`document.querySelectorAll('.adv-step-pill').length >= 2`, 'AI decomposed steps preview');
       assert.ok(t.relayCalls.some((c) => c.op === 'smart_plan'), 'Break Down invoked /store op: smart_plan');
 
-      // Text / Siri setup sheet + token minting + external-origin shortcut drawer
+      // Clear prior Break Down draft before Voice Mic test
+      await t.ev(`(() => {
+        const ta = document.getElementById('capture-input');
+        ta.value = '';
+        ta.dispatchEvent(new Event('input', { bubbles: true }));
+      })()`);
+      await t.waitFor(`document.getElementById('live-advisor-drawer').hidden === true`, 'reset capture input before mic test');
+
+      // Voice Mic (MediaRecorder start/cancel + start/stop) + Audio file upload transcription + Voice: notes preservation
+      await t.ev(`(() => {
+        window.__recStoppedCalls = 0;
+        const fakeTrack = { stop() {}, addEventListener() {} };
+        Object.defineProperty(navigator, 'mediaDevices', {
+          configurable: true,
+          value: { getUserMedia: async () => ({ getTracks: () => [fakeTrack] }) }
+        });
+        window.MediaRecorder = class FakeMediaRecorder {
+          constructor(stream, opts = {}) {
+            this.mimeType = opts.mimeType || 'audio/mp4';
+            this.state = 'inactive';
+            this._listeners = {};
+          }
+          static isTypeSupported() { return true; }
+          addEventListener(ev, fn) { (this._listeners[ev] ||= []).push(fn); }
+          start() { this.state = 'recording'; }
+          stop() {
+            this.state = 'inactive';
+            window.__recStoppedCalls += 1;
+            const blob = new Blob([new Uint8Array(512).fill(0x42)], { type: this.mimeType });
+            for (const fn of (this._listeners.dataavailable || [])) fn({ data: blob });
+            for (const fn of (this._listeners.stop || [])) fn();
+          }
+        };
+      })()`);
+      await t.ev(`document.getElementById('btn-voice-capture').click()`);
+      await t.waitFor(`document.getElementById('btn-voice-capture').classList.contains('is-recording') && !document.getElementById('btn-voice-cancel').hidden`, 'mic recording active');
+      await t.ev(`document.getElementById('btn-voice-cancel').click()`);
+      await t.waitFor(`!document.getElementById('btn-voice-capture').classList.contains('is-recording') && document.getElementById('btn-voice-cancel').hidden`, 'mic recording cancelled');
+      assert.strictEqual(await t.ev(`document.getElementById('capture-input').value`), '', 'cancelled mic recording must leave capture input empty');
+
+      // Now test start -> stop -> transcribe_voice
+      await t.ev(`document.getElementById('btn-voice-capture').click()`);
+      await t.waitFor(`document.getElementById('btn-voice-capture').classList.contains('is-recording')`, 'mic recording active for stop');
+      await t.ev(`document.getElementById('btn-voice-capture').click()`);
+      await t.waitFor(`document.getElementById('capture-input').value.includes('filter press') && document.querySelectorAll('.adv-multi-row').length === 2`, 'mic stop transcription populated multi-item advisor');
+      // Clear composer to verify clearing resets draft and then test audio file upload path too
+      await t.ev(`(() => {
+        const ta = document.getElementById('capture-input');
+        ta.value = '';
+        ta.dispatchEvent(new Event('input', { bubbles: true }));
+      })()`);
+      await t.waitFor(`document.getElementById('live-advisor-drawer').hidden === true`, 'cleared voice draft');
+
+      await t.ev(`(() => {
+        const inp = document.getElementById('capture-audio-file');
+        const dt = new DataTransfer();
+        const bytes = new Uint8Array(512).fill(0x41);
+        dt.items.add(new File([bytes], 'note.m4a', { type: 'audio/mp4' }));
+        inp.files = dt.files;
+        inp.dispatchEvent(new Event('change', { bubbles: true }));
+      })()`);
+      await t.waitFor(`document.getElementById('capture-input').value.includes('filter press') && document.querySelectorAll('.adv-multi-row').length === 2`, 'audio file transcription populated multi-item advisor');
+      assert.ok(t.relayCalls.some((c) => c.op === 'transcribe_voice'), 'audio upload invoked /store op: transcribe_voice');
+      await t.ev(`document.getElementById('capture-form').requestSubmit()`);
+      await t.waitFor(`document.getElementById('live-advisor-drawer').hidden === true`, 'voice plan submit reset');
+      const voiceSaved = await t.ev(`(() => {
+        const st = JSON.parse(localStorage.getItem('theo_command_state_v1'));
+        return st.reminders.filter(r => r.notes && r.notes.includes('Voice: Tell Karim check WTC filter press'));
+      })()`);
+      assert.ok(voiceSaved.length >= 2, 'Voice transcript preserved in notes on multi-item voice submission');
+
+      // Voice / Siri setup sheet + token minting + external-origin Voice & Text shortcut drawer
       await t.ev(`document.getElementById('btn-open-text-setup').click()`);
-      await t.waitFor(`!document.getElementById('sheet-backdrop').hidden && !!document.getElementById('btn-mint-ingest-token')`, 'Text/Siri setup opened');
+      await t.waitFor(`!document.getElementById('sheet-backdrop').hidden && !!document.getElementById('btn-mint-ingest-token') && !!document.getElementById('btn-import-audio-note')`, 'Voice/Siri setup opened');
       await t.ev(`document.getElementById('btn-mint-ingest-token').click()`);
       await t.waitFor(`document.querySelector('.text-token-box')?.textContent?.startsWith('pln_ing_')`, 'scoped token displayed');
       await t.ev(`document.querySelector('[data-text-act="toggle-shortcut-drawer"]').click()`);
-      await t.waitFor(`!!document.getElementById('lnk-download-text-shortcut')`, 'external shortcut drawer open');
+      await t.waitFor(`!!document.getElementById('lnk-download-text-shortcut') && !!document.getElementById('lnk-download-voice-shortcut')`, 'external Voice & Text shortcut drawer open');
       const shortcutMeta = await t.ev(`(() => {
         const lnk = document.getElementById('lnk-download-text-shortcut');
+        const vLnk = document.getElementById('lnk-download-voice-shortcut');
         const sameOrigLinks = Array.from(document.querySelectorAll('a[href$=".shortcut"]')).filter(a => !a.href.includes('raw.githubusercontent.com'));
-        return { href: lnk?.getAttribute('href'), target: lnk?.getAttribute('target'), rel: lnk?.getAttribute('rel'), sameOrigCount: sameOrigLinks.length };
+        return {
+          href: lnk?.getAttribute('href'),
+          vHref: vLnk?.getAttribute('href'),
+          target: lnk?.getAttribute('target'),
+          vTarget: vLnk?.getAttribute('target'),
+          rel: lnk?.getAttribute('rel'),
+          sameOrigCount: sameOrigLinks.length,
+          hasMicBtn: !!document.getElementById('btn-voice-capture')
+        };
       })()`);
-      assert.ok(shortcutMeta.href.startsWith('https://raw.githubusercontent.com/'), 'installer link must point to external origin');
+      assert.ok(shortcutMeta.hasMicBtn, 'composer mic button present');
+      assert.ok(shortcutMeta.href.startsWith('https://raw.githubusercontent.com/'), 'text installer link must point to external origin');
+      assert.ok(shortcutMeta.vHref.startsWith('https://raw.githubusercontent.com/') && shortcutMeta.vHref.includes('Voice-to-Plan.shortcut'), 'voice installer link must point to external origin');
       assert.strictEqual(shortcutMeta.sameOrigCount, 0, 'zero foreground same-origin .shortcut links');
       await t.ev(`document.querySelector('[data-text-act="close-shortcut-drawer"]').click()`);
       await t.ev(`document.getElementById('sheet-close-btn').click()`);
@@ -546,6 +662,25 @@ async function runCdpUiSuite() {
         assert.ok(mob.scrollW <= mob.vw, `mobile scrollWidth ${mob.scrollW} > ${mob.vw}`);
         assert.ok(mob.capFont >= 16, `mobile capture textarea font must be >= 16px (got ${mob.capFont})`);
         assert.strictEqual(mob.titlesInPlan, 0, 'zero native [title] tooltips on mobile');
+
+        // Verify mobile 390x844 geometry while composer mic recording pill + cancel button are active
+        await t.ev(`(() => {
+          const fakeTrack = { stop() {}, addEventListener() {} };
+          Object.defineProperty(navigator, 'mediaDevices', {
+            configurable: true,
+            value: { getUserMedia: async () => ({ getTracks: () => [fakeTrack] }) }
+          });
+          window.MediaRecorder = class FakeMobRecorder {
+            static isTypeSupported() { return true; }
+            addEventListener() {}
+            start() {}
+            stop() {}
+          };
+          document.getElementById('btn-voice-capture').click();
+        })()`);
+        await t.waitFor(`document.getElementById('btn-voice-capture').classList.contains('is-recording') && !document.getElementById('btn-voice-cancel').hidden`, 'mobile recording active');
+        const mobRec = await t.ev(`({ scrollW: document.documentElement.scrollWidth, vw: window.innerWidth })`);
+        assert.ok(mobRec.scrollW <= mobRec.vw, `mobile recording scrollWidth ${mobRec.scrollW} > ${mobRec.vw}`);
       }
     );
 

@@ -733,6 +733,92 @@ html[data-theme="dark"] .hud-new-plan-btn {
   max-height: 112px;
 }
 
+.capture-voice-controls {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  flex-shrink: 0;
+}
+
+.capture-mic-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 5px;
+  min-width: 30px;
+  height: 30px;
+  padding: 0 7px;
+  border-radius: 7px;
+  background: var(--bg-subtle);
+  border: 1px solid var(--border-subtle);
+  color: var(--text-secondary);
+  font-size: 11.5px;
+  font-weight: 700;
+  cursor: pointer;
+  transition: border-color 0.12s ease, background-color 0.12s ease, color 0.12s ease;
+}
+
+.capture-mic-btn:hover {
+  border-color: var(--brass);
+  color: var(--text-primary);
+  background: var(--brass-soft);
+}
+
+.capture-mic-btn .mic-svg {
+  width: 14px;
+  height: 14px;
+  flex-shrink: 0;
+}
+
+.capture-mic-btn.is-recording {
+  background: rgba(220, 38, 38, 0.12);
+  border-color: var(--crimson);
+  color: var(--crimson);
+  padding: 0 9px;
+}
+
+.capture-mic-btn.is-recording::before {
+  content: '';
+  width: 7px;
+  height: 7px;
+  border-radius: 999px;
+  background: var(--crimson);
+  animation: plannerVoicePulse 1s ease-in-out infinite;
+}
+
+.capture-mic-btn.is-transcribing {
+  background: var(--brass-soft);
+  border-color: var(--border-strong);
+  color: var(--brass-bright);
+  padding: 0 9px;
+  pointer-events: none;
+}
+
+.capture-mic-cancel {
+  width: 26px;
+  height: 26px;
+  border-radius: 7px;
+  background: var(--bg-subtle);
+  border: 1px solid var(--border-subtle);
+  color: var(--text-secondary);
+  font-size: 11px;
+  font-weight: 800;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+}
+
+.capture-mic-cancel:hover {
+  border-color: var(--crimson);
+  color: var(--crimson);
+}
+
+@keyframes plannerVoicePulse {
+  0%, 100% { opacity: 1; transform: scale(1); }
+  50% { opacity: 0.4; transform: scale(0.82); }
+}
+
 .capture-details-btn.ai-decompose-btn {
   background: var(--brass-soft);
   border-color: var(--border-strong);

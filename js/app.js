@@ -783,6 +783,7 @@
       notes: '',
       checklistRaw: '',
       recur: 'none',
+      voiceTranscript: '',
       excludedMultiIdx: {},
       decomposedItems: null,
       decomposedForText: ''
@@ -819,6 +820,9 @@
     ingestBusy: false,
     textShortcutDrawerOpen: false,
     aiDecomposeBusy: false,
+    voiceRecording: false,
+    voiceTranscribing: false,
+    voiceStartedAt: 0,
     sheetOpenedWithUnreadIds: [],
     recentlyCompletedUntil: {},
     completedSectionOpen: false,
@@ -3715,8 +3719,8 @@
             const isPrayer = Boolean(payload.openPrayer || payload.tab === 'prayers');
             reg.showNotification(payload.title || 'Planner', {
               body: payload.body || '',
-              icon: './icon-192.png?v=36',
-              badge: './icon-192.png?v=36',
+              icon: './icon-192.png?v=37',
+              badge: './icon-192.png?v=37',
               tag: payload.tag || 'theo-cmd-notif',
               renotify: false,
               requireInteraction: Boolean(payload.requireInteraction),
@@ -4306,6 +4310,290 @@
     } catch {}
   }
 
+  const MAX_VOICE_RECORD_MS = 45000;
+  const MAX_VOICE_BYTES = 1800 * 1024;
+  let voiceMediaStream = null;
+  let voiceMediaRecorder = null;
+  let voiceChunks = [];
+  let voiceTickTimer = null;
+  let voiceAutoStopTimer = null;
+  let voiceShouldDiscard = false;
+  let voiceStarting = false;
+  let voiceStartAborted = false;
+
+  function formatVoiceElapsed(ms) {
+    const secs = Math.max(0, Math.floor(Number(ms || 0) / 1000));
+    const m = Math.floor(secs / 60);
+    const s = secs % 60;
+    return `${m}:${String(s).padStart(2, '0')}`;
+  }
+
+  function updateVoiceControlsUi() {
+    const btn = document.getElementById('btn-voice-capture');
+    const lbl = document.getElementById('mic-rec-label');
+    const cancelBtn = document.getElementById('btn-voice-cancel');
+    if (!btn) return;
+    btn.classList.toggle('is-recording', Boolean(state.voiceRecording));
+    btn.classList.toggle('is-transcribing', Boolean(state.voiceTranscribing));
+    btn.disabled = Boolean(state.voiceTranscribing);
+    if (state.voiceRecording) {
+      btn.setAttribute('aria-label', 'Stop recording and transcribe voice note');
+      if (lbl) {
+        lbl.hidden = false;
+        lbl.textContent = formatVoiceElapsed(Date.now() - state.voiceStartedAt);
+      }
+      if (cancelBtn) cancelBtn.hidden = false;
+    } else if (state.voiceTranscribing) {
+      btn.setAttribute('aria-label', 'Transcribing voice note');
+      if (lbl) {
+        lbl.hidden = false;
+        lbl.textContent = 'Transcribing…';
+      }
+      if (cancelBtn) cancelBtn.hidden = true;
+    } else {
+      btn.setAttribute('aria-label', 'Record voice note to plan');
+      if (lbl) {
+        lbl.hidden = true;
+        lbl.textContent = '0:00';
+      }
+      if (cancelBtn) cancelBtn.hidden = true;
+    }
+  }
+
+  function cleanupVoiceStream() {
+    if (voiceTickTimer) {
+      clearInterval(voiceTickTimer);
+      voiceTickTimer = null;
+    }
+    if (voiceAutoStopTimer) {
+      clearTimeout(voiceAutoStopTimer);
+      voiceAutoStopTimer = null;
+    }
+    if (voiceMediaStream) {
+      try {
+        for (const tr of voiceMediaStream.getTracks()) tr.stop();
+      } catch {}
+      voiceMediaStream = null;
+    }
+    voiceMediaRecorder = null;
+    state.voiceRecording = false;
+    state.voiceStartedAt = 0;
+    updateVoiceControlsUi();
+  }
+
+  async function blobToBase64(blob) {
+    const buf = await blob.arrayBuffer();
+    const u8 = new Uint8Array(buf);
+    const parts = [];
+    const CHUNK = 0x8000;
+    for (let i = 0; i < u8.length; i += CHUNK) {
+      parts.push(String.fromCharCode(...u8.subarray(i, i + CHUNK)));
+    }
+    return btoa(parts.join(''));
+  }
+
+  function pickVoiceRecorderMime() {
+    if (typeof MediaRecorder === 'undefined') return '';
+    if (typeof MediaRecorder.isTypeSupported !== 'function') return '';
+    for (const c of ['audio/webm;codecs=opus', 'audio/webm', 'audio/mp4', 'audio/ogg;codecs=opus']) {
+      try {
+        if (MediaRecorder.isTypeSupported(c)) return c;
+      } catch {}
+    }
+    return '';
+  }
+
+  function isAudioUploadFile(file) {
+    if (!file) return false;
+    const t = String(file.type || '').toLowerCase();
+    if (t.startsWith('audio/')) return true;
+    return /\.(m4a|mp3|wav|ogg|webm|aac|caf)$/i.test(String(file.name || ''));
+  }
+
+  async function transcribeAudioBlob(blob, mimeHint = '') {
+    if (!blob) return false;
+    if (state.voiceTranscribing) {
+      showToast('Already transcribing — please wait');
+      return false;
+    }
+    if (!hasPairedStoreKey() && !window.__PLANNER_ALLOW_PAIR_MOCK_FETCH) {
+      showToast('Pair this device first (6-digit code) to transcribe voice notes');
+      return false;
+    }
+    if (isHeadlessQuarantine() && !window.__PLANNER_ALLOW_PAIR_MOCK_FETCH) {
+      showToast('Voice transcription disabled in headless mode');
+      return false;
+    }
+    if (blob.size < 200) {
+      showToast('Voice clip too short');
+      return false;
+    }
+    if (blob.size > MAX_VOICE_BYTES) {
+      showToast('Audio clip exceeds 1.8 MB (~45s) limit');
+      return false;
+    }
+
+    state.voiceTranscribing = true;
+    updateVoiceControlsUi();
+
+    let ctrl = null;
+    let timer = null;
+    try {
+      const audioB64 = await blobToBase64(blob);
+      const cleanMime = String(mimeHint || blob.type || 'audio/mp4').split(';')[0].trim() || 'audio/mp4';
+      ctrl = new AbortController();
+      timer = setTimeout(() => ctrl.abort(), 20000);
+      const res = await fetch(CLOUD_URL, {
+        method: 'POST',
+        headers: { 'Content-Type': 'text/plain;charset=UTF-8' },
+        body: JSON.stringify({
+          key: CLOUD_KEY,
+          op: 'transcribe_voice',
+          mime: cleanMime,
+          audioB64
+        }),
+        signal: ctrl.signal
+      });
+      const data = await res.json().catch(() => null);
+      if (!res.ok || !data?.ok || !data?.transcript) {
+        showToast(data?.error || data?.summary || 'No clear speech detected');
+        return false;
+      }
+      const transcript = String(data.transcript || '').trim();
+      const capInp = document.getElementById('capture-input');
+      const prevVal = String((capInp ? capInp.value : state.draft.text) || '').trim();
+      const nextVal = prevVal ? `${prevVal}. ${transcript}` : transcript;
+      state.draft.text = nextVal;
+      state.draft.voiceTranscript = state.draft.voiceTranscript
+        ? `${state.draft.voiceTranscript}. ${transcript}`
+        : transcript;
+      if (state.draft.decomposedForText && state.draft.decomposedForText !== nextVal.trim()) {
+        state.draft.decomposedItems = null;
+        state.draft.decomposedForText = '';
+      }
+      if (capInp) {
+        capInp.value = nextVal;
+        capInp.style.height = 'auto';
+        capInp.style.height = `${Math.min(116, Math.max(24, capInp.scrollHeight))}px`;
+      }
+      renderLiveAdvisorDrawer();
+      showToast('Transcribed — review pills or tap Plan');
+      return true;
+    } catch {
+      showToast('Could not reach Whisper service — check connection');
+      return false;
+    } finally {
+      if (timer) clearTimeout(timer);
+      state.voiceTranscribing = false;
+      updateVoiceControlsUi();
+    }
+  }
+
+  function stopVoiceCapture(cancel = false) {
+    if (voiceStarting) {
+      if (cancel) voiceStartAborted = true;
+      return;
+    }
+    if (!state.voiceRecording) return;
+    voiceShouldDiscard = Boolean(cancel);
+    const rec = voiceMediaRecorder;
+    if (voiceTickTimer) {
+      clearInterval(voiceTickTimer);
+      voiceTickTimer = null;
+    }
+    if (voiceAutoStopTimer) {
+      clearTimeout(voiceAutoStopTimer);
+      voiceAutoStopTimer = null;
+    }
+    if (rec && rec.state !== 'inactive') {
+      try {
+        rec.stop();
+        return;
+      } catch {}
+    }
+    cleanupVoiceStream();
+  }
+
+  async function startVoiceCapture() {
+    if (voiceStarting || state.voiceRecording || state.voiceTranscribing) return;
+    if (!hasPairedStoreKey() && !window.__PLANNER_ALLOW_PAIR_MOCK_FETCH) {
+      showToast('Pair this device first (6-digit code) to transcribe voice notes');
+      return;
+    }
+    if (!navigator.mediaDevices?.getUserMedia || typeof MediaRecorder === 'undefined') {
+      document.getElementById('capture-audio-file')?.click();
+      return;
+    }
+    voiceStarting = true;
+    voiceStartAborted = false;
+    try {
+      const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+      if (voiceStartAborted) {
+        try {
+          for (const tr of stream.getTracks()) tr.stop();
+        } catch {}
+        return;
+      }
+      const mimeType = pickVoiceRecorderMime();
+      const rec = mimeType ? new MediaRecorder(stream, { mimeType }) : new MediaRecorder(stream);
+      voiceMediaStream = stream;
+      voiceMediaRecorder = rec;
+      voiceChunks = [];
+      voiceShouldDiscard = false;
+      state.voiceRecording = true;
+      state.voiceStartedAt = Date.now();
+      updateVoiceControlsUi();
+
+      for (const tr of stream.getTracks()) {
+        tr.addEventListener('ended', () => {
+          if (!state.voiceRecording) return;
+          const elapsed = Date.now() - state.voiceStartedAt;
+          stopVoiceCapture(elapsed < 800);
+        });
+      }
+
+      rec.addEventListener('error', () => {
+        voiceChunks = [];
+        cleanupVoiceStream();
+        showToast('Voice recording failed');
+      });
+      rec.addEventListener('dataavailable', (ev) => {
+        if (ev.data && ev.data.size > 0) voiceChunks.push(ev.data);
+      });
+      rec.addEventListener('stop', async () => {
+        const discard = voiceShouldDiscard;
+        const recMime = rec.mimeType || mimeType || 'audio/mp4';
+        const chunks = voiceChunks.slice();
+        voiceChunks = [];
+        cleanupVoiceStream();
+        if (discard || chunks.length === 0) {
+          if (discard) showToast('Voice recording cancelled');
+          return;
+        }
+        const blob = new Blob(chunks, { type: recMime });
+        await transcribeAudioBlob(blob, recMime);
+      });
+
+      rec.start(250);
+      voiceTickTimer = setInterval(updateVoiceControlsUi, 250);
+      voiceAutoStopTimer = setTimeout(() => {
+        if (state.voiceRecording) stopVoiceCapture(false);
+      }, MAX_VOICE_RECORD_MS);
+    } catch {
+      cleanupVoiceStream();
+      showToast('Microphone unavailable — pick an audio file instead');
+      document.getElementById('capture-audio-file')?.click();
+    } finally {
+      voiceStarting = false;
+    }
+  }
+
+  function toggleVoiceCapture() {
+    if (state.voiceTranscribing) return;
+    if (state.voiceRecording) stopVoiceCapture(false);
+    else startVoiceCapture();
+  }
+
   async function triggerDraftDecomposition() {
     const rawText = String(
       document.getElementById('capture-input')?.value || state.draft.text || ''
@@ -4490,6 +4778,7 @@
       return;
     }
 
+    const rawVoiceTranscript = String(state.draft.voiceTranscript || '').trim();
     const extraSteps = parseChecklistStepsFromText(state.draft.checklistRaw || '');
     const createdItems = [];
     for (let i = 0; i < itemsToCreate.length; i++) {
@@ -4500,6 +4789,14 @@
           : i === 0
             ? extraSteps
             : [];
+      const draftNotes = itemsToCreate.length === 1 ? state.draft.notes || '' : '';
+      const autoVoiceNote =
+        !draftNotes &&
+        rawVoiceTranscript &&
+        (itemsToCreate.length > 1 ||
+          String(p.title || '').trim().toLowerCase() !== rawVoiceTranscript.toLowerCase())
+          ? `Voice: ${rawVoiceTranscript}`.slice(0, 1000)
+          : '';
       const item = materializePlannedItem(
         {
           ...p,
@@ -4508,7 +4805,7 @@
         },
         {
           customGroup: itemsToCreate.length === 1 ? state.draft.customGroup || '' : '',
-          notes: itemsToCreate.length === 1 ? state.draft.notes || '' : '',
+          notes: draftNotes || autoVoiceNote,
           keepCategory: itemsToCreate.length === 1 && Boolean(state.draft.clusterOverride)
         }
       );
@@ -8876,21 +9173,23 @@
     const paired = hasPairedStoreKey();
     const tokens = Array.isArray(state.ingestTokens) ? state.ingestTokens : [];
     const minted = state.mintedIngestToken || '';
+    const externalVoiceShortcutUrl =
+      'https://raw.githubusercontent.com/HusseinBdeir/planner/main/assets/Voice-to-Plan.shortcut';
     const externalShortcutUrl =
       'https://raw.githubusercontent.com/HusseinBdeir/planner/main/assets/Text-to-Plan.shortcut';
 
     titleWrap.innerHTML = `
       <div>
-        <strong style="font-size:15px">Text to Plan &amp; Siri Automation</strong>
-        <div style="font-size:11px;color:var(--text-muted)">Send any text, WhatsApp forward, or Siri command directly into Planner without opening the app</div>
+        <strong style="font-size:15px">Voice, Text &amp; Siri Automation</strong>
+        <div style="font-size:11px;color:var(--text-muted)">Speak a voice note, send a WhatsApp forward, or trigger the iPhone Action Button directly into Planner</div>
       </div>
     `;
 
     body.innerHTML = `
       <div class="text-setup-card">
-        <div style="font-size:12.5px;font-weight:700;color:var(--text-primary)">1. Scoped Write-Only Text Token</div>
+        <div style="font-size:12.5px;font-weight:700;color:var(--text-primary)">1. Scoped Write-Only Capture Token</div>
         <div style="font-size:11.5px;color:var(--text-secondary)">
-          Works on <strong>iPhone Shortcuts</strong>, <strong>Siri</strong> ("Hey Siri, Text to Plan"), and the <strong>Action Button</strong>. Tokens can only file plans and can be revoked anytime.
+          Powers <strong>Voice to Plan</strong> (Workers AI Whisper, bilingual EN + Lebanese Arabic), <strong>Text to Plan</strong>, <strong>Siri</strong>, and the <strong>Action Button</strong>. Tokens can only file plans and can be revoked anytime.
         </div>
         ${
           !paired
@@ -8898,7 +9197,7 @@
             : `
           <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap">
             <button type="button" class="np-btn-primary" id="btn-mint-ingest-token" data-text-act="mint-token" ${state.ingestBusy ? 'disabled' : ''}>
-              ${state.ingestBusy ? 'Working…' : minted ? 'Generate Another Token' : 'Generate Scoped Text Token'}
+              ${state.ingestBusy ? 'Working…' : minted ? 'Generate Another Token' : 'Generate Scoped Token'}
             </button>
           </div>
           ${
@@ -8907,7 +9206,7 @@
             <div class="text-token-box">${esc(minted)}</div>
             <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap">
               <button type="button" class="mini-chip active" data-text-act="copy-token">Copy Token</button>
-              <span style="font-size:11px;color:var(--text-muted)">Shown once — paste it when importing or editing Text to Plan</span>
+              <span style="font-size:11px;color:var(--text-muted)">Shown once — paste it when importing Voice to Plan or Text to Plan</span>
             </div>
           `
               : ''
@@ -8940,16 +9239,22 @@
       </div>
 
       <div class="text-setup-card">
-        <div style="font-size:12.5px;font-weight:700;color:var(--text-primary)">2. Run or Install Apple Shortcut ("Text to Plan")</div>
+        <div style="font-size:12.5px;font-weight:700;color:var(--text-primary)">2. Voice Note Upload &amp; Apple Shortcuts</div>
         <div style="font-size:11.5px;color:var(--text-secondary)">
-          Tap <strong>Run "Text to Plan" in Shortcuts</strong> once installed, or share any WhatsApp/Messages text to Planner from the iOS Share Sheet.
+          Tap the <strong>Mic</strong> inside the composer bar for live speech, import a recorded audio clip (including WhatsApp voice notes), or launch an iPhone Shortcut.
         </div>
         <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap">
-          <a class="np-btn-primary" href="shortcuts://run-shortcut?name=Text%20to%20Plan" style="text-decoration:none;display:inline-flex;align-items:center">
-            Run "Text to Plan" in Shortcuts
+          <button type="button" class="np-btn-secondary" id="btn-import-audio-note" data-text-act="import-audio-file">
+            Import Audio Note (.m4a / .ogg)
+          </button>
+          <a class="np-btn-primary" href="shortcuts://run-shortcut?name=Voice%20to%20Plan" style="text-decoration:none;display:inline-flex;align-items:center">
+            Run "Voice to Plan"
+          </a>
+          <a class="np-btn-secondary" href="shortcuts://run-shortcut?name=Text%20to%20Plan" style="text-decoration:none;display:inline-flex;align-items:center">
+            Run "Text to Plan"
           </a>
           <button type="button" class="np-btn-secondary" data-text-act="toggle-shortcut-drawer">
-            ${state.textShortcutDrawerOpen ? 'Hide Installer' : 'Install / Re-Download Shortcut'}
+            ${state.textShortcutDrawerOpen ? 'Hide Installers' : 'Install / Re-Download Shortcuts'}
           </button>
         </div>
         ${
@@ -8957,9 +9262,17 @@
             ? `
           <div style="padding:10px;border-radius:8px;background:var(--bg-card);border:1px solid var(--border-subtle);display:flex;flex-direction:column;gap:7px">
             <div style="font-size:11.5px;color:var(--text-secondary)">
-              Opens in Safari so iOS Shortcuts can import cleanly without disrupting the Home Screen app. Paste your token when prompted.
+              Opens in Safari so iOS Shortcuts imports cleanly without disrupting the Home Screen app. Paste your token when prompted.
             </div>
             <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap">
+              <a
+                class="mini-chip active"
+                id="lnk-download-voice-shortcut"
+                href="${externalVoiceShortcutUrl}"
+                target="_blank"
+                rel="noopener external"
+                style="text-decoration:none"
+              >Install Voice to Plan (Safari)</a>
               <a
                 class="mini-chip active"
                 id="lnk-download-text-shortcut"
@@ -8967,7 +9280,7 @@
                 target="_blank"
                 rel="noopener external"
                 style="text-decoration:none"
-              >Open Shortcut Installer (Safari)</a>
+              >Install Text to Plan (Safari)</a>
               <button type="button" class="mini-chip" data-text-act="close-shortcut-drawer">Cancel</button>
             </div>
           </div>
@@ -9781,6 +10094,23 @@
       openNewPlanSheet({ fromDraft: true });
     });
 
+    document.getElementById('btn-voice-capture')?.addEventListener('click', () => {
+      toggleVoiceCapture();
+    });
+
+    document.getElementById('btn-voice-cancel')?.addEventListener('click', () => {
+      stopVoiceCapture(true);
+    });
+
+    document.getElementById('capture-audio-file')?.addEventListener('change', async (e) => {
+      const inp = e.target;
+      const file = inp?.files?.[0];
+      if (file) {
+        await transcribeAudioBlob(file, file.type);
+      }
+      if (inp) inp.value = '';
+    });
+
     // Capture Bar input & submit
     const capInp = document.getElementById('capture-input');
     const capShell = document.getElementById('capture-input-shell');
@@ -9793,6 +10123,11 @@
     // Global Escape & keyboard shortcut ('n' opens New Plan when not typing)
     document.addEventListener('keydown', (e) => {
       if (e.key === 'Escape') {
+        if (state.voiceRecording) {
+          e.preventDefault();
+          stopVoiceCapture(true);
+          return;
+        }
         const bd = document.getElementById('sheet-backdrop');
         if (bd && !bd.hidden) {
           e.preventDefault();
@@ -9837,6 +10172,30 @@
       }
     });
 
+    capShell?.addEventListener('paste', (e) => {
+      const files = Array.from(e.clipboardData?.files || []);
+      const audioFile = files.find(isAudioUploadFile);
+      if (audioFile) {
+        e.preventDefault();
+        transcribeAudioBlob(audioFile, audioFile.type);
+      }
+    });
+
+    capShell?.addEventListener('dragover', (e) => {
+      if (e.dataTransfer && Array.from(e.dataTransfer.types || []).includes('Files')) {
+        e.preventDefault();
+      }
+    });
+
+    capShell?.addEventListener('drop', (e) => {
+      const files = Array.from(e.dataTransfer?.files || []);
+      const audioFile = files.find(isAudioUploadFile);
+      if (audioFile) {
+        e.preventDefault();
+        transcribeAudioBlob(audioFile, audioFile.type);
+      }
+    });
+
     capInp?.addEventListener('input', () => {
       state.draft.text = capInp.value;
       if (state.draft.decomposedForText && state.draft.decomposedForText !== capInp.value.trim()) {
@@ -9846,6 +10205,7 @@
       if (!capInp.value.trim()) {
         state.draft.excludedMultiIdx = {};
         state.draft.keepTodayOverride = false;
+        state.draft.voiceTranscript = '';
       }
       syncCapHeight();
       renderLiveAdvisorDrawer();
@@ -11200,6 +11560,11 @@
           await revokeIngestTokenById(tokId);
           return;
         }
+        if (tAct === 'import-audio-file') {
+          closeActiveSheet();
+          document.getElementById('capture-audio-file')?.click();
+          return;
+        }
         if (tAct === 'toggle-shortcut-drawer') {
           state.textShortcutDrawerOpen = !state.textShortcutDrawerOpen;
           renderTextAutomationSheetBody();
@@ -11770,7 +12135,7 @@
         }
       });
       navigator.serviceWorker
-        .register('./sw.js?v=36', { updateViaCache: 'none' })
+        .register('./sw.js?v=37', { updateViaCache: 'none' })
         .then(async (reg) => {
           reg.update().catch(() => {});
           if (reg.waiting) reg.waiting.postMessage({ type: 'SKIP_WAITING' });
@@ -11875,6 +12240,10 @@
       });
     });
     document.addEventListener('visibilitychange', () => {
+      if (document.visibilityState === 'hidden' && state.voiceRecording) {
+        stopVoiceCapture(Date.now() - state.voiceStartedAt < 800);
+        return;
+      }
       if (document.visibilityState === 'visible') {
         if (!isFormControlFocused()) loadLocalState();
         syncNotificationsWithSwCache().finally(() => {
