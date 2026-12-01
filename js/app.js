@@ -745,10 +745,54 @@
     return Number.isFinite(v) ? v.toLocaleString('en-US', { maximumFractionDigits: 0 }) : '0';
   }
 
+  function fmtDurationShort(mins) {
+    const m = Math.max(0, Math.round(Number(mins || 0)));
+    if (!m) return '0m';
+    if (m < 60) return `${m}m`;
+    const h = Math.floor(m / 60);
+    const rem = m % 60;
+    return rem > 0 ? `${h}h ${rem}m` : `${h}h`;
+  }
+
+  function normalizePlanningMode(mode) {
+    const m = String(mode || '').trim().toLowerCase();
+    if (!m || m === 'radar' || m === 'day') return 'day';
+    if (m === 'horizon' || m === 'week') return 'week';
+    if (m === 'bus' || m === 'clusters' || m === 'subtopics' || m === 'domains') return 'domains';
+    if (m === 'completed') return 'completed';
+    return 'day';
+  }
+
+  function createEmptyDraft() {
+    return {
+      text: '',
+      waitChoice: 'auto',
+      whenSelect: 'auto',
+      whenOverride: '',
+      horizon: 'auto',
+      priority: '',
+      clusterOverride: '',
+      buOverride: '',
+      daySlotOverride: '',
+      estMinOverride: 0,
+      keepTodayOverride: false,
+      customGroup: '',
+      assigneeId: '',
+      assigneeName: '',
+      assigneeBu: '',
+      notes: '',
+      checklistRaw: '',
+      recur: 'none',
+      excludedMultiIdx: {},
+      decomposedItems: null,
+      decomposedForText: ''
+    };
+  }
+
   const state = {
     theme: localStorage.getItem('theo_cmd_theme_v2') === 'dark' ? 'dark' : 'light',
     activeTab: 'planning', // 'planning' | 'tasks' | 'delegated' | 'score' | 'prayers'
-    planningMode: 'radar', // 'radar' | 'horizon' | 'bus' | 'clusters' | 'subtopics'
+    planningMode: 'day', // 'day' | 'week' | 'domains' | 'completed'
     selectedPlanDate: '', // '' or 'YYYY-MM-DD'
     scoreDate: todayIso(),
     boardFilter: 'all',
@@ -763,10 +807,18 @@
     expandedRowId: '',
     clusterPickerRowId: '',
     activeInlineClusterId: '',
+    activeInlineSlotId: '',
+    carriedExpanded: false,
+    lastBulkTriageUndo: null,
     openClusterSheetId: '',
     openTaskWorkbenchId: '',
-    openSheetKind: '', // '' | 'cluster' | 'roster' | 'notifications' | 'workbench' | 'new_plan'
+    openSheetKind: '', // '' | 'cluster' | 'roster' | 'notifications' | 'workbench' | 'new_plan' | 'text_setup'
     newPlanForm: null,
+    ingestTokens: [],
+    mintedIngestToken: '',
+    ingestBusy: false,
+    textShortcutDrawerOpen: false,
+    aiDecomposeBusy: false,
     sheetOpenedWithUnreadIds: [],
     recentlyCompletedUntil: {},
     completedSectionOpen: false,
@@ -787,25 +839,13 @@
     teamRoster: [...DEFAULT_TEAM_ROSTER],
     prayerConfig: { ...DEFAULT_PRAYER_CONFIG },
     notifPrefs: { ...DEFAULT_NOTIF_PREFS },
+    learnedRouting: { tokens: {}, updatedAt: 0 },
     notifications: [],
     checkedNotifKeys: [],
     cloudPushDevices: [],
     delegatedCloudMap: {},
     updatedAt: 0,
-    draft: {
-      text: '',
-      waitChoice: 'auto',
-      horizon: 'auto', // 'auto' | 'today' | 'tomorrow' | 'week' | 'backlog'
-      priority: '', // '' | 'p1' | 'p2' | 'p3'
-      clusterOverride: '',
-      customGroup: '',
-      assigneeId: '',
-      assigneeName: '',
-      assigneeBu: '',
-      notes: '',
-      checklistRaw: '',
-      recur: 'none'
-    }
+    draft: createEmptyDraft()
   };
 
   /* ============================================================================
@@ -933,6 +973,16 @@
     const rawHor = String(rem.horizon || '').toLowerCase();
     const horizon = ['today', 'tomorrow', 'week', 'backlog'].includes(rawHor) ? rawHor : '';
     const checklist = normalizeChecklistArray(rem.checklist);
+    let daySlot = ['morning', 'afternoon', 'evening'].includes(rem.daySlot) ? rem.daySlot : '';
+    if (!daySlot && Number(rem.dueAt || 0) > 0) {
+      const hr = new Date(Number(rem.dueAt)).getHours();
+      daySlot = hr < 12 ? 'morning' : hr < 18 ? 'afternoon' : 'evening';
+    }
+    if (!daySlot) {
+      daySlot = rem.category === 'family' || rem.category === 'want_to_do' ? 'evening' : 'morning';
+    }
+    const rawEst = Number(rem.estMin || 0);
+    const estMin = Number.isFinite(rawEst) && rawEst > 0 ? Math.max(5, Math.min(240, Math.round(rawEst))) : 20;
     return {
       ...rem,
       completed,
@@ -940,6 +990,9 @@
       priority,
       horizon,
       planDate,
+      daySlot,
+      estMin,
+      isFocusOutcome: Boolean(rem.isFocusOutcome),
       hasAlarm,
       notes: String(rem.notes || '').trim(),
       checklist,
@@ -1061,6 +1114,7 @@
       teamRoster: state.teamRoster,
       prayerConfig: state.prayerConfig,
       notifPrefs: state.notifPrefs,
+      learnedRouting: state.learnedRouting || { tokens: {}, updatedAt: 0 },
       updatedAt: state.updatedAt
     });
     try {
@@ -1198,6 +1252,23 @@
           state.prayerConfig = incP;
           changed = true;
         }
+      }
+    }
+
+    if (
+      incoming.learnedRouting &&
+      typeof incoming.learnedRouting === 'object' &&
+      !Array.isArray(incoming.learnedRouting) &&
+      window.PlannerEngine?.mergeLearnedRouting
+    ) {
+      const nextLR = window.PlannerEngine.mergeLearnedRouting(
+        state.learnedRouting,
+        incoming.learnedRouting,
+        Date.now()
+      );
+      if (JSON.stringify(nextLR) !== JSON.stringify(state.learnedRouting)) {
+        state.learnedRouting = nextLR;
+        changed = true;
       }
     }
 
@@ -1957,6 +2028,152 @@
     return epochToIsoLocal(t);
   }
 
+  function buildAppPrayerTimesMap(daysAhead = 8) {
+    const map = {};
+    const baseIso = todayIso();
+    for (let i = -1; i <= daysAhead; i++) {
+      const iso = shiftIsoDate(baseIso, i);
+      if (!iso) continue;
+      map[iso] = computeShiaPrayerTimesForDate(iso);
+    }
+    return map;
+  }
+
+  function recordRoutingCorrection(beforeSnapshot, afterItem) {
+    if (!window.PlannerEngine?.learnFromUserCorrection || !afterItem || !afterItem.title) return;
+    state.learnedRouting = window.PlannerEngine.learnFromUserCorrection(
+      state.learnedRouting,
+      beforeSnapshot,
+      afterItem,
+      Date.now()
+    );
+  }
+
+  function planDraftWithEngine(rawText, overrides = {}) {
+    const cleanText = String(rawText || '').trim();
+    if (!cleanText) {
+      return { items: [], summary: '', needsAiRefinement: false };
+    }
+    const selIso =
+      state.selectedPlanDate && state.selectedPlanDate !== 'all' ? state.selectedPlanDate : '';
+
+    if (
+      state.draft.decomposedItems &&
+      Array.isArray(state.draft.decomposedItems) &&
+      state.draft.decomposedItems.length > 0 &&
+      state.draft.decomposedForText === cleanText
+    ) {
+      const cloned = state.draft.decomposedItems.map((it) => ({ ...it }));
+      if (cloned.length === 1) {
+        applySingleDraftOverrides(cloned[0], overrides);
+      }
+      return {
+        items: cloned,
+        summary: `${cloned.length} smart plan${cloned.length === 1 ? '' : 's'}`,
+        needsAiRefinement: false,
+        usedAi: true
+      };
+    }
+
+    const res = window.PlannerEngine
+      ? window.PlannerEngine.parseAndPlanText(cleanText, {
+          nowMs: Date.now(),
+          timeZone: state.prayerConfig?.timeZone || 'Asia/Beirut',
+          prayerTimesByIso: buildAppPrayerTimesMap(8),
+          teamRoster: state.teamRoster,
+          learnedRouting: state.learnedRouting,
+          existingReminders: state.reminders,
+          selectedPlanDate: selIso,
+          ...overrides
+        })
+      : { items: [], summary: '', needsAiRefinement: false };
+
+    if (res.items.length === 1) {
+      applySingleDraftOverrides(res.items[0], overrides);
+    }
+    return res;
+  }
+
+  function applySingleDraftOverrides(item, overrides = {}) {
+    if (!item) return item;
+    const baseIso = todayIso();
+    const tomIso = shiftIsoDate(baseIso, 1);
+
+    const catOv = overrides.clusterOverride ?? state.draft.clusterOverride;
+    if (catOv) {
+      item.category = catOv;
+    }
+    const buOv = overrides.buOverride !== undefined ? overrides.buOverride : state.draft.buOverride;
+    if (buOv !== undefined && buOv !== '') {
+      item.buId = buOv === '__personal__' ? '' : buOv;
+      const bMeta = BHFIRMS_BUS.find((b) => b.id === item.buId);
+      item.buTag = bMeta ? bMeta.short : '';
+    }
+    const asgName = overrides.assigneeName ?? state.draft.assigneeName;
+    if (asgName) {
+      item.assigneeName = asgName;
+      item.assigneeId = overrides.assigneeId ?? state.draft.assigneeId ?? '';
+      item.isDelegated = true;
+      if (!catOv) item.category = 'people';
+    }
+    const priOv = overrides.priority ?? state.draft.priority;
+    if (priOv) {
+      item.priority = priOv;
+    }
+    const slotOv = overrides.daySlotOverride ?? state.draft.daySlotOverride;
+    if (slotOv && ['morning', 'afternoon', 'evening'].includes(slotOv)) {
+      item.daySlot = slotOv;
+    }
+    const estOv = overrides.estMinOverride ?? state.draft.estMinOverride;
+    if (estOv && Number(estOv) > 0) {
+      item.estMin = Number(estOv);
+    }
+
+    const whenOv = overrides.whenOverride ?? state.draft.whenOverride ?? '';
+    if (whenOv === 'today') {
+      item.planDate = baseIso;
+      item.horizon = 'today';
+      item.timingLabel = 'Today';
+      item.autoDeferredReason = '';
+    } else if (whenOv === 'tomorrow') {
+      item.planDate = tomIso;
+      item.horizon = 'tomorrow';
+      item.timingLabel = 'Tomorrow';
+      item.autoDeferredReason = '';
+    } else if (whenOv === 'week') {
+      item.planDate = shiftIsoDate(baseIso, 3);
+      item.horizon = 'week';
+      item.timingLabel = formatIsoFriendly(item.planDate, false);
+      item.autoDeferredReason = '';
+    } else if (whenOv === 'backlog') {
+      item.planDate = '';
+      item.horizon = 'backlog';
+      item.hasAlarm = false;
+      item.dueAt = 0;
+      item.matureAt = 0;
+      item.isHold = false;
+      item.timingLabel = 'Someday';
+      item.autoDeferredReason = '';
+    } else if (state.draft.keepTodayOverride && item.autoDeferredReason) {
+      item.planDate = baseIso;
+      item.horizon = 'today';
+      item.timingLabel = 'Today';
+      item.autoDeferredReason = '';
+    }
+    return item;
+  }
+
+  function isCarriedOverItem(r, now = Date.now()) {
+    if (!r || r.completed || r.deleted) return false;
+    if (r.kind === 'parked' || r.category === 'ideas' || r.category === 'want_to_do') return false;
+    if (r.delegationStatus === 'done') return false;
+    if (isReadyNowItem(r, now)) return false;
+    const t = Number(r.matureAt || r.dueAt || 0);
+    if (isHoldOrTimerRecord(r) && t > now) return false;
+    const rIso = itemIsoDate(r);
+    return Boolean(rIso && rIso < todayIso());
+  }
+
   function getEffectiveHorizon(item, now = Date.now()) {
     if (!item) return 'backlog';
     const t = Number(item.matureAt || item.dueAt || 0);
@@ -1985,7 +2202,11 @@
     const rIso = itemIsoDate(r);
     if (rIso === targetIso) return true;
     if (targetIso === baseIso) {
-      if (rIso && rIso < baseIso && getEffectiveHorizon(r, now) === 'today') return true;
+      if (isCarriedOverItem(r, now)) return false;
+      if (isHoldOrTimerRecord(r) && Number(r.matureAt || r.dueAt || 0) > 0 && now >= Number(r.matureAt || r.dueAt || 0)) {
+        return true;
+      }
+      if (r.delegationStatus === 'done') return true;
       if (!rIso && getEffectiveHorizon(r, now) === 'today') return true;
     }
     if (targetIso === tomorrowIso && !rIso && getEffectiveHorizon(r, now) === 'tomorrow') {
@@ -3494,8 +3715,8 @@
             const isPrayer = Boolean(payload.openPrayer || payload.tab === 'prayers');
             reg.showNotification(payload.title || 'Planner', {
               body: payload.body || '',
-              icon: './icon-192.png?v=35',
-              badge: './icon-192.png?v=35',
+              icon: './icon-192.png?v=36',
+              badge: './icon-192.png?v=36',
               tag: payload.tag || 'theo-cmd-notif',
               renotify: false,
               requireInteraction: Boolean(payload.requireInteraction),
@@ -4074,20 +4295,179 @@
   /* ============================================================================
      ADD / UPDATE / DELEGATE TASK ACTIONS
      ============================================================================ */
-  function resolveDraftWhenSelection() {
-    const selEl = document.getElementById('draft-when-select');
-    const rawVal = selEl ? selEl.value : state.draft.whenSelect || 'auto';
-    const selIso =
-      state.selectedPlanDate && state.selectedPlanDate !== 'all' ? state.selectedPlanDate : '';
-    if (rawVal === 'today') return { choice: 'auto', horizonHint: 'today' };
-    if (rawVal === 'tomorrow') return { choice: 'auto', horizonHint: 'tomorrow' };
-    if (rawVal === 'week') return { choice: 'auto', horizonHint: 'week' };
-    if (rawVal === 'backlog') return { choice: 'park', horizonHint: 'backlog' };
-    if (rawVal === '1d') return { choice: '1d', horizonHint: 'tomorrow' };
-    if (rawVal === '5d') return { choice: '5d', horizonHint: 'week' };
-    if (selIso) return { choice: selIso, horizonHint: horizonFromIso(selIso) };
-    const h = state.draft.horizon && state.draft.horizon !== 'auto' ? state.draft.horizon : '';
-    return { choice: state.draft.waitChoice || 'auto', horizonHint: h };
+  function handTaskToTheo(titleText, extraNotes = '') {
+    const brief = `[Planner Handoff] ${String(titleText || '').trim()}${extraNotes ? `\nContext: ${extraNotes}` : ''}`;
+    try {
+      navigator.clipboard?.writeText(brief)?.catch?.(() => {});
+    } catch {}
+    showToast('Copied brief for THEO');
+    try {
+      window.open('https://theo.husseinbdeir.workers.dev/?new=claude', '_blank', 'noopener');
+    } catch {}
+  }
+
+  async function triggerDraftDecomposition() {
+    const rawText = String(
+      document.getElementById('capture-input')?.value || state.draft.text || ''
+    ).trim();
+    if (!rawText) {
+      showToast('Type a goal first to break it down');
+      return;
+    }
+    state.draft.text = rawText;
+    state.aiDecomposeBusy = true;
+    renderLiveAdvisorDrawer();
+
+    let nextItems = null;
+    let usedAi = false;
+    try {
+      if (
+        CLOUD_URL &&
+        CLOUD_KEY &&
+        (!isHeadlessQuarantine() || window.__PLANNER_ALLOW_PAIR_MOCK_FETCH)
+      ) {
+        const ctrl = new AbortController();
+        const t = setTimeout(() => ctrl.abort(), 5000);
+        const res = await fetch(CLOUD_URL, {
+          method: 'POST',
+          headers: { 'Content-Type': 'text/plain;charset=UTF-8' },
+          body: JSON.stringify({
+            key: CLOUD_KEY,
+            op: 'smart_plan',
+            mode: 'decompose',
+            text: rawText
+          }),
+          signal: ctrl.signal
+        }).finally(() => clearTimeout(t));
+        if (res.ok) {
+          const data = await res.json().catch(() => null);
+          if (data?.ok && Array.isArray(data.items) && data.items.length > 0) {
+            nextItems = data.items;
+            usedAi = Boolean(data.usedAi);
+          }
+        }
+      }
+    } catch {}
+
+    if (!nextItems) {
+      const localPlan = planDraftWithEngine(rawText);
+      nextItems = (localPlan.items || []).map((it) => ({
+        ...it,
+        checklist:
+          Array.isArray(it.checklist) && it.checklist.length > 0
+            ? it.checklist
+            : window.PlannerEngine
+              ? window.PlannerEngine.buildPlaybookSteps(it)
+              : []
+      }));
+    }
+
+    state.draft.decomposedItems = nextItems;
+    state.draft.decomposedForText = rawText;
+    state.draft.excludedMultiIdx = {};
+    state.aiDecomposeBusy = false;
+    renderLiveAdvisorDrawer();
+
+    const stepTotal = nextItems.reduce(
+      (sum, it) => sum + (Array.isArray(it.checklist) ? it.checklist.length : 0),
+      0
+    );
+    showToast(
+      nextItems.length > 1
+        ? `Split into ${nextItems.length} sequenced plans${usedAi ? ' (AI)' : ''}`
+        : `Generated ${stepTotal} checklist steps${usedAi ? ' (AI)' : ''}`
+    );
+  }
+
+  function materializePlannedItem(planned, opts = {}) {
+    const buId = planned.buId || '';
+    const buMeta = BHFIRMS_BUS.find((b) => b.id === buId);
+    let assigneeName = planned.assigneeName || '';
+    let assigneeId = planned.assigneeId || '';
+    if (assigneeId && !assigneeName) {
+      const m = state.teamRoster.find((x) => x.id === assigneeId);
+      if (m) assigneeName = m.name;
+    } else if (assigneeName && !assigneeId) {
+      const m = state.teamRoster.find((x) => x.name.toLowerCase() === assigneeName.toLowerCase());
+      if (m) assigneeId = m.id;
+    }
+
+    const subTag =
+      opts.customGroup ||
+      (assigneeName ? `${assigneeName}` : '') ||
+      planned.appTag ||
+      planned.buTag ||
+      (buMeta ? buMeta.short : '');
+
+    const id = `rem_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`;
+    const isDelegated = Boolean(assigneeName) || Boolean(opts.forceDelegated);
+    const taskToken = isDelegated ? randomToken(12) : '';
+    const category =
+      isDelegated && !opts.keepCategory && !planned.categoryOverride
+        ? 'people'
+        : planned.category || 'work';
+    const planDate = planned.planDate || '';
+    const dueAt = Number(planned.dueAt || 0);
+    const matureAt = Number(planned.matureAt || (planned.isHold ? dueAt : 0));
+    const effectiveHorizon =
+      planned.horizon ||
+      (planDate ? horizonFromIso(planDate) : category === 'ideas' || category === 'want_to_do' ? 'backlog' : 'today');
+    const checklist = Array.isArray(planned.checklist)
+      ? normalizeChecklistArray(planned.checklist)
+      : [];
+    const notes = String(opts.notes || planned.notes || '').trim();
+    const isParked = effectiveHorizon === 'backlog' && !planDate && !dueAt && !matureAt;
+    const daySlot = ['morning', 'afternoon', 'evening'].includes(planned.daySlot)
+      ? planned.daySlot
+      : category === 'family' || category === 'want_to_do'
+        ? 'evening'
+        : 'morning';
+    const estMin = Math.max(5, Math.min(240, Math.round(Number(planned.estMin || 20))));
+    const priority = planned.priority || 'p3';
+
+    const newItem = {
+      id,
+      title: String(planned.title || '').trim(),
+      category,
+      customGroup: opts.customGroup || '',
+      subTag,
+      buId,
+      amount: Number(planned.amount || 0),
+      priority,
+      horizon: effectiveHorizon,
+      planDate,
+      daySlot,
+      estMin,
+      isFocusOutcome: priority === 'p1',
+      hasAlarm: Boolean(planned.hasAlarm),
+      notes,
+      checklist,
+      kind: isParked ? 'parked' : planned.isHold ? 'wait' : 'task',
+      recur: planned.recur || 'none',
+      createdAt: Date.now(),
+      updatedAt: Date.now(),
+      dueAt,
+      matureAt,
+      completed: false,
+      isDelegated,
+      assigneeId,
+      assigneeName,
+      delegationStatus: isDelegated ? 'assigned' : '',
+      taskToken,
+      staffNote: '',
+      staffUpdatedAt: ''
+    };
+
+    if (assigneeName && !state.teamRoster.some((m) => m.name.toLowerCase() === assigneeName.toLowerCase())) {
+      state.teamRoster.push({
+        id: assigneeId || `tm_${Date.now().toString(36)}`,
+        name: assigneeName,
+        role: opts.assigneeRole || 'Team Member',
+        bu: buId || 'holding',
+        phone: opts.assigneePhone || ''
+      });
+    }
+    return newItem;
   }
 
   async function addTaskFromDraft(sendWhatsAppImmediately = false, keepFocus = false) {
@@ -4101,110 +4481,49 @@
       return;
     }
 
-    const clusterSelEl = document.getElementById('draft-cluster-select');
-    if (clusterSelEl && clusterSelEl.value && !state.draft.clusterOverride) {
-      state.draft.clusterOverride = clusterSelEl.value;
-    }
-
-    const ctx = extractSmartContext(rawText);
-    const cluster = detectCluster(rawText, state.draft.clusterOverride);
-    const { choice, horizonHint } = resolveDraftWhenSelection();
-    const timing = resolveTimingFromChoice(
-      choice,
-      rawText,
-      cluster.id,
-      ctx.amount,
-      horizonHint
+    const planned = planDraftWithEngine(rawText);
+    const itemsToCreate = (planned.items || []).filter(
+      (_, idx) => !state.draft.excludedMultiIdx?.[idx]
     );
-
-    const assigneeName = state.draft.assigneeName || ctx.assigneeName || '';
-    const assigneeId = state.draft.assigneeId || ctx.assigneeId || '';
-    const buId = state.draft.assigneeBu || ctx.buId || '';
-    const buMeta = BHFIRMS_BUS.find((b) => b.id === buId);
-    const subTag =
-      state.draft.customGroup ||
-      (assigneeName ? `${assigneeName}` : '') ||
-      ctx.appTag ||
-      ctx.buTag ||
-      (buMeta ? buMeta.short : '');
-
-    const cleanTitle = rawText.replace(/^@[A-Za-z0-9_]+\s*[:,-]?\s*/, '').trim() || rawText;
-    const id = `rem_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`;
-    const isDelegated = Boolean(assigneeName);
-    const taskToken = isDelegated ? randomToken(12) : '';
-    const priority = state.draft.priority || ctx.priority || 'p3';
-    const effectiveHorizon =
-      horizonHint ||
-      timing.horizon ||
-      (cluster.id === 'ideas' || cluster.id === 'want_to_do' ? 'backlog' : 'today');
-    const checklist = parseChecklistStepsFromText(state.draft.checklistRaw || '');
-    const notes = String(state.draft.notes || '').trim();
-    const planDate = timing.planDate || '';
-    const dueAt = Number(timing.targetAt || 0);
-    const isHold = Boolean(timing.isHold);
-    const isParked = effectiveHorizon === 'backlog' && !planDate && !dueAt;
-
-    const newItem = {
-      id,
-      title: cleanTitle,
-      category: isDelegated && !state.draft.clusterOverride ? 'people' : cluster.id,
-      customGroup: state.draft.customGroup || '',
-      subTag,
-      buId,
-      amount: ctx.amount || 0,
-      priority,
-      horizon: effectiveHorizon,
-      planDate,
-      hasAlarm: Boolean(timing.hasAlarm),
-      notes,
-      checklist,
-      kind: isParked ? 'parked' : isHold ? 'wait' : 'task',
-      recur: timing.recur || 'none',
-      createdAt: Date.now(),
-      updatedAt: Date.now(),
-      dueAt,
-      matureAt: isHold ? dueAt : 0,
-      completed: false,
-      isDelegated,
-      assigneeId,
-      assigneeName,
-      delegationStatus: isDelegated ? 'assigned' : '',
-      taskToken,
-      staffNote: '',
-      staffUpdatedAt: ''
-    };
-
-    if (assigneeName && !state.teamRoster.some((m) => m.name.toLowerCase() === assigneeName.toLowerCase())) {
-      state.teamRoster.push({
-        id: `tm_${Date.now().toString(36)}`,
-        name: assigneeName,
-        role: 'Team Member',
-        bu: buId || 'holding',
-        phone: ''
-      });
+    if (itemsToCreate.length === 0) {
+      showToast('All preview items were excluded');
+      return;
     }
 
-    state.reminders.unshift(newItem);
-    state.draft = {
-      text: '',
-      waitChoice: 'auto',
-      whenSelect: 'auto',
-      horizon: 'auto',
-      priority: '',
-      clusterOverride: '',
-      customGroup: '',
-      assigneeId: '',
-      assigneeName: '',
-      assigneeBu: '',
-      notes: '',
-      checklistRaw: '',
-      recur: 'none'
-    };
+    const extraSteps = parseChecklistStepsFromText(state.draft.checklistRaw || '');
+    const createdItems = [];
+    for (let i = 0; i < itemsToCreate.length; i++) {
+      const p = itemsToCreate[i];
+      const mergedChecklist =
+        Array.isArray(p.checklist) && p.checklist.length > 0
+          ? p.checklist
+          : i === 0
+            ? extraSteps
+            : [];
+      const item = materializePlannedItem(
+        {
+          ...p,
+          categoryOverride: itemsToCreate.length === 1 && Boolean(state.draft.clusterOverride),
+          checklist: mergedChecklist
+        },
+        {
+          customGroup: itemsToCreate.length === 1 ? state.draft.customGroup || '' : '',
+          notes: itemsToCreate.length === 1 ? state.draft.notes || '' : '',
+          keepCategory: itemsToCreate.length === 1 && Boolean(state.draft.clusterOverride)
+        }
+      );
+      item.createdAt = Date.now() + i;
+      item.updatedAt = Date.now() + i;
+      state.reminders.unshift(item);
+      createdItems.push(item);
+    }
+
+    state.draft = createEmptyDraft();
     const inp = document.getElementById('capture-input');
-    if (inp) inp.value = '';
-    if (clusterSelEl) clusterSelEl.value = '';
-    const whenSelEl = document.getElementById('draft-when-select');
-    if (whenSelEl) whenSelEl.value = 'auto';
+    if (inp) {
+      inp.value = '';
+      inp.style.height = 'auto';
+    }
 
     saveLocalState();
     renderAll();
@@ -4213,20 +4532,30 @@
       inp.focus({ preventScroll: true });
     }
 
-    if (newItem.matureAt || newItem.dueAt) {
-      scheduleCloudTimerPush(newItem).catch(() => {});
+    for (const it of createdItems) {
+      if (it.matureAt || it.dueAt) {
+        scheduleCloudTimerPush(it).catch(() => {});
+      }
     }
-    syncAll(newItem).catch(() => {});
+    const firstDelegated = createdItems.find((it) => it.isDelegated) || createdItems[0];
+    syncAll(firstDelegated).catch(() => {});
 
-    const targetCluster = CLUSTERS.find((c) => c.id === newItem.category) || cluster;
-    const whenSummary = planDate ? ` · ${formatIsoFriendly(planDate, false)}` : timing.label ? ` · ${timing.label}` : '';
-    if (sendWhatsAppImmediately && isDelegated) {
-      dispatchWhatsAppDelegation(newItem.id);
+    if (sendWhatsAppImmediately && createdItems[0]?.isDelegated) {
+      dispatchWhatsAppDelegation(createdItems[0].id);
+    } else if (createdItems.length > 1) {
+      showToast(`Planned ${createdItems.length} items into your schedule`);
     } else {
+      const first = createdItems[0];
+      const targetCluster = CLUSTERS.find((c) => c.id === first.category) || CLUSTERS[3];
+      const whenSummary = first.planDate
+        ? ` · ${formatIsoFriendly(first.planDate, false)}${first.daySlot ? ` (${first.daySlot})` : ''}`
+        : first.matureAt
+          ? ' · Wait timer armed'
+          : '';
       showToast(
-        isDelegated
-          ? `Assigned to ${assigneeName} (${targetCluster.shortLabel}${whenSummary})`
-          : `Added to ${targetCluster.shortLabel}${whenSummary}`
+        first.isDelegated
+          ? `Assigned to ${first.assigneeName}${whenSummary}`
+          : `Planned in ${targetCluster.shortLabel}${whenSummary}`
       );
     }
   }
@@ -4237,106 +4566,107 @@
       showToast('Enter a plan title first');
       return null;
     }
-    const ctx = extractSmartContext(rawText);
-    const cluster = detectCluster(rawText, opts.clusterId || '');
+
     const activeSelIso =
       state.selectedPlanDate && state.selectedPlanDate !== 'all' ? state.selectedPlanDate : '';
+    const parsed = window.PlannerEngine
+      ? window.PlannerEngine.parseAndPlanText(rawText, {
+          nowMs: Date.now(),
+          timeZone: state.prayerConfig?.timeZone || 'Asia/Beirut',
+          prayerTimesByIso: buildAppPrayerTimesMap(8),
+          teamRoster: state.teamRoster,
+          learnedRouting: state.learnedRouting,
+          existingReminders: state.reminders,
+          selectedPlanDate: opts.planDate || activeSelIso || ''
+        })
+      : null;
+    const basePlan = parsed?.items?.[0] || {};
 
     let timing;
     if (opts.explicitTiming) {
       timing = opts.explicitTiming;
     } else if (opts.planDate && /^\d{4}-\d{2}-\d{2}$/.test(opts.planDate)) {
-      timing = resolveTimingFromChoice(opts.planDate, rawText, cluster.id, ctx.amount, opts.horizon || '');
-    } else if (!opts.waitChoice && !opts.horizon && activeSelIso && cluster.id !== 'ideas') {
-      timing = resolveTimingFromChoice(activeSelIso, rawText, cluster.id, ctx.amount, horizonFromIso(activeSelIso));
+      timing = {
+        targetAt: basePlan.dueAt || 0,
+        matureAt: basePlan.matureAt || 0,
+        planDate: opts.planDate,
+        hasAlarm: Boolean(basePlan.hasAlarm),
+        isHold: Boolean(basePlan.isHold),
+        recur: basePlan.recur || 'none',
+        horizon: horizonFromIso(opts.planDate)
+      };
+    } else if (opts.horizon) {
+      const targetDate =
+        opts.horizon === 'backlog'
+          ? ''
+          : opts.horizon === 'tomorrow'
+            ? shiftIsoDate(todayIso(), 1)
+            : opts.horizon === 'week'
+              ? shiftIsoDate(todayIso(), 3)
+              : todayIso();
+      timing = {
+        targetAt: basePlan.dueAt || 0,
+        matureAt: basePlan.matureAt || 0,
+        planDate: targetDate,
+        hasAlarm: Boolean(basePlan.hasAlarm),
+        isHold: Boolean(basePlan.isHold),
+        recur: basePlan.recur || 'none',
+        horizon: opts.horizon
+      };
+    } else if (opts.waitChoice && opts.waitChoice !== 'auto') {
+      const rt = resolveTimingFromChoice(
+        opts.waitChoice,
+        rawText,
+        opts.clusterId || basePlan.category || 'work',
+        basePlan.amount || 0,
+        opts.horizon || ''
+      );
+      timing = rt;
     } else {
-      const horizonHint = opts.horizon || '';
-      const waitChoice = opts.waitChoice || 'auto';
-      timing = resolveTimingFromChoice(waitChoice, rawText, cluster.id, ctx.amount, horizonHint);
+      timing = {
+        targetAt: basePlan.dueAt || 0,
+        matureAt: basePlan.matureAt || 0,
+        planDate: basePlan.planDate || '',
+        hasAlarm: Boolean(basePlan.hasAlarm),
+        isHold: Boolean(basePlan.isHold),
+        recur: basePlan.recur || 'none',
+        horizon: basePlan.horizon || 'today'
+      };
     }
 
-    let assigneeName = opts.assigneeName || ctx.assigneeName || '';
-    let assigneeId = opts.assigneeId || ctx.assigneeId || '';
-    let buId = opts.buId || ctx.buId || '';
-    if (assigneeId && !assigneeName) {
-      const m = state.teamRoster.find((x) => x.id === assigneeId);
-      if (m) {
-        assigneeName = m.name;
-        if (!buId) buId = m.bu || '';
+    const newItem = materializePlannedItem(
+      {
+        ...basePlan,
+        title: opts.keepRawTitle ? rawText : basePlan.title || rawText,
+        category: opts.clusterId || basePlan.category || 'work',
+        categoryOverride: Boolean(opts.clusterId),
+        buId: opts.buId !== undefined ? opts.buId : basePlan.buId || '',
+        priority: opts.priority || basePlan.priority || 'p3',
+        assigneeName: opts.assigneeName || basePlan.assigneeName || '',
+        assigneeId: opts.assigneeId || basePlan.assigneeId || '',
+        planDate: timing.planDate || '',
+        horizon: opts.horizon || timing.horizon || 'today',
+        daySlot: opts.daySlot || basePlan.daySlot || 'morning',
+        estMin: opts.estMin || basePlan.estMin || 20,
+        hasAlarm: Boolean(timing.hasAlarm),
+        dueAt: Number(timing.targetAt || 0),
+        matureAt: Number(timing.matureAt || (timing.isHold ? timing.targetAt || 0 : 0)),
+        isHold: Boolean(timing.isHold),
+        recur: timing.recur || 'none',
+        checklist: Array.isArray(opts.checklist)
+          ? normalizeChecklistArray(opts.checklist)
+          : opts.checklistRaw
+            ? parseChecklistStepsFromText(opts.checklistRaw)
+            : basePlan.checklist || []
+      },
+      {
+        notes: opts.notes || '',
+        forceDelegated: Boolean(opts.forceDelegated),
+        keepCategory: Boolean(opts.clusterId),
+        assigneeRole: opts.assigneeRole || 'Team Member',
+        assigneePhone: opts.assigneePhone || ''
       }
-    } else if (assigneeName && !assigneeId) {
-      const m = state.teamRoster.find((x) => x.name.toLowerCase() === assigneeName.toLowerCase());
-      if (m) {
-        assigneeId = m.id;
-        assigneeName = m.name;
-        if (!buId) buId = m.bu || '';
-      }
-    }
-
-    const buMeta = BHFIRMS_BUS.find((b) => b.id === buId);
-    const subTag =
-      (assigneeName ? `${assigneeName}` : '') ||
-      ctx.appTag ||
-      ctx.buTag ||
-      (buMeta ? buMeta.short : '');
-
-    const cleanTitle = rawText.replace(/^@[A-Za-z0-9_]+\s*[:,-]?\s*/, '').trim() || rawText;
-    const id = `rem_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`;
-    const isDelegated = Boolean(assigneeName) || Boolean(opts.forceDelegated);
-    const taskToken = isDelegated ? randomToken(12) : '';
-    const priority = opts.priority || ctx.priority || 'p3';
-    const planDate = timing.planDate || '';
-    const dueAt = Number(timing.targetAt || 0);
-    const isHold = Boolean(timing.isHold);
-    const effectiveHorizon =
-      opts.horizon ||
-      timing.horizon ||
-      (planDate ? horizonFromIso(planDate) : cluster.id === 'ideas' || cluster.id === 'want_to_do' ? 'backlog' : 'today');
-    const checklist = Array.isArray(opts.checklist)
-      ? normalizeChecklistArray(opts.checklist)
-      : parseChecklistStepsFromText(opts.checklistRaw || '');
-    const notes = String(opts.notes || '').trim();
-    const isParked = effectiveHorizon === 'backlog' && !planDate && !dueAt;
-
-    const newItem = {
-      id,
-      title: cleanTitle,
-      category: isDelegated && !opts.clusterId ? 'people' : cluster.id,
-      customGroup: '',
-      subTag,
-      buId,
-      amount: ctx.amount || 0,
-      priority,
-      horizon: effectiveHorizon,
-      planDate,
-      hasAlarm: Boolean(timing.hasAlarm),
-      notes,
-      checklist,
-      kind: isParked ? 'parked' : isHold ? 'wait' : 'task',
-      recur: timing.recur || 'none',
-      createdAt: Date.now(),
-      updatedAt: Date.now(),
-      dueAt,
-      matureAt: isHold ? dueAt : 0,
-      completed: false,
-      isDelegated,
-      assigneeId,
-      assigneeName,
-      delegationStatus: isDelegated ? 'assigned' : '',
-      taskToken,
-      staffNote: '',
-      staffUpdatedAt: ''
-    };
-
-    if (assigneeName && !state.teamRoster.some((m) => m.name.toLowerCase() === assigneeName.toLowerCase())) {
-      state.teamRoster.push({
-        id: `tm_${Date.now().toString(36)}`,
-        name: assigneeName,
-        role: opts.assigneeRole || 'Team Member',
-        bu: buId || 'holding',
-        phone: opts.assigneePhone || ''
-      });
-    }
+    );
 
     state.reminders.unshift(newItem);
     saveLocalState();
@@ -4349,14 +4679,14 @@
     }
     syncAll(newItem).catch(() => {});
 
-    if (opts.sendWhatsApp && isDelegated) {
+    if (opts.sendWhatsApp && newItem.isDelegated) {
       dispatchWhatsAppDelegation(newItem.id);
     } else if (!opts.silentToast) {
-      const targetCluster = CLUSTERS.find((c) => c.id === newItem.category) || cluster;
-      const whenSummary = planDate ? ` · ${formatIsoFriendly(planDate, false)}` : '';
+      const targetCluster = CLUSTERS.find((c) => c.id === newItem.category) || CLUSTERS[3];
+      const whenSummary = newItem.planDate ? ` · ${formatIsoFriendly(newItem.planDate, false)}` : '';
       showToast(
-        isDelegated
-          ? `Assigned to ${assigneeName}${whenSummary}`
+        newItem.isDelegated
+          ? `Assigned to ${newItem.assigneeName}${whenSummary}`
           : `Added to ${targetCluster.shortLabel}${whenSummary}`
       );
     }
@@ -4366,46 +4696,67 @@
   function autoPlanTodayHorizon() {
     const now = Date.now();
     const tIso = todayIso();
+    const tomIso = shiftIsoDate(tIso, 1);
     let promoted = 0;
+    let rebalanced = 0;
+
     for (const r of state.reminders) {
       if (!r || r.completed || r.deleted) continue;
-      if (r.category === 'ideas' || r.category === 'want_to_do') continue;
+      if (r.category === 'ideas' || r.category === 'want_to_do' || r.kind === 'parked') continue;
       const targetAt = Number(r.matureAt || r.dueAt || 0);
-      const isReady = (isHoldOrTimerRecord(r) && targetAt > 0 && now >= targetAt) || r.delegationStatus === 'done';
-      const isDueToday = itemIsoDate(r) === tIso;
-      const isHighPri = r.priority === 'p1' || r.priority === 'p2';
-      if ((isReady || isDueToday || isHighPri) && r.horizon !== 'today') {
+      const isReady =
+        (isHoldOrTimerRecord(r) && targetAt > 0 && now >= targetAt) ||
+        r.delegationStatus === 'done';
+      if (isReady && (r.planDate !== tIso || r.horizon !== 'today')) {
         r.horizon = 'today';
         r.planDate = tIso;
         r.updatedAt = now;
         promoted++;
       }
-    }
-    // If still fewer than 3 items in Today's focus, promote top active work/verify/people items
-    const todayCount = state.reminders.filter(
-      (r) => !r.completed && !r.deleted && getEffectiveHorizon(r, now) === 'today'
-    ).length;
-    if (todayCount < 3) {
-      for (const r of state.reminders) {
-        if (!r || r.completed || r.deleted) continue;
-        if (r.category === 'ideas' || r.category === 'want_to_do') continue;
-        if (getEffectiveHorizon(r, now) !== 'today') {
-          r.horizon = 'today';
-          r.planDate = tIso;
-          r.updatedAt = now;
-          promoted++;
-          if (todayCount + promoted >= 4) break;
-        }
+      if (!r.daySlot || !['morning', 'afternoon', 'evening'].includes(r.daySlot)) {
+        r.daySlot =
+          r.category === 'family' || r.category === 'want_to_do'
+            ? 'evening'
+            : r.category === 'people' || r.category === 'verify' || r.category === 'payments'
+              ? 'afternoon'
+              : 'morning';
+        r.updatedAt = now;
+        rebalanced++;
       }
     }
+
+    const todayItems = state.reminders
+      .filter((r) => !r.completed && !r.deleted && matchesPlanDateFilter(r, tIso, now))
+      .sort((a, b) => {
+        const scoreItem = (x) =>
+          (x.isFocusOutcome ? 100 : 0) +
+          (x.priority === 'p1' ? 50 : x.priority === 'p2' ? 25 : 0) +
+          (isReadyNowItem(x, now) ? 40 : 0) +
+          (x.hasAlarm ? 15 : 0);
+        return scoreItem(b) - scoreItem(a);
+      });
+
+    let totalMin = todayItems.reduce((s, r) => s + Number(r.estMin || 20), 0);
+    if (totalMin > 240) {
+      for (let i = todayItems.length - 1; i >= 0 && totalMin > 240; i--) {
+        const it = todayItems[i];
+        if (it.priority === 'p1' || it.isFocusOutcome || it.hasAlarm || isReadyNowItem(it, now)) continue;
+        it.planDate = tomIso;
+        it.horizon = 'tomorrow';
+        it.updatedAt = now;
+        totalMin -= Number(it.estMin || 20);
+        rebalanced++;
+      }
+    }
+
     saveLocalState();
-    state.planningMode = 'horizon';
+    state.planningMode = 'day';
     renderAll();
     syncAll().catch(() => {});
     showToast(
-      promoted > 0
-        ? `Moved ${promoted} priority item${promoted === 1 ? '' : 's'} into Today`
-        : `Today's timeline is already aligned with your top priorities`
+      promoted > 0 || rebalanced > 0
+        ? `Balanced Today (${promoted} promoted, ${rebalanced} slotted)`
+        : "Today's plan is balanced across your prayer windows"
     );
   }
 
@@ -4621,6 +4972,7 @@
               dailyScores: state.dailyScores,
               teamRoster: state.teamRoster,
               prayerConfig: state.prayerConfig,
+              learnedRouting: state.learnedRouting || { tokens: {}, updatedAt: 0 },
               updatedAt: state.updatedAt
             }
           })
@@ -4783,6 +5135,7 @@
             teamRoster: state.teamRoster,
             prayerConfig: state.prayerConfig,
             notifPrefs: state.notifPrefs,
+            learnedRouting: state.learnedRouting || { tokens: {}, updatedAt: 0 },
             updatedAt: state.updatedAt
           },
           delegated_tasks: nextDelMap
@@ -4894,142 +5247,153 @@
 
   function renderLiveAdvisorDrawer() {
     const drawer = document.getElementById('live-advisor-drawer');
-    const delGroup = document.getElementById('capture-delegate-group');
-    const delBtn = document.getElementById('btn-pick-assignee');
-    const delLbl = document.getElementById('capture-assignee-label');
-    const delClearBtn = document.getElementById('btn-clear-assignee');
     const submitBtn = document.getElementById('capture-submit-btn');
-    const clusterSel = document.getElementById('draft-cluster-select');
-    const clusterAutoOpt = document.getElementById('draft-cluster-auto-opt');
-    const whenSel = document.getElementById('draft-when-select');
-    const whenAutoOpt = document.getElementById('draft-when-auto-opt');
+    const decBtn = document.getElementById('btn-ai-decompose');
 
-    const text = state.draft.text.trim();
-    const ctx = extractSmartContext(text);
-    const activeAssignee = state.draft.assigneeName || ctx.assigneeName || '';
-    const detectedCluster = detectCluster(text, '');
-    const effectiveCluster = detectCluster(text, state.draft.clusterOverride);
-    const selIso =
-      state.selectedPlanDate && state.selectedPlanDate !== 'all' ? state.selectedPlanDate : '';
-
-    const isPhoneSelect = typeof window !== 'undefined' && window.innerWidth <= 743;
-
-    if (clusterAutoOpt) {
-      clusterAutoOpt.textContent = text
-        ? isPhoneSelect
-          ? detectedCluster.shortLabel
-          : `Auto · ${detectedCluster.shortLabel}`
-        : isPhoneSelect
-          ? 'Category'
-          : 'Category: Auto';
+    const text = String(state.draft.text || '').trim();
+    const wordCount = text ? text.split(/\s+/).filter(Boolean).length : 0;
+    if (decBtn) {
+      decBtn.hidden = wordCount < 3;
+      const lbl = decBtn.querySelector('span');
+      if (lbl) lbl.textContent = state.aiDecomposeBusy ? 'Thinking…' : 'Break Down';
+      decBtn.disabled = Boolean(state.aiDecomposeBusy);
     }
-    if (clusterSel && document.activeElement !== clusterSel) {
-      const freqOrder = getClustersByFrequency();
-      const curVal = state.draft.clusterOverride || '';
-      const existingOpts = new Map();
-      Array.from(clusterSel.options).forEach((opt) => {
-        if (opt.value) existingOpts.set(opt.value, opt);
-      });
-      for (const c of freqOrder) {
-        const opt = existingOpts.get(c.id);
-        if (opt) clusterSel.appendChild(opt);
+
+    if (!text) {
+      if (submitBtn) submitBtn.textContent = 'Plan';
+      if (drawer) {
+        drawer.hidden = true;
+        drawer.innerHTML = '';
       }
-      clusterSel.value = curVal;
-      clusterSel.classList.toggle('is-customized', Boolean(curVal));
-    }
-
-    const whenClearFilterOpt = document.getElementById('draft-when-clear-filter-opt');
-    if (whenClearFilterOpt) {
-      whenClearFilterOpt.hidden = !selIso;
-      whenClearFilterOpt.textContent = selIso
-        ? `Show All Dates (${state.reminders.filter((r) => !r.completed && !r.deleted).length})`
-        : 'Show All Dates';
-    }
-
-    if (whenAutoOpt) {
-      if (selIso) {
-        const friendly = formatIsoFriendly(selIso, false);
-        whenAutoOpt.textContent = isPhoneSelect ? friendly : `When: ${friendly}`;
-      } else if (effectiveCluster.id === 'ideas' || effectiveCluster.id === 'want_to_do') {
-        whenAutoOpt.textContent = isPhoneSelect ? 'Someday' : 'When: Someday';
-      } else {
-        whenAutoOpt.textContent = isPhoneSelect ? 'Today' : 'When: Today';
-      }
-    }
-    if (whenSel && document.activeElement !== whenSel) {
-      const wVal = state.draft.whenSelect || 'auto';
-      whenSel.value = wVal;
-      whenSel.classList.toggle(
-        'is-customized',
-        wVal !== 'auto' || Boolean(selIso && selIso !== todayIso())
-      );
-    }
-
-    if (delGroup && delBtn && delLbl) {
-      if (activeAssignee) {
-        delGroup.hidden = false;
-        delBtn.classList.add('active');
-        delLbl.textContent = `@${activeAssignee}`;
-        if (delClearBtn) delClearBtn.hidden = false;
-      } else {
-        delGroup.hidden = true;
-        delBtn.classList.remove('active');
-        delLbl.textContent = 'Delegate';
-        if (delClearBtn) delClearBtn.hidden = true;
-      }
-    }
-
-    if (submitBtn) {
-      submitBtn.textContent = activeAssignee ? 'Assign Plan' : 'Add Plan';
-    }
-
-    if (!drawer) return;
-
-    const { choice, horizonHint } = resolveDraftWhenSelection();
-    const timing = resolveTimingFromChoice(
-      choice,
-      text,
-      effectiveCluster.id,
-      ctx.amount,
-      horizonHint
-    );
-
-    // Only surface the compact 1-line helper strip when @Assignee delegation or $Amount / Wait Timer is detected
-    const showContextStrip = Boolean(
-      activeAssignee || (text && (ctx.amount > 0 || timing.isHold))
-    );
-    if (!showContextStrip) {
-      drawer.hidden = true;
-      drawer.innerHTML = '';
       return;
     }
 
+    const planned = planDraftWithEngine(text);
+    const items = Array.isArray(planned.items) ? planned.items : [];
+    if (!items.length) {
+      if (submitBtn) submitBtn.textContent = 'Plan';
+      if (drawer) {
+        drawer.hidden = true;
+        drawer.innerHTML = '';
+      }
+      return;
+    }
+
+    if (items.length > 1) {
+      const excluded = state.draft.excludedMultiIdx || {};
+      const visibleEntries = items
+        .map((it, idx) => ({ it, idx }))
+        .filter((e) => !excluded[e.idx]);
+      const excludedCount = items.length - visibleEntries.length;
+      if (submitBtn) {
+        submitBtn.textContent = visibleEntries.length > 1 ? `Plan All ${visibleEntries.length}` : 'Add Plan';
+      }
+      if (!drawer) return;
+      drawer.hidden = false;
+      drawer.innerHTML = `
+        <div class="adv-preview-col">
+          <div class="adv-preview-head">
+            <span class="adv-preview-title">Detected ${visibleEntries.length} plan${visibleEntries.length === 1 ? '' : 's'} from text</span>
+            <div class="adv-chip-row">
+              ${
+                excludedCount > 0
+                  ? `<button type="button" class="adv-chip-btn" data-reset-excluded="1">Restore ${excludedCount} excluded</button>`
+                  : ''
+              }
+              <button type="button" class="mini-chip" id="btn-advisor-open-details">Details…</button>
+            </div>
+          </div>
+          <div class="adv-multi-list">
+            ${visibleEntries
+              .map(({ it, idx }) => {
+                const cMeta = CLUSTERS.find((c) => c.id === it.category) || CLUSTERS[3];
+                const bMeta = BHFIRMS_BUS.find((b) => b.id === it.buId);
+                const wStr = it.planDate ? formatIsoFriendly(it.planDate, false) : 'Someday';
+                const sStr = it.horizon === 'backlog' ? '' : it.daySlot === 'afternoon' ? 'Afternoon' : it.daySlot === 'evening' ? 'Evening' : 'Morning';
+                const stepsLen = Array.isArray(it.checklist) ? it.checklist.length : 0;
+                return `
+                  <div class="adv-multi-row">
+                    <div class="adv-multi-row-main">
+                      <span class="t-pill tabular" style="border-color:var(--border-mid)">${idx + 1}</span>
+                      <strong style="font-size:12.5px;color:var(--text-primary)">${esc(it.title)}</strong>
+                      <span class="t-pill">${esc(bMeta ? bMeta.short : cMeta.shortLabel)}</span>
+                      ${it.assigneeName ? `<span class="t-pill person">@${esc(it.assigneeName)}</span>` : ''}
+                      ${it.amount > 0 ? `<span class="t-pill amt">$${fmtInt(it.amount)}</span>` : ''}
+                      <span class="t-pill tabular">${esc(wStr)}${sStr ? ` · ${esc(sStr)}` : ''}</span>
+                      <span class="t-pill tabular">${Number(it.estMin || 20)}m</span>
+                      ${stepsLen > 0 ? `<span class="t-pill steps tabular">${stepsLen} steps</span>` : ''}
+                    </div>
+                    <button type="button" class="mini-chip" data-exclude-multi="${idx}" aria-label="Exclude item ${idx + 1}">✕</button>
+                  </div>
+                `;
+              })
+              .join('')}
+          </div>
+        </div>
+      `;
+      return;
+    }
+
+    const it = items[0];
+    const clusterMeta = CLUSTERS.find((c) => c.id === it.category) || CLUSTERS[3];
+    const buMeta = BHFIRMS_BUS.find((b) => b.id === it.buId);
+    const pSched = computeShiaPrayerTimesForDate(it.planDate || todayIso());
+    const slotTextMap = {
+      morning: `Morning · Fajr ${pSched.fajr.time24}..Dohor`,
+      afternoon: `Afternoon · Dohor ${pSched.dhuhr.time24}..Maghrib`,
+      evening: `Evening · After ${pSched.maghrib.time24}`
+    };
+    const steps = Array.isArray(it.checklist) ? it.checklist : [];
+
+    if (submitBtn) {
+      submitBtn.textContent = it.isDelegated ? 'Assign Plan' : 'Add Plan';
+    }
+    if (!drawer) return;
+
     drawer.hidden = false;
     drawer.innerHTML = `
-      <div class="advisor-detected-badges">
-        <span class="t-pill" style="border-color:var(--border-mid);color:var(--text-primary)">
-          ${esc(effectiveCluster.label)}
-        </span>
+      <div class="adv-preview-col">
+        <div class="adv-preview-head">
+          <span class="adv-preview-title">${esc(it.title)}</span>
+          <button type="button" class="mini-chip" id="btn-advisor-open-details">Notes &amp; Steps…</button>
+        </div>
+        <div class="adv-chip-row">
+          <button type="button" class="adv-chip-btn ${state.draft.clusterOverride ? 'active' : ''}" data-cycle-draft-cluster="1" aria-label="Change category">${esc(clusterMeta.shortLabel)}</button>
+          <button type="button" class="adv-chip-btn ${state.draft.buOverride ? 'active' : ''}" data-cycle-draft-bu="1" aria-label="Change business unit">${esc(buMeta ? buMeta.short : 'Personal')}</button>
+          <button type="button" class="adv-chip-btn ${state.draft.whenOverride ? 'active' : ''}" data-cycle-draft-when="1" aria-label="Change date">${esc(it.timingLabel || (it.planDate ? formatIsoFriendly(it.planDate, false) : 'Someday'))}</button>
+          ${
+            it.horizon !== 'backlog'
+              ? `<button type="button" class="adv-chip-btn ${state.draft.daySlotOverride ? 'active' : ''}" data-cycle-draft-slot="1" aria-label="Change prayer time window">${esc(slotTextMap[it.daySlot || 'morning'])}</button>`
+              : ''
+          }
+          <button type="button" class="adv-chip-btn ${state.draft.estMinOverride ? 'active' : ''}" data-cycle-draft-est="1" aria-label="Change duration">${Number(it.estMin || 20)}m</button>
+          <button type="button" class="adv-chip-btn ${it.assigneeName ? 'active' : ''}" data-pick-draft-person="1" aria-label="Assign team member">${it.assigneeName ? `@${esc(it.assigneeName)}` : '+ Delegate'}</button>
+          ${it.amount > 0 ? `<span class="t-pill amt">$${fmtInt(it.amount)}</span>` : ''}
+          ${it.isHold ? `<span class="t-pill timer">Wait Timer</span>` : ''}
+          ${
+            it.autoDeferredReason && !state.draft.keepTodayOverride
+              ? `<button type="button" class="adv-chip-btn" data-keep-today="1" aria-label="Keep scheduled for Today">${esc(it.autoDeferredReason)} · Keep Today</button>`
+              : ''
+          }
+          ${
+            it.assigneeName
+              ? `<button type="button" class="mini-chip wa-btn" id="btn-add-and-whatsapp">📲 Assign &amp; WhatsApp</button>`
+              : ''
+          }
+          ${
+            it.isTheoCandidate
+              ? `<button type="button" class="adv-chip-btn theo" data-hand-to-theo="1" aria-label="Hand task brief to THEO">⚡ Hand to THEO</button>`
+              : ''
+          }
+        </div>
         ${
-          activeAssignee
-            ? `<span class="t-pill person">Delegating to ${esc(activeAssignee)}</span>`
+          steps.length > 0
+            ? `<div class="adv-steps-preview">${steps
+                .slice(0, 6)
+                .map((st, sIdx) => `<span class="adv-step-pill">${sIdx + 1}. ${esc(st.text)}</span>`)
+                .join('')}</div>`
             : ''
         }
-        ${ctx.buTag ? `<span class="t-pill">${esc(ctx.buTag)}</span>` : ''}
-        ${ctx.amount > 0 ? `<span class="t-pill amt">$${fmtInt(ctx.amount)}</span>` : ''}
-        ${
-          timing.label
-            ? `<span class="t-pill ${timing.isHold ? 'timer' : ''}">${esc(timing.label)}</span>`
-            : ''
-        }
-      </div>
-      <div style="display:flex;align-items:center;gap:6px">
-        ${
-          activeAssignee
-            ? `<button type="button" class="mini-chip wa-btn" id="btn-add-and-whatsapp">📲 Assign &amp; WhatsApp</button>`
-            : ''
-        }
-        <button type="button" class="mini-chip" id="btn-advisor-open-details">Add steps or exact time…</button>
       </div>
     `;
   }
@@ -5077,7 +5441,7 @@
     const doneSteps = steps.filter((s) => s.done).length;
     const stepsBadge =
       steps.length > 0
-        ? `<span class="t-pill steps tabular" title="Deliverable steps">${doneSteps}/${steps.length} steps</span>`
+        ? `<span class="t-pill steps tabular" aria-label="Deliverable steps">${doneSteps}/${steps.length} steps</span>`
         : '';
 
     const priBadge =
@@ -5137,7 +5501,7 @@
           <div class="checklist-step-row ${st.done ? 'done' : ''}" data-act="toggle-step" data-id="${esc(item.id)}" data-step-id="${esc(st.id)}" style="cursor:pointer">
             <button type="button" class="checklist-step-check" data-act="toggle-step" data-id="${esc(item.id)}" data-step-id="${esc(st.id)}">${st.done ? '✓' : ''}</button>
             <span style="flex:1">${esc(st.text)}</span>
-            <button type="button" class="mini-chip" data-act="delete-step" data-id="${esc(item.id)}" data-step-id="${esc(st.id)}" style="padding:1px 5px;font-size:10px" title="Remove step">✕</button>
+            <button type="button" class="mini-chip" data-act="delete-step" data-id="${esc(item.id)}" data-step-id="${esc(st.id)}" style="padding:1px 5px;font-size:10px" aria-label="Remove step">✕</button>
           </div>
         `
           )
@@ -5167,7 +5531,7 @@
                 )}`
               : ''
           }</span>
-          <button type="button" class="mini-chip" data-act="toggle-done" data-id="${esc(item.id)}" style="padding:2px 7px;font-size:10px" title="Reopen task">↺ Reopen</button>`
+          <button type="button" class="mini-chip" data-act="toggle-done" data-id="${esc(item.id)}" style="padding:2px 7px;font-size:10px" aria-label="Reopen task">↺ Reopen</button>`
         : '';
 
     const delegationStageOverrideHtml = item.isDelegated
@@ -5225,7 +5589,7 @@
             class="ticker-check-btn"
             data-act="toggle-done"
             data-id="${esc(item.id)}"
-            title="${esc(doneVerb)}"
+            aria-label="${esc(doneVerb)}"
           >✓</button>
           <span class="ticker-title">${esc(item.title)}</span>
           <div class="ticker-pills">${pillsInnerHtml}</div>
@@ -5343,14 +5707,16 @@
             ? 'Tomorrow'
             : dObj.toLocaleDateString('en-US', { weekday: 'short' });
       const dateShort = dObj.toLocaleDateString('en-US', { month: 'short', day: 'numeric' });
-      const dayCount = activeItems.filter((r) => matchesPlanDateFilter(r, iso, now)).length;
+      const dayItems = activeItems.filter((r) => matchesPlanDateFilter(r, iso, now));
+      const dayCount = dayItems.length;
+      const dayMins = dayItems.reduce((sum, r) => sum + Number(r.estMin || 20), 0);
       const isSelected = selDate === iso;
 
       dayCells.push(`
         <button type="button" class="horizon-day-cell ${isSelected ? 'active' : ''} ${i === 0 ? 'is-today-cell' : ''}" data-plan-date="${iso}" role="tab" aria-selected="${isSelected ? 'true' : 'false'}">
           <span class="horizon-day-copy">
             <span class="horizon-day-name">${esc(dayName)}</span>
-            <span class="horizon-day-meta">${esc(dateShort)}</span>
+            <span class="horizon-day-meta">${esc(dateShort)}${dayMins > 0 ? ` · <span class="horizon-day-load tabular">${esc(fmtDurationShort(dayMins))}</span>` : ''}</span>
           </span>
           <span class="horizon-day-count ${dayCount > 0 ? 'has-items' : 'is-zero'} tabular">${dayCount}</span>
         </button>
@@ -5358,12 +5724,13 @@
     }
 
     const isAllSelected = selDate === 'all';
+    const totalAllMins = activeItems.reduce((sum, r) => sum + Number(r.estMin || 20), 0);
     return `
       <div class="horizon-week-strip" role="tablist" aria-label="Plan Dates">
         <button type="button" class="horizon-day-cell ${isAllSelected ? 'active' : ''}" data-plan-date="all" role="tab" aria-selected="${isAllSelected ? 'true' : 'false'}">
           <span class="horizon-day-copy">
             <span class="horizon-day-name">All Plans</span>
-            <span class="horizon-day-meta">All Dates</span>
+            <span class="horizon-day-meta">All Dates${totalAllMins > 0 ? ` · <span class="horizon-day-load tabular">${esc(fmtDurationShort(totalAllMins))}</span>` : ''}</span>
           </span>
           <span class="horizon-day-count ${activeItems.length > 0 ? 'has-items' : 'is-zero'} tabular">${activeItems.length}</span>
         </button>
@@ -5452,598 +5819,724 @@
     `;
   }
 
+  function buildCarriedOverTriageHtml(carriedItems) {
+    if (!carriedItems || carriedItems.length === 0) return '';
+    const sorted = [...carriedItems].sort((a, b) => {
+      const pOrder = { p1: 0, p2: 1, p3: 2 };
+      const pa = pOrder[a.priority || 'p3'] ?? 2;
+      const pb = pOrder[b.priority || 'p3'] ?? 2;
+      if (pa !== pb) return pa - pb;
+      return String(b.planDate || '').localeCompare(String(a.planDate || ''));
+    });
+    const dates = sorted.map((r) => itemIsoDate(r)).filter(Boolean).sort();
+    const oldestIso = dates[0] || '';
+    const oldestLabel = oldestIso ? formatIsoFriendly(oldestIso, false) : 'earlier';
+    const baseIso = todayIso();
+    const staleThreshold = shiftIsoDate(baseIso, -7);
+    const staleCount = sorted.filter((r) => {
+      const d = itemIsoDate(r);
+      return d && d <= staleThreshold;
+    }).length;
+
+    return `
+      <div class="carried-triage-card">
+        <div class="carried-triage-head">
+          <div>
+            <div class="carried-triage-title">
+              <span class="t-pill p2 tabular">${sorted.length}</span>
+              <span>${sorted.length} carried over from earlier dates</span>
+            </div>
+            <div class="carried-triage-sub">From ${esc(oldestLabel)} onward · Kept separate so Today stays focused</div>
+          </div>
+          <div class="carried-triage-actions">
+            <button type="button" class="mini-chip active" data-act="triage-pull-top3">Pull Top 3 to Today</button>
+            ${
+              staleCount > 0
+                ? `<button type="button" class="mini-chip" data-act="triage-park-stale">Park Stale (&gt;7d) (${staleCount})</button>`
+                : ''
+            }
+            <button type="button" class="mini-chip" data-act="toggle-carried-list">
+              ${state.carriedExpanded ? 'Hide List' : `Review (${sorted.length})`}
+            </button>
+          </div>
+        </div>
+        ${
+          state.carriedExpanded
+            ? `
+          <div class="carried-triage-list">
+            ${sorted
+              .map((it) => {
+                const cMeta = CLUSTERS.find((c) => c.id === it.category) || CLUSTERS[3];
+                const bMeta = BHFIRMS_BUS.find((b) => b.id === it.buId);
+                const rIso = itemIsoDate(it);
+                return `
+                  <div class="carried-item-row" data-row-id="${esc(it.id)}">
+                    <div class="carried-item-info" data-open-workbench="${esc(it.id)}" style="cursor:pointer">
+                      <span class="t-pill tabular">${esc(rIso ? formatIsoFriendly(rIso, false) : 'Old')}</span>
+                      <span class="t-pill">${esc(bMeta ? bMeta.short : cMeta.shortLabel)}</span>
+                      <span class="carried-item-title">${esc(it.title)}</span>
+                    </div>
+                    <div style="display:flex;align-items:center;gap:4px;flex-wrap:wrap">
+                      <button type="button" class="arch-slot-btn" data-act="set-horizon" data-id="${esc(it.id)}" data-horizon="today">Today</button>
+                      <button type="button" class="arch-slot-btn" data-act="set-horizon" data-id="${esc(it.id)}" data-horizon="tomorrow">Tmrw</button>
+                      <button type="button" class="arch-slot-btn" data-act="set-horizon" data-id="${esc(it.id)}" data-horizon="backlog">Someday</button>
+                      <button type="button" class="arch-slot-btn" data-act="toggle-done" data-id="${esc(it.id)}" aria-label="Mark complete">✓</button>
+                    </div>
+                  </div>
+                `;
+              })
+              .join('')}
+          </div>
+        `
+            : ''
+        }
+      </div>
+    `;
+  }
+
+  function renderArchitectTaskRowHtml(item, now = Date.now()) {
+    const isChecked = Boolean(item.completed);
+    const cl = CLUSTERS.find((c) => c.id === item.category) || CLUSTERS[3];
+    const buMeta = BHFIRMS_BUS.find((b) => b.id === item.buId);
+    const t = Number(item.matureAt || item.dueAt || 0);
+    const isReady = !isChecked && isReadyNowItem(item, now);
+    const steps = Array.isArray(item.checklist) ? item.checklist : [];
+    const doneSteps = steps.filter((s) => s.done).length;
+    const slot = ['morning', 'afternoon', 'evening'].includes(item.daySlot)
+      ? item.daySlot
+      : item.category === 'family' || item.category === 'want_to_do'
+        ? 'evening'
+        : 'morning';
+    const estMin = Number(item.estMin || 20);
+    const isTheo =
+      item.buId === 'tech' ||
+      (window.PlannerEngine?.routeDomainAndPerson?.(item.title || '')?.isTheoCandidate ?? false);
+
+    return `
+      <div class="arch-task-row ${isChecked ? 'is-checked' : ''}" data-row-id="${esc(item.id)}">
+        <div class="arch-task-left" data-open-workbench="${esc(item.id)}">
+          <button
+            type="button"
+            class="bento-micro-check ${isChecked ? 'checked' : ''}"
+            data-act="toggle-done"
+            data-id="${esc(item.id)}"
+            aria-label="${isChecked ? 'Reopen plan' : 'Complete plan'}"
+          >✓</button>
+          <button
+            type="button"
+            class="arch-star-btn ${item.isFocusOutcome ? 'active' : ''}"
+            data-act="toggle-focus-outcome"
+            data-id="${esc(item.id)}"
+            aria-label="${item.isFocusOutcome ? 'Remove from Top Outcomes' : 'Pin to Top Outcomes'}"
+          >${item.isFocusOutcome ? '★' : '☆'}</button>
+          <div class="arch-task-body">
+            <div class="arch-task-title">${esc(item.title)}</div>
+            <div class="arch-task-meta">
+              ${item.priority === 'p1' ? '<span class="t-pill p1">P1</span>' : item.priority === 'p2' ? '<span class="t-pill p2">P2</span>' : ''}
+              <span class="t-pill">${esc(buMeta ? buMeta.short : cl.shortLabel)}</span>
+              ${item.assigneeName ? `<span class="t-pill person">@${esc(item.assigneeName)}</span>` : ''}
+              ${item.amount > 0 ? `<span class="t-pill amt">$${fmtInt(item.amount)}</span>` : ''}
+              ${steps.length > 0 ? `<span class="t-pill steps tabular">${doneSteps}/${steps.length} steps</span>` : ''}
+              ${
+                t > 0 && (t > now || isReady)
+                  ? `<span class="t-pill ${isReady ? 'matured' : 'timer'} tabular">${isReady ? 'Ready' : esc(formatCountdown(t, now))}</span>`
+                  : ''
+              }
+              <span class="t-pill tabular">${estMin}m</span>
+            </div>
+          </div>
+        </div>
+        <div class="arch-task-actions">
+          <button type="button" class="arch-slot-btn ${slot === 'morning' ? 'active' : ''}" data-act="set-day-slot" data-id="${esc(item.id)}" data-slot="morning" aria-label="Move to Morning window">Morn</button>
+          <button type="button" class="arch-slot-btn ${slot === 'afternoon' ? 'active' : ''}" data-act="set-day-slot" data-id="${esc(item.id)}" data-slot="afternoon" aria-label="Move to Afternoon window">Aft</button>
+          <button type="button" class="arch-slot-btn ${slot === 'evening' ? 'active' : ''}" data-act="set-day-slot" data-id="${esc(item.id)}" data-slot="evening" aria-label="Move to Evening window">Eve</button>
+          <button type="button" class="arch-slot-btn" data-act="set-horizon" data-id="${esc(item.id)}" data-horizon="tomorrow" aria-label="Defer to Tomorrow">Tmrw</button>
+          ${
+            item.assigneeName
+              ? `<button type="button" class="arch-slot-btn" data-act="whatsapp" data-id="${esc(item.id)}" aria-label="Send via WhatsApp">WA</button>`
+              : isTheo
+                ? `<button type="button" class="arch-slot-btn" data-act="hand-to-theo" data-id="${esc(item.id)}" aria-label="Hand brief to THEO">THEO</button>`
+                : ''
+          }
+          <button type="button" class="arch-slot-btn" data-act="open-workbench" data-id="${esc(item.id)}" aria-label="Edit plan">✎</button>
+        </div>
+      </div>
+    `;
+  }
+
   function renderPlanningView() {
     const root = document.getElementById('view-planning');
     if (!root) return;
     const prevStripScrollLeft = root.querySelector('.horizon-week-strip')?.scrollLeft || 0;
     try {
-    const now = Date.now();
-    const allActive = state.reminders.filter((r) => !r.completed && !r.deleted);
-    const completed = state.reminders
-      .filter((r) => r.completed && !r.deleted)
-      .sort(
-        (a, b) =>
-          Number(b.completedAt || b.updatedAt || b.createdAt || 0) -
-          Number(a.completedAt || a.updatedAt || a.createdAt || 0)
-      );
+      const now = Date.now();
+      const mode = normalizePlanningMode(state.planningMode);
+      state.planningMode = mode;
 
-    const selDate =
-      state.selectedPlanDate && state.selectedPlanDate !== 'all' ? state.selectedPlanDate : 'all';
-    const baseIso = todayIso();
-    const active =
-      selDate === 'all'
-        ? allActive
-        : allActive.filter((r) => matchesPlanDateFilter(r, selDate, now));
+      const allActive = state.reminders.filter((r) => r && !r.completed && !r.deleted);
+      const completed = state.reminders
+        .filter((r) => r && r.completed && !r.deleted)
+        .sort(
+          (a, b) =>
+            Number(b.completedAt || b.updatedAt || b.createdAt || 0) -
+            Number(a.completedAt || a.updatedAt || a.createdAt || 0)
+        );
 
-    const isRadarMode = state.planningMode === 'radar';
-    root.classList.toggle('is-radar-mode', isRadarMode);
+      const selDate =
+        state.selectedPlanDate && state.selectedPlanDate !== 'all' ? state.selectedPlanDate : 'all';
+      const baseIso = todayIso();
+      const targetDayIso = selDate !== 'all' ? selDate : baseIso;
+      const active =
+        selDate === 'all'
+          ? allActive
+          : allActive.filter((r) => matchesPlanDateFilter(r, selDate, now));
 
-    const urgentItems = allActive.filter((r) => isReadyNowItem(r, now));
-    const todayFocusCount = allActive.filter((r) => matchesPlanDateFilter(r, baseIso, now)).length;
+      root.classList.toggle('is-radar-mode', mode === 'day');
 
-    const toolbarHtml = `
-      <div class="planning-toolbar">
-        <div class="planning-mode-seg" role="tablist" aria-label="Planning View Mode">
-          <button type="button" class="planning-mode-btn ${state.planningMode === 'radar' ? 'active' : ''}" data-planning-mode="radar">
-            Categories
-          </button>
-          <button type="button" class="planning-mode-btn ${state.planningMode === 'horizon' ? 'active' : ''}" data-planning-mode="horizon">
-            Timeline (${todayFocusCount} Today)
-          </button>
-          <button type="button" class="planning-mode-btn ${state.planningMode === 'bus' ? 'active' : ''}" data-planning-mode="bus">
-            Business Units
-          </button>
-          <button type="button" class="planning-mode-btn ${state.planningMode === 'clusters' ? 'active' : ''}" data-planning-mode="clusters">
-            List (${active.length})
-          </button>
-          <button type="button" class="planning-mode-btn ${state.planningMode === 'completed' ? 'active' : ''}" data-planning-mode="completed">
-            Completed (${completed.length})
-          </button>
-        </div>
-        <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap">
-          ${
-            selDate !== 'all'
-              ? `<button type="button" class="mini-chip active" data-plan-date="all" title="Clear single-date filter and show all active tasks">${esc(formatIsoFriendly(selDate, false))} (${active.length}/${allActive.length}) · Show All ✕</button>`
-              : ''
-          }
-          <button type="button" class="mini-chip" id="btn-auto-plan-today" title="Promote matured holds, urgent items & due-today items into Today">
-            Auto-Focus Today
-          </button>
-          <button type="button" class="mini-chip" id="btn-goto-delegation-studio">
-            Delegate
-          </button>
-          ${
-            urgentItems.length > 0
-              ? `<button type="button" class="mini-chip active" data-goto-tasks-filter="ready" style="border-color:var(--emerald);color:var(--emerald)">${urgentItems.length} Ready to Verify →</button>`
-              : ''
-          }
-        </div>
-      </div>
-    `;
+      const urgentItems = allActive.filter((r) => isReadyNowItem(r, now));
+      const carriedItems = allActive.filter((r) => isCarriedOverItem(r, now));
+      const todayFocusCount = allActive.filter((r) => matchesPlanDateFilter(r, baseIso, now)).length;
 
-    const weekStripHtml = buildSevenDayHorizonStripHtml(allActive, now);
-    const activeDateBarHtml =
-      selDate !== 'all'
-        ? `
-      <div class="active-date-context-bar">
-        <div class="active-date-bar-info">
-          <span class="active-date-dot" aria-hidden="true"></span>
-          <span class="active-date-bar-text">
-            <strong>${esc(formatIsoFriendly(selDate, true))}</strong>
-            <span class="active-date-bar-count tabular">${active.length} ${active.length === 1 ? 'plan' : 'plans'}</span>
-          </span>
-        </div>
-        <div class="active-date-bar-actions">
-          <button type="button" class="active-date-btn primary" data-open-new-plan-date="${esc(selDate)}">
-            + Add Plan
-          </button>
-          <button type="button" class="active-date-btn ghost" data-plan-date="all">
-            <span>All Dates</span><span aria-hidden="true">✕</span>
-          </button>
-        </div>
-      </div>
-    `
-        : '';
-
-    // MODE E: DEDICATED COMPLETED TASKS HISTORY VIEW
-    if (state.planningMode === 'completed') {
-      root.innerHTML = `
-        ${weekStripHtml}
-        ${activeDateBarHtml}
-        ${toolbarHtml}
-        <div class="completed-archive-card" style="margin-top:0">
-          <div class="completed-archive-head" style="cursor:default">
-            <div style="display:flex;align-items:center;gap:8px">
-              <span style="display:inline-flex;align-items:center;justify-content:center;width:24px;height:24px;border-radius:6px;background:var(--emerald-soft);color:var(--emerald);font-weight:900;font-size:13px">✓</span>
-              <div>
-                <div style="font-size:13.5px;font-weight:800;color:var(--text-primary)">
-                  Previously Completed Plans (${completed.length})
-                </div>
-                <div style="font-size:11px;color:var(--text-muted)">
-                  Tap the green ✓ or <strong>↺ Reopen</strong> on any item to move it back to active plans
-                </div>
-              </div>
-            </div>
-            <button type="button" class="mini-chip" data-planning-mode="radar">← Back to Categories</button>
+      const toolbarHtml = `
+        <div class="planning-toolbar">
+          <div class="planning-mode-seg" role="tablist" aria-label="Planning View Mode">
+            <button type="button" class="planning-mode-btn ${mode === 'day' ? 'active' : ''}" data-planning-mode="day">
+              Day (${todayFocusCount})
+            </button>
+            <button type="button" class="planning-mode-btn ${mode === 'week' ? 'active' : ''}" data-planning-mode="week">
+              Week
+            </button>
+            <button type="button" class="planning-mode-btn ${mode === 'domains' ? 'active' : ''}" data-planning-mode="domains">
+              Domains (${allActive.length})
+            </button>
+            <button type="button" class="planning-mode-btn ${mode === 'completed' ? 'active' : ''}" data-planning-mode="completed">
+              Done (${completed.length})
+            </button>
           </div>
-          <div class="completed-archive-body" style="max-height:none">
+          <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap">
             ${
-              completed.length > 0
-                ? completed.map((it) => renderTickerRowHtml(it, now)).join('')
-                : `<div style="padding:28px;text-align:center;color:var(--text-muted)">No completed plans yet. Check off any plan and it will be archived here.</div>`
+              selDate !== 'all'
+                ? `<button type="button" class="mini-chip active" data-plan-date="all" aria-label="Clear single-date filter">${esc(formatIsoFriendly(selDate, false))} (${active.length}) · Show All ✕</button>`
+                : ''
+            }
+            ${
+              state.lastBulkTriageUndo && Array.isArray(state.lastBulkTriageUndo.items) && state.lastBulkTriageUndo.items.length > 0
+                ? `<button type="button" class="mini-chip active" data-act="undo-bulk-triage">↺ Undo Triage</button>`
+                : ''
+            }
+            <button type="button" class="mini-chip" id="btn-auto-plan-today" aria-label="Balance today across prayer windows">
+              Smart Balance
+            </button>
+            <button type="button" class="mini-chip" id="btn-goto-delegation-studio">
+              Delegate
+            </button>
+            ${
+              urgentItems.length > 0
+                ? `<button type="button" class="mini-chip active" data-goto-tasks-filter="ready" style="border-color:var(--emerald);color:var(--emerald)">${urgentItems.length} Ready to Verify</button>`
+                : ''
             }
           </div>
         </div>
       `;
-      return;
-    }
 
-    // MODE B: 4-COLUMN EXECUTIVE HORIZON PLAN (Today / Tomorrow / This Week / Backlog)
-    if (state.planningMode === 'horizon') {
-      const cols = [
+      const weekStripHtml = buildSevenDayHorizonStripHtml(allActive, now);
+      const activeDateBarHtml =
+        selDate !== 'all'
+          ? `
+        <div class="active-date-context-bar">
+          <div class="active-date-bar-info">
+            <span class="active-date-dot" aria-hidden="true"></span>
+            <span class="active-date-bar-text">
+              <strong>${esc(formatIsoFriendly(selDate, true))}</strong>
+              <span class="active-date-bar-count tabular">${active.length} ${active.length === 1 ? 'plan' : 'plans'}</span>
+            </span>
+          </div>
+          <div class="active-date-bar-actions">
+            <button type="button" class="active-date-btn primary" data-open-new-plan-date="${esc(selDate)}">
+              + Add Plan
+            </button>
+            <button type="button" class="active-date-btn ghost" data-plan-date="all">
+              <span>Today</span><span aria-hidden="true">✕</span>
+            </button>
+          </div>
+        </div>
+      `
+          : '';
+
+      // LENS 4: COMPLETED HISTORY
+      if (mode === 'completed') {
+        root.innerHTML = `
+          ${weekStripHtml}
+          ${activeDateBarHtml}
+          ${toolbarHtml}
+          <div class="completed-archive-card" style="margin-top:0">
+            <div class="completed-archive-head" style="cursor:default">
+              <div style="display:flex;align-items:center;gap:8px">
+                <span style="display:inline-flex;align-items:center;justify-content:center;width:24px;height:24px;border-radius:6px;background:var(--emerald-soft);color:var(--emerald);font-weight:900;font-size:13px">✓</span>
+                <div>
+                  <div style="font-size:13.5px;font-weight:800;color:var(--text-primary)">
+                    Completed Plans (${completed.length})
+                  </div>
+                  <div style="font-size:11px;color:var(--text-muted)">
+                    Tap ✓ or Reopen on any item to return it to your active plan
+                  </div>
+                </div>
+              </div>
+              <button type="button" class="mini-chip" data-planning-mode="day">Back to Day</button>
+            </div>
+            <div class="completed-archive-body" style="max-height:none">
+              ${
+                completed.length > 0
+                  ? completed.map((it) => renderTickerRowHtml(it, now)).join('')
+                  : '<div style="padding:28px;text-align:center;color:var(--text-muted)">No completed plans yet.</div>'
+              }
+            </div>
+          </div>
+        `;
+        return;
+      }
+
+      // LENS 2: 4-COLUMN WEEK HORIZON
+      if (mode === 'week') {
+        const cols = [
+          { id: 'today', title: 'Today', sub: 'Focused actions & ready checks' },
+          { id: 'tomorrow', title: 'Tomorrow', sub: 'Queued for tomorrow' },
+          { id: 'week', title: 'This Week & Holds', sub: 'Upcoming weekdays & active timers' },
+          { id: 'backlog', title: 'Someday & Ideas', sub: 'Parked plans & concepts' }
+        ];
+
+        const colsHtml = cols
+          .map((col) => {
+            const colItems = active
+              .filter((r) => {
+                if (col.id === 'today' && isCarriedOverItem(r, now)) return false;
+                if (col.id === 'week' && selDate === 'all' && isCarriedOverItem(r, now)) return false;
+                return getEffectiveHorizon(r, now) === col.id;
+              })
+              .sort((a, b) => {
+                const pOrder = { p1: 0, p2: 1, p3: 2 };
+                const pa = pOrder[a.priority || 'p3'] ?? 2;
+                const pb = pOrder[b.priority || 'p3'] ?? 2;
+                if (pa !== pb) return pa - pb;
+                return String(a.planDate || '9999').localeCompare(String(b.planDate || '9999'));
+              });
+
+            const colMins = colItems.reduce((s, r) => s + Number(r.estMin || 20), 0);
+            const cardsHtml = colItems.length
+              ? colItems
+                  .map((it) => {
+                    const cl = CLUSTERS.find((c) => c.id === it.category) || CLUSTERS[3];
+                    const t = Number(it.matureAt || it.dueAt || 0);
+                    const isReady = isReadyNowItem(it, now);
+                    const steps = Array.isArray(it.checklist) ? it.checklist : [];
+                    const doneSteps = steps.filter((s) => s.done).length;
+                    const buMeta = BHFIRMS_BUS.find((b) => b.id === it.buId);
+
+                    return `
+                      <div class="horizon-task-card" data-open-workbench="${esc(it.id)}">
+                        <div class="horizon-task-top">
+                          <button type="button" class="bento-micro-check" data-act="toggle-done" data-id="${esc(it.id)}" aria-label="Complete">✓</button>
+                          <div class="horizon-task-title">${esc(it.title)}</div>
+                        </div>
+                        <div class="horizon-task-foot">
+                          <div style="display:flex;align-items:center;gap:4px;flex-wrap:wrap">
+                            ${it.priority === 'p1' ? '<span class="t-pill p1">P1</span>' : it.priority === 'p2' ? '<span class="t-pill p2">P2</span>' : ''}
+                            <span class="t-pill">${esc(buMeta ? buMeta.short : cl.shortLabel)}</span>
+                            ${it.assigneeName ? `<span class="t-pill person">@${esc(it.assigneeName)}</span>` : ''}
+                            ${steps.length > 0 ? `<span class="t-pill steps tabular">${doneSteps}/${steps.length}</span>` : ''}
+                            <span class="t-pill tabular">${Number(it.estMin || 20)}m</span>
+                            ${
+                              t > 0 && (t > now || isReady || (Boolean(it.hasAlarm) && now >= t))
+                                ? `<span class="t-pill ${isReady ? 'matured' : now >= t ? 'p1' : 'timer'} tabular">${
+                                    isReady ? 'Ready' : now >= t ? 'Due' : esc(formatCountdown(t, now))
+                                  }</span>`
+                                : it.planDate
+                                  ? `<span class="t-pill tabular">${esc(formatIsoFriendly(it.planDate, true))}</span>`
+                                  : ''
+                            }
+                          </div>
+                          <div style="display:flex;align-items:center;gap:3px">
+                            ${
+                              col.id !== 'today'
+                                ? `<button type="button" class="mini-chip" data-act="set-horizon" data-id="${esc(it.id)}" data-horizon="today" style="padding:2px 6px;font-size:10px" aria-label="Move to Today">Today</button>`
+                                : `<button type="button" class="mini-chip" data-act="set-horizon" data-id="${esc(it.id)}" data-horizon="tomorrow" style="padding:2px 6px;font-size:10px" aria-label="Defer to Tomorrow">Tmrw</button>`
+                            }
+                            <button type="button" class="mini-chip" data-act="open-workbench" data-id="${esc(it.id)}" style="padding:2px 6px;font-size:10px" aria-label="Edit plan">✎</button>
+                          </div>
+                        </div>
+                      </div>
+                    `;
+                  })
+                  .join('')
+              : `<div style="padding:18px 12px;text-align:center;color:var(--text-muted);font-size:11.5px;border:1px dashed var(--border-subtle);border-radius:7px">${esc(col.sub)}</div>`;
+
+            return `
+              <div class="horizon-col">
+                <div class="horizon-col-head">
+                  <div>
+                    <div class="horizon-col-title">${esc(col.title)}</div>
+                    <div style="font-size:10.5px;color:var(--text-muted)">${esc(col.sub)}${colMins > 0 ? ` · ${esc(fmtDurationShort(colMins))}` : ''}</div>
+                  </div>
+                  <span class="bento-count ${colItems.length ? 'active' : ''} tabular">${colItems.length}</span>
+                </div>
+                <form class="bento-inline-form" data-inline-horizon-form="${col.id}" style="padding:4px 0 6px 0;border-bottom:1px solid var(--border-subtle)">
+                  <input type="text" class="bento-inline-input" enterkeyhint="done" placeholder="+ Add to ${esc(col.title)}…" required>
+                  <button type="submit" class="bento-inline-btn">Add</button>
+                </form>
+                <div class="horizon-col-body">
+                  ${cardsHtml}
+                </div>
+              </div>
+            `;
+          })
+          .join('');
+
+        root.innerHTML = `
+          ${weekStripHtml}
+          ${activeDateBarHtml}
+          ${toolbarHtml}
+          ${
+            carriedItems.length > 0 && selDate === 'all'
+              ? `<div style="display:flex;align-items:center;justify-content:space-between;gap:8px;padding:7px 11px;border-radius:8px;background:var(--bg-card);border:1px solid rgba(217,119,6,0.35);font-size:12px">
+                  <span><strong>${carriedItems.length}</strong> carried over from earlier dates</span>
+                  <button type="button" class="mini-chip active" data-planning-mode="day">Triage in Day</button>
+                </div>`
+              : ''
+          }
+          <div class="horizon-board-grid">
+            ${colsHtml}
+          </div>
+          ${buildCompletedArchiveSectionHtml(completed, now)}
+        `;
+        return;
+      }
+
+      // LENS 3: DOMAINS PORTFOLIO (FREQUENCY-SORTED BHFIRMS + PEOPLE + PERSONAL, ZERO EMPTY NOISE)
+      if (mode === 'domains') {
+        const domainSpecs = [
+          {
+            id: 'manufacturing',
+            title: 'Manufacturing & Construction',
+            sub: 'WTC · BBConstruction · Lions Transport',
+            defaultCat: 'work',
+            defaultBu: 'manufacturing',
+            match: (r) => r.buId === 'manufacturing'
+          },
+          {
+            id: 'hospitality',
+            title: 'Hospitality & Resorts',
+            sub: 'Blanca · La Una · Palms · Voile · Platinum',
+            defaultCat: 'work',
+            defaultBu: 'hospitality',
+            match: (r) => r.buId === 'hospitality'
+          },
+          {
+            id: 'trading',
+            title: 'Trading Operations',
+            sub: 'Korri Auto · Shacman Trucks & Parts',
+            defaultCat: 'work',
+            defaultBu: 'trading',
+            match: (r) => r.buId === 'trading'
+          },
+          {
+            id: 'realestate_ins',
+            title: 'Real Estate & Insurance',
+            sub: 'Properties Portfolio · Insurance Brokerage',
+            defaultCat: 'work',
+            defaultBu: 'realestate_ins',
+            match: (r) => r.buId === 'realestate_ins'
+          },
+          {
+            id: 'holding',
+            title: 'Bdeir Holding & Treasury',
+            sub: 'Corporate · Audit · Payments & Wires',
+            defaultCat: 'work',
+            defaultBu: 'holding',
+            match: (r) =>
+              r.buId === 'holding' ||
+              (!r.buId && (r.category === 'work' || r.category === 'payments'))
+          },
+          {
+            id: 'tech',
+            title: 'Platform & Tech (ISABI / THEO)',
+            sub: 'ISABI Systems · PWAs · Automations',
+            defaultCat: 'work',
+            defaultBu: 'tech',
+            match: (r) => r.buId === 'tech'
+          },
+          {
+            id: 'people',
+            title: 'People & Delegations',
+            sub: 'Team check-ins & follow-ups',
+            defaultCat: 'people',
+            defaultBu: '',
+            match: (r) => !r.buId && r.category === 'people'
+          },
+          {
+            id: 'personal',
+            title: 'Family, Personal & Ideas',
+            sub: 'Home · Verify · Shipping · Strategic Concepts',
+            defaultCat: 'family',
+            defaultBu: '',
+            match: (r) =>
+              !r.buId &&
+              (r.category === 'family' ||
+                r.category === 'ideas' ||
+                r.category === 'want_to_do' ||
+                r.category === 'verify' ||
+                r.category === 'shipping')
+          }
+        ];
+
+        const allNonDeleted = state.reminders.filter((r) => r && !r.deleted);
+        const domainEntries = domainSpecs
+          .map((dom) => {
+            const items = active.filter(dom.match);
+            const freqCount = allNonDeleted.filter(dom.match).length;
+            return { dom, items, freqCount };
+          })
+          .filter((entry) => entry.items.length > 0 || state.activeInlineClusterId === entry.dom.id)
+          .sort((a, b) => {
+            if (b.items.length !== a.items.length) return b.items.length - a.items.length;
+            return b.freqCount - a.freqCount;
+          });
+
+        const cardsHtml = domainEntries.length
+          ? domainEntries
+              .map(({ dom, items }) => {
+                const delCount = items.filter((r) => r.isDelegated).length;
+                const domMins = items.reduce((s, r) => s + Number(r.estMin || 20), 0);
+                return `
+                  <div class="bu-plan-card">
+                    <div class="bu-plan-head">
+                      <div>
+                        <div style="font-size:13px;font-weight:700;color:var(--text-primary)">${esc(dom.title)}</div>
+                        <div style="font-size:10.5px;color:var(--text-muted)">${esc(dom.sub)}${domMins > 0 ? ` · ${esc(fmtDurationShort(domMins))}` : ''}</div>
+                      </div>
+                      <div style="display:flex;align-items:center;gap:4px">
+                        ${delCount > 0 ? `<span class="t-pill person tabular">${delCount} delegated</span>` : ''}
+                        <span class="bento-count active tabular">${items.length}</span>
+                      </div>
+                    </div>
+                    <form class="bento-inline-form" data-inline-bu-form="${dom.id}" style="padding:4px 0 6px 0;border-bottom:1px solid var(--border-subtle)">
+                      <input type="text" class="bento-inline-input" enterkeyhint="done" placeholder="+ Add to ${esc(dom.title.split('&')[0].trim())}…" required>
+                      <button type="submit" class="bento-inline-btn">Add</button>
+                    </form>
+                    <div class="bu-plan-body">
+                      ${items.map((it) => renderTickerRowHtml(it, now)).join('')}
+                    </div>
+                  </div>
+                `;
+              })
+              .join('')
+          : `<div class="bento-tile" style="padding:24px 16px;align-items:center;text-align:center;gap:8px">
+              <div style="font-size:13px;font-weight:600;color:var(--text-secondary)">No active domain plans${selDate !== 'all' ? ` for ${esc(formatIsoFriendly(selDate, true))}` : ''}</div>
+              <button type="button" class="bento-inline-btn" data-open-new-plan="1">+ New Plan</button>
+            </div>`;
+
+        root.innerHTML = `
+          ${weekStripHtml}
+          ${activeDateBarHtml}
+          ${toolbarHtml}
+          <div class="bu-board-grid" data-tile-count="${Math.max(1, domainEntries.length)}">
+            ${cardsHtml}
+          </div>
+          ${buildCompletedArchiveSectionHtml(completed, now)}
+        `;
+        return;
+      }
+
+      // LENS 1: DAY ARCHITECT (CARRIED-OVER TRIAGE + TOP OUTCOMES + SHIA PRAYER WINDOWS)
+      const pSched = computeShiaPrayerTimesForDate(targetDayIso);
+      const dayItems = state.reminders.filter((r) => {
+        if (!r || r.deleted) return false;
+        if (!r.completed) {
+          return matchesPlanDateFilter(r, targetDayIso, now);
+        }
+        return isRecentlyCompleted(r, now) && (itemIsoDate(r) === targetDayIso || !itemIsoDate(r));
+      });
+      const activeDayItems = dayItems.filter((r) => !r.completed);
+      const totalDayMins = activeDayItems.reduce((sum, r) => sum + Number(r.estMin || 20), 0);
+      const loadPct = Math.min(100, Math.round((totalDayMins / 240) * 100));
+      const loadClass = totalDayMins > 240 ? 'over' : totalDayMins > 180 ? 'heavy' : '';
+
+      const showCarriedCard =
+        (selDate === 'all' || selDate === baseIso) && carriedItems.length > 0;
+      const carriedHtml = showCarriedCard ? buildCarriedOverTriageHtml(carriedItems) : '';
+
+      const dayReadyItems = activeDayItems.filter((r) => isReadyNowItem(r, now));
+      const readyHtml =
+        dayReadyItems.length > 0
+          ? `
+        <div class="day-outcomes-card" style="border-color:rgba(16,185,129,0.45)">
+          <div class="day-outcomes-head" style="color:var(--emerald)">
+            <span>Ready to Verify (${dayReadyItems.length})</span>
+            <button type="button" class="mini-chip" data-goto-tasks-filter="ready">Open in Tasks</button>
+          </div>
+          <div class="day-window-rows">
+            ${dayReadyItems.map((it) => renderArchitectTaskRowHtml(it, now)).join('')}
+          </div>
+        </div>
+      `
+          : '';
+
+      const outcomeCandidates = activeDayItems
+        .filter((r) => r.isFocusOutcome || r.priority === 'p1' || r.priority === 'p2')
+        .sort((a, b) => {
+          const ao = a.isFocusOutcome ? 1 : 0;
+          const bo = b.isFocusOutcome ? 1 : 0;
+          if (bo !== ao) return bo - ao;
+          const po = { p1: 0, p2: 1, p3: 2 };
+          return (po[a.priority || 'p3'] ?? 2) - (po[b.priority || 'p3'] ?? 2);
+        })
+        .slice(0, 3);
+
+      const outcomesHtml =
+        outcomeCandidates.length > 0
+          ? `
+        <div class="day-outcomes-card">
+          <div class="day-outcomes-head">
+            <span>Top Outcomes (${outcomeCandidates.length})</span>
+            <span style="font-size:10px;font-weight:600;color:var(--text-muted);text-transform:none;letter-spacing:0">Tap ★ to pin or unpin</span>
+          </div>
+          <div class="day-window-rows">
+            ${outcomeCandidates.map((it) => renderArchitectTaskRowHtml(it, now)).join('')}
+          </div>
+        </div>
+      `
+          : '';
+
+      const windows = [
         {
-          id: 'today',
-          title: 'Today',
-          sub: 'Execute or verify today'
+          id: 'morning',
+          name: 'Morning',
+          hours: `Fajr ${pSched.fajr.time24} - Dohor ${pSched.dhuhr.time24}`,
+          hint: 'Deep work & site dispatch'
         },
         {
-          id: 'tomorrow',
-          title: 'Tomorrow',
-          sub: 'Planned for tomorrow'
+          id: 'afternoon',
+          name: 'Afternoon',
+          hours: `Dohor ${pSched.dhuhr.time24} - Maghrib ${pSched.maghrib.time24}`,
+          hint: 'Calls, follow-ups & verifications'
         },
         {
-          id: 'week',
-          title: 'This Week & Holds',
-          sub: 'Upcoming dates & active timers'
-        },
-        {
-          id: 'backlog',
-          title: 'Someday & Ideas',
-          sub: 'Unscheduled plans & concepts'
+          id: 'evening',
+          name: 'Evening',
+          hours: `After Maghrib ${pSched.maghrib.time24}`,
+          hint: 'Family, personal & wrap-up'
         }
       ];
 
-      const colsHtml = cols
-        .map((col) => {
-          const colItems = active
-            .filter((r) => getEffectiveHorizon(r, now) === col.id)
+      const windowsHtml = windows
+        .map((win) => {
+          const wItems = dayItems
+            .filter((r) => {
+              const s = ['morning', 'afternoon', 'evening'].includes(r.daySlot)
+                ? r.daySlot
+                : r.category === 'family' || r.category === 'want_to_do'
+                  ? 'evening'
+                  : 'morning';
+              return s === win.id;
+            })
             .sort((a, b) => {
               const pOrder = { p1: 0, p2: 1, p3: 2 };
               const pa = pOrder[a.priority || 'p3'] ?? 2;
               const pb = pOrder[b.priority || 'p3'] ?? 2;
               if (pa !== pb) return pa - pb;
-              return Number(a.matureAt || a.dueAt || a.createdAt || 0) - Number(b.matureAt || b.dueAt || b.createdAt || 0);
+              return Number(a.dueAt || a.createdAt || 0) - Number(b.dueAt || b.createdAt || 0);
             });
+          const wMins = wItems
+            .filter((r) => !r.completed)
+            .reduce((s, r) => s + Number(r.estMin || 20), 0);
+          const composerOpen = state.activeInlineSlotId === win.id;
 
-          const cardsHtml = colItems.length
-            ? colItems
-                .map((it) => {
-                  const cl = CLUSTERS.find((c) => c.id === it.category) || CLUSTERS[3];
-                  const t = Number(it.matureAt || it.dueAt || 0);
-                  const isReady = isReadyNowItem(it, now);
-                  const steps = Array.isArray(it.checklist) ? it.checklist : [];
-                  const doneSteps = steps.filter((s) => s.done).length;
-                  const buMeta = BHFIRMS_BUS.find((b) => b.id === it.buId);
-
-                  return `
-                    <div class="horizon-task-card" data-open-workbench="${esc(it.id)}">
-                      <div class="horizon-task-top">
-                        <button type="button" class="bento-micro-check" data-act="toggle-done" data-id="${esc(it.id)}" title="Complete">✓</button>
-                        <div class="horizon-task-title">${esc(it.title)}</div>
-                      </div>
-                      ${
-                        it.notes
-                          ? `<div style="font-size:11px;color:var(--text-secondary);line-height:1.35">${esc(it.notes.slice(0, 90))}</div>`
-                          : ''
-                      }
-                      <div class="horizon-task-foot">
-                        <div style="display:flex;align-items:center;gap:4px;flex-wrap:wrap">
-                          ${it.priority === 'p1' ? `<span class="t-pill p1">P1</span>` : it.priority === 'p2' ? `<span class="t-pill p2">P2</span>` : ''}
-                          <span class="t-pill">${esc(cl.shortLabel)}</span>
-                          ${buMeta ? `<span class="t-pill">${esc(buMeta.short)}</span>` : ''}
-                          ${it.assigneeName ? `<span class="t-pill person">${esc(it.assigneeName)}</span>` : ''}
-                          ${steps.length > 0 ? `<span class="t-pill steps tabular">${doneSteps}/${steps.length}</span>` : ''}
-                          ${
-                            t > 0 && (t > now || isReady || (Boolean(it.hasAlarm) && now >= t))
-                              ? `<span class="t-pill ${isReady ? 'matured' : now >= t ? 'p1' : 'timer'} tabular">${
-                                  isReady ? 'Ready' : now >= t ? 'Due' : esc(formatCountdown(t, now))
-                                }</span>`
-                              : it.planDate
-                                ? `<span class="t-pill tabular">${esc(formatIsoFriendly(it.planDate, false))}</span>`
-                                : ''
-                          }
-                        </div>
-                        <div style="display:flex;align-items:center;gap:3px">
-                          ${
-                            col.id !== 'today'
-                              ? `<button type="button" class="mini-chip" data-act="set-horizon" data-id="${esc(it.id)}" data-horizon="today" style="padding:2px 6px;font-size:10px" title="Move to Today">Today</button>`
-                              : `<button type="button" class="mini-chip" data-act="set-horizon" data-id="${esc(it.id)}" data-horizon="tomorrow" style="padding:2px 6px;font-size:10px" title="Defer to Tomorrow">→ Tmrw</button>`
-                          }
-                          <button type="button" class="mini-chip" data-act="open-workbench" data-id="${esc(it.id)}" style="padding:2px 6px;font-size:10px">✎</button>
-                        </div>
-                      </div>
-                    </div>
-                  `;
-                })
-                .join('')
-            : `<div style="padding:18px 12px;text-align:center;color:var(--text-muted);font-size:11.5px;border:1px dashed var(--border-subtle);border-radius:7px">${esc(col.sub)}</div>`;
+          if (wItems.length === 0 && !composerOpen) {
+            return `
+              <div class="day-window-card is-empty-band">
+                <div class="day-window-title-wrap">
+                  <span class="day-window-name">${esc(win.name)}</span>
+                  <span class="day-window-hours">${esc(win.hours)}</span>
+                </div>
+                <button type="button" class="mini-chip" data-toggle-slot-add="${win.id}">+ Add to ${esc(win.name)}</button>
+              </div>
+            `;
+          }
 
           return `
-            <div class="horizon-col">
-              <div class="horizon-col-head">
-                <div>
-                  <div class="horizon-col-title">${esc(col.title)}</div>
-                  <div style="font-size:10.5px;color:var(--text-muted)">${esc(col.sub)}</div>
+            <div class="day-window-card">
+              <div class="day-window-head">
+                <div class="day-window-title-wrap">
+                  <span class="day-window-name">${esc(win.name)}</span>
+                  <span class="day-window-hours">${esc(win.hours)}</span>
                 </div>
-                <span class="bento-count ${colItems.length ? 'active' : ''} tabular">${colItems.length}</span>
+                <div style="display:flex;align-items:center;gap:6px">
+                  ${wMins > 0 ? `<span class="t-pill tabular">${esc(fmtDurationShort(wMins))}</span>` : ''}
+                  <span class="bento-count ${wItems.length ? 'active' : ''} tabular">${wItems.length}</span>
+                  <button type="button" class="mini-chip ${composerOpen ? 'active' : ''}" data-toggle-slot-add="${win.id}" aria-label="Add item to ${esc(win.name)}">${composerOpen ? 'Close' : '+ Add'}</button>
+                </div>
               </div>
-              <form class="bento-inline-form" data-inline-horizon-form="${col.id}" style="padding:4px 0 6px 0;border-bottom:1px solid var(--border-subtle)">
-                <input type="text" class="bento-inline-input" enterkeyhint="done" placeholder="+ Add to ${esc(col.title)}…" required>
-                <button type="submit" class="bento-inline-btn">Add</button>
-              </form>
-              <div class="horizon-col-body">
-                ${cardsHtml}
+              ${
+                composerOpen
+                  ? `
+                <form class="bento-inline-form" data-inline-slot-form="${win.id}" data-slot-date="${esc(targetDayIso)}">
+                  <input type="text" class="bento-inline-input" data-slot-inline-input="${win.id}" enterkeyhint="done" placeholder="+ Plan for ${esc(win.name)} (${esc(formatIsoFriendly(targetDayIso, false))})…" required>
+                  <button type="submit" class="bento-inline-btn">Add</button>
+                </form>
+              `
+                  : ''
+              }
+              <div class="day-window-rows">
+                ${wItems.map((it) => renderArchitectTaskRowHtml(it, now)).join('')}
               </div>
             </div>
           `;
         })
         .join('');
 
-      root.innerHTML = `
-        ${weekStripHtml}
-        ${activeDateBarHtml}
-        ${toolbarHtml}
-        <div class="horizon-board-grid">
-          ${colsHtml}
-        </div>
-        ${buildCompletedArchiveSectionHtml(completed, now)}
-      `;
-      return;
-    }
-
-    // MODE C: 6-CARD BHFIRMS BUSINESS UNIT PORTFOLIO BOARD
-    if (state.planningMode === 'bus') {
-      const buCards = [
-        { id: 'hospitality', title: 'Hospitality & Resorts', sub: 'Blanca · La Una · Palms · Voile · Platinum' },
-        { id: 'manufacturing', title: 'Manufacturing & Construction', sub: 'WTC · BBConstruction · Lions Transport' },
-        { id: 'trading', title: 'Trading Operations', sub: 'Korri Auto · Shacman Trucks & Parts' },
-        { id: 'realestate_ins', title: 'Real Estate & Insurance', sub: 'Properties Portfolio · Insurance Brokerage' },
-        { id: 'holding', title: 'Bdeir Holding & Finance', sub: 'Corporate · Treasury · Payments · Tech' },
-        { id: 'personal', title: 'Personal, Family & Ideas', sub: 'Home · Verify Checks · Strategic Concepts' }
-      ];
-
-      const buWithItems = buCards
-        .map((bu) => {
-          const buItems = active.filter((r) => {
-            if (bu.id === 'personal') {
-              return !r.buId && (r.category === 'family' || r.category === 'ideas' || r.category === 'want_to_do' || r.category === 'verify' || r.category === 'shipping');
-            }
-            if (bu.id === 'holding') {
-              return r.buId === 'holding' || r.buId === 'tech' || (!r.buId && (r.category === 'work' || r.category === 'payments' || r.category === 'people'));
-            }
-            return r.buId === bu.id;
-          });
-          return { bu, buItems };
-        })
-        .filter((entry) => entry.buItems.length > 0)
-        .sort((a, b) => b.buItems.length - a.buItems.length);
-
-      const cardsHtml = buWithItems.length
-        ? buWithItems
-            .map(({ bu, buItems }) => {
-              const delCount = buItems.filter((r) => r.isDelegated).length;
-
-              return `
-                <div class="bu-plan-card">
-                  <div class="bu-plan-head">
-                    <div>
-                      <div style="font-size:13px;font-weight:700;color:var(--text-primary)">${esc(bu.title)}</div>
-                      <div style="font-size:10.5px;color:var(--text-muted)">${esc(bu.sub)}</div>
-                    </div>
-                    <div style="display:flex;align-items:center;gap:4px">
-                      ${delCount > 0 ? `<span class="t-pill person tabular">${delCount} delegated</span>` : ''}
-                      <span class="bento-count active tabular">${buItems.length}</span>
-                    </div>
-                  </div>
-                  <form class="bento-inline-form" data-inline-bu-form="${bu.id}" style="padding:4px 0 6px 0;border-bottom:1px solid var(--border-subtle)">
-                    <input type="text" class="bento-inline-input" enterkeyhint="done" placeholder="+ Add plan for ${esc(bu.title.split('&')[0].trim())}…" required>
-                    <button type="submit" class="bento-inline-btn">Add</button>
-                  </form>
-                  <div class="bu-plan-body">
-                    ${buItems.map((it) => renderTickerRowHtml(it, now)).join('')}
-                  </div>
-                </div>
-              `;
-            })
-            .join('')
-        : `<div class="bento-tile" style="padding:24px 16px;align-items:center;text-align:center;gap:8px">
-            <div style="font-size:13px;font-weight:600;color:var(--text-secondary)">No active Business Unit plans${selDate !== 'all' ? ` for ${esc(formatIsoFriendly(selDate, true))}` : ''}</div>
-            <div style="display:flex;gap:8px;flex-wrap:wrap;justify-content:center">
-              ${selDate !== 'all' && allActive.length > 0 ? `<button type="button" class="mini-chip active" data-plan-date="all">Show All Plans (${allActive.length})</button>` : ''}
-              <button type="button" class="bento-inline-btn" data-open-new-plan="1">+ New Plan</button>
+      const summaryHtml = `
+        <div class="day-architect-summary">
+          <div class="day-summary-metrics">
+            <div class="day-summary-heading">
+              <span>${esc(formatIsoFriendly(targetDayIso, true))}</span>
+              <span class="t-pill tabular">${activeDayItems.length} plan${activeDayItems.length === 1 ? '' : 's'} · ${esc(fmtDurationShort(totalDayMins))}</span>
             </div>
-          </div>`;
-
-      root.innerHTML = `
-        ${weekStripHtml}
-        ${activeDateBarHtml}
-        ${toolbarHtml}
-        <div class="bu-board-grid" data-tile-count="${Math.max(1, buWithItems.length)}">
-          ${cardsHtml}
-        </div>
-        ${buildCompletedArchiveSectionHtml(completed, now)}
-      `;
-      return;
-    }
-
-    // MODE D: STRUCTURED REGISTER (CLUSTERS / SUBTOPICS)
-    if (state.planningMode !== 'radar') {
-      const freqClusters = getClustersByFrequency();
-      const filtered =
-        state.boardFilter === 'completed'
-          ? completed
-          : state.boardFilter === 'all'
-            ? active
-            : active.filter((r) => (r.category || 'work') === state.boardFilter);
-
-      let listHtml = '';
-      if (state.boardFilter === 'all') {
-        const groups = new Map();
-        for (const c of freqClusters) {
-          const cItems = active.filter((r) => (r.category || 'work') === c.id);
-          if (cItems.length) {
-            groups.set(c.label, cItems);
-          }
-        }
-        listHtml = Array.from(groups.entries())
-          .map(
-            ([gName, items]) => `
-            <div class="ticker-group-header">
-              <span>${esc(gName)}</span>
-              <span>${items.length}</span>
+            <div style="font-size:11px;color:var(--text-muted)">
+              Fajr ${esc(pSched.fajr.time24)} · Dohor ${esc(pSched.dhuhr.time24)} · Maghrib ${esc(pSched.maghrib.time24)} · Focus budget 4h
             </div>
-            ${items.map((it) => renderTickerRowHtml(it, now)).join('')}
-          `
-          )
-          .join('');
-      } else {
-        listHtml = filtered.map((it) => renderTickerRowHtml(it, now)).join('');
-      }
-
-      root.innerHTML = `
-        ${weekStripHtml}
-        ${activeDateBarHtml}
-        ${toolbarHtml}
-        <div class="view-filter-bar">
-          <div class="horiz-pill-strip">
-            <button type="button" class="filter-pill ${state.boardFilter === 'all' ? 'active' : ''}" data-board-filter="all">
-              All Active (${active.length})
-            </button>
-            <button type="button" class="filter-pill ${state.boardFilter === 'completed' ? 'active' : ''}" data-board-filter="completed">
-              Completed (${completed.length})
-            </button>
-            ${freqClusters
-              .map((c) => {
-                const cnt = active.filter((r) => (r.category || 'work') === c.id).length;
-                if (cnt === 0 && state.boardFilter !== c.id) return '';
-                return `
-                  <button type="button" class="filter-pill ${state.boardFilter === c.id ? 'active' : ''}" data-board-filter="${c.id}">
-                    ${esc(c.shortLabel)} (${cnt})
-                  </button>
-                `;
-              })
-              .join('')}
+          </div>
+          <div style="display:flex;flex-direction:column;align-items:flex-end;gap:4px">
+            <div style="font-size:10.5px;font-weight:700;color:var(--text-secondary)" class="tabular">${loadPct}% daily load</div>
+            <div class="day-load-meter"><div class="day-load-meter-fill ${loadClass}" style="width:${loadPct}%"></div></div>
           </div>
         </div>
-        <div class="ticker-list">
-          ${
-            listHtml ||
-            `<div style="padding:28px;text-align:center;color:var(--text-muted)">No plans in this category filter yet.</div>`
-          }
-        </div>
-        ${state.boardFilter === 'all' ? buildCompletedArchiveSectionHtml(completed, now) : ''}
       `;
-      return;
-    }
 
-    // MODE A: CALM CATEGORY MATRIX (ONLY NON-EMPTY GROUPS, ORDERED BY FREQUENCY)
-    const isMobileViewport = typeof window !== 'undefined' && window.innerWidth <= 720;
-    const maxPreviewRows = isMobileViewport ? 12 : 8;
-    const freqClusters = getClustersByFrequency();
-    const freqRankMap = new Map(freqClusters.map((c, idx) => [c.id, idx]));
-
-    // Include items checked within the last 2.2s so checking multiple tasks in a group on iPhone never shifts or collapses the list mid-check
-    const getClusterDisplayItems = (clusterId) =>
-      state.reminders.filter((r) => {
-        if (!r || r.deleted) return false;
-        if ((r.category || 'work') !== clusterId) return false;
-        if (!r.completed) {
-          return selDate === 'all' ? true : matchesPlanDateFilter(r, selDate, now);
-        }
-        return isRecentlyCompleted(r, now);
-      });
-
-    const getClusterTotalActiveCount = (clusterId) =>
-      allActive.filter((r) => (r.category || 'work') === clusterId).length;
-
-    const visibleClusters = freqClusters
-      .filter((c) => getClusterDisplayItems(c.id).length > 0 || state.activeInlineClusterId === c.id)
-      .sort((a, b) => {
-        const aItems = getClusterDisplayItems(a.id).filter((r) => !r.completed).length;
-        const bItems = getClusterDisplayItems(b.id)
-          .filter((r) => !r.completed).length;
-        if (bItems !== aItems) return bItems - aItems;
-        return (freqRankMap.get(a.id) ?? 99) - (freqRankMap.get(b.id) ?? 99);
-      });
-
-    const tilesHtml = visibleClusters.length
-      ? visibleClusters
-          .map((c) => {
-            const items = getClusterDisplayItems(c.id);
-            const activeCount = items.filter((r) => !r.completed).length;
-            const totalClusterActive = getClusterTotalActiveCount(c.id);
-            const hiddenOtherDatesCount =
-              selDate !== 'all' ? Math.max(0, totalClusterActive - activeCount) : 0;
-            const isComposerOpen = state.activeInlineClusterId === c.id;
-            const tileCls = ['bento-tile', isComposerOpen ? 'has-open-composer' : '']
-              .filter(Boolean)
-              .join(' ');
-
-            const topRows = items.slice(0, maxPreviewRows).map((it) => {
-              const isChecked = Boolean(it.completed);
-              const t = Number(it.matureAt || it.dueAt || 0);
-              const isReady = !isChecked && isReadyNowItem(it, now);
-              const steps = Array.isArray(it.checklist) ? it.checklist : [];
-              const doneSteps = steps.filter((s) => s.done).length;
-              const buMeta = BHFIRMS_BUS.find((b) => b.id === it.buId);
-              const rIso = itemIsoDate(it);
-              const priDot =
-                !isChecked && it.priority === 'p1'
-                  ? `<span style="width:6px;height:6px;border-radius:50%;background:var(--crimson);flex-shrink:0" title="P1 Critical"></span>`
-                  : !isChecked && it.priority === 'p2'
-                    ? `<span style="width:6px;height:6px;border-radius:50%;background:var(--amber);flex-shrink:0" title="P2 High"></span>`
-                    : '';
-
-              let tagTxt = '';
-              let tagCls = '';
-              if (isChecked) {
-                tagTxt = '✓ Done';
-                tagCls = 'matured';
-              } else if (it.delegationStatus === 'done') {
-                tagTxt = 'Verify';
-                tagCls = 'matured';
-              } else if (isReady) {
-                tagTxt = 'Ready';
-                tagCls = 'matured';
-              } else if (it.assigneeName) {
-                tagTxt = it.assigneeName;
-                tagCls = 'person';
-              } else if (steps.length > 0) {
-                tagTxt = `${doneSteps}/${steps.length}`;
-              } else if (t > now) {
-                tagTxt = formatCountdown(t, now);
-                tagCls = 'timer';
-              } else if (rIso && rIso > baseIso) {
-                tagTxt = rIso === shiftIsoDate(baseIso, 1) ? 'Tomorrow' : formatIsoFriendly(rIso, false);
-              } else if (buMeta) {
-                tagTxt = buMeta.short;
-              }
-
-              return `
-                <div class="bento-micro-row ${isChecked ? 'is-checked' : ''}" data-open-workbench="${esc(it.id)}" title="Tap circle to complete or tap title to edit">
-                  <button
-                    type="button"
-                    class="bento-micro-check ${isChecked ? 'checked' : ''}"
-                    data-act="toggle-done"
-                    data-id="${esc(it.id)}"
-                    title="${isChecked ? 'Undo complete' : 'Complete'}"
-                  >✓</button>
-                  ${priDot}
-                  <span class="bento-micro-text">${esc(it.title)}</span>
-                  ${
-                    tagTxt
-                      ? `<span class="bento-micro-tag ${tagCls} tabular">${esc(tagTxt)}</span>`
-                      : ''
-                  }
-                </div>
-              `;
-            });
-
-            const composerHtml = isComposerOpen
-              ? `
-                <div class="bento-card-composer">
-                  <form class="bento-inline-form" data-inline-cluster-form="${c.id}">
-                    <input
-                      type="text"
-                      class="bento-inline-input"
-                      enterkeyhint="done"
-                      name="inlineTitle"
-                      data-card-inline-input="${c.id}"
-                      placeholder="Add plan to ${esc(c.shortLabel)}… (Enter to save)"
-                      autocomplete="off"
-                    >
-                    <button type="submit" class="bento-inline-btn">Add</button>
-                    <button type="button" class="bento-inline-btn ghost" data-card-open-details="${c.id}" title="Open full composer with date, time & checklist">Details</button>
-                    <button type="button" class="bento-inline-btn ghost" data-close-card-add="${c.id}" aria-label="Close" style="padding:0 7px">✕</button>
-                  </form>
-                </div>
-              `
-              : '';
-
-            const svgIcon = CLUSTER_SVGS[c.id] || c.icon;
-            const countBadgeLabel =
-              hiddenOtherDatesCount > 0 ? `${activeCount} / ${totalClusterActive}` : `${activeCount}`;
-
-            return `
-              <div class="${tileCls}" data-cluster-id="${c.id}">
-                <div class="bento-head">
-                  <div class="bento-title-wrap" data-open-cluster="${c.id}" title="View all ${esc(c.label)} items">
-                    <span class="bento-icon">${svgIcon}</span>
-                    <div class="bento-title">${esc(isMobileViewport ? c.shortLabel : c.label)}</div>
-                  </div>
-                  <div class="bento-count-wrap">
-                    <span class="bento-count ${activeCount ? 'active' : ''} tabular">${countBadgeLabel}</span>
-                    <button
-                      type="button"
-                      class="bento-add-icon-btn ${isComposerOpen ? 'is-open' : ''}"
-                      data-toggle-card-add="${c.id}"
-                      title="Add plan to ${esc(c.label)}"
-                      aria-label="Add plan to ${esc(c.label)}"
-                    >
-                      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"><path d="M12 5v14M5 12h14"/></svg>
-                    </button>
-                  </div>
-                </div>
-
-                <div class="bento-items">
-                  ${topRows.join('')}
-                  ${
-                    items.length > maxPreviewRows
-                      ? `<button type="button" class="mini-chip" data-open-cluster="${c.id}" style="align-self:flex-start;font-size:10.5px;margin-top:4px">+${items.length - maxPreviewRows} more →</button>`
-                      : ''
-                  }
-                  ${
-                    hiddenOtherDatesCount > 0
-                      ? `<button type="button" class="bento-other-dates-hint" data-plan-date="all">
-                          <span>+${hiddenOtherDatesCount} more on other dates</span>
-                          <span>Show all ${totalClusterActive} →</span>
-                        </button>`
-                      : ''
-                  }
-                </div>
-
-                ${composerHtml}
+      const emptyDayCta =
+        activeDayItems.length === 0
+          ? `<div class="bento-tile" style="padding:20px 16px;align-items:center;text-align:center;gap:8px">
+              <div style="font-size:13px;font-weight:600;color:var(--text-secondary)">Clean slate for ${esc(formatIsoFriendly(targetDayIso, false))}</div>
+              <div style="font-size:11.5px;color:var(--text-muted)">Type naturally above or pull priorities from Carried Over or Week.</div>
+              <div style="display:flex;gap:8px;flex-wrap:wrap;justify-content:center">
+                <button type="button" class="bento-inline-btn" data-open-new-plan-date="${esc(targetDayIso)}">+ New Plan</button>
+                <button type="button" class="mini-chip" data-planning-mode="domains">Browse Domains (${allActive.length})</button>
               </div>
-            `;
-          })
-          .join('')
-      : `<div class="bento-tile" style="padding:26px 16px;align-items:center;text-align:center;gap:10px">
-          <div style="font-size:13.5px;font-weight:600;color:var(--text-secondary)">
-            ${
-              selDate !== 'all'
-                ? `No plans scheduled for ${esc(formatIsoFriendly(selDate, true))}`
-                : 'No active plans right now'
-            }
-          </div>
-          <div style="display:flex;align-items:center;justify-content:center;gap:8px;flex-wrap:wrap">
-            ${
-              selDate !== 'all' && allActive.length > 0
-                ? `<button type="button" class="mini-chip active" data-plan-date="all">Show All Active Plans (${allActive.length})</button>`
-                : ''
-            }
-            <button type="button" class="bento-inline-btn" data-open-new-plan="1">+ New Plan</button>
-          </div>
-        </div>`;
+            </div>`
+          : '';
 
-    root.innerHTML = `
-      ${weekStripHtml}
-      ${activeDateBarHtml}
-      ${toolbarHtml}
-      <div class="bento-radar-grid" data-tile-count="${Math.max(1, visibleClusters.length)}">
-        ${tilesHtml}
-      </div>
-      ${buildCompletedArchiveSectionHtml(completed, now)}
-    `;
+      root.innerHTML = `
+        ${weekStripHtml}
+        ${activeDateBarHtml}
+        ${toolbarHtml}
+        ${carriedHtml}
+        ${summaryHtml}
+        ${readyHtml}
+        ${outcomesHtml}
+        <div class="day-windows-stack">
+          ${windowsHtml}
+        </div>
+        ${emptyDayCta}
+        ${buildCompletedArchiveSectionHtml(completed, now)}
+      `;
     } finally {
       syncHorizonStripScroll(root, prevStripScrollLeft);
     }
@@ -7149,6 +7642,13 @@
   function assignExistingTaskToMember(taskId, mem, sendWhatsApp = false) {
     const item = state.reminders.find((r) => r.id === taskId);
     if (!item || !mem) return false;
+    const beforeSnap = {
+      title: item.title,
+      category: item.category,
+      buId: item.buId,
+      assigneeName: item.assigneeName,
+      daySlot: item.daySlot
+    };
     item.assigneeId = mem.id || '';
     item.assigneeName = mem.name;
     item.buId = mem.bu || item.buId || '';
@@ -7158,6 +7658,7 @@
     if (!item.delegationStatus) item.delegationStatus = 'assigned';
     if (!item.taskToken) item.taskToken = randomToken(12);
     item.updatedAt = Date.now();
+    recordRoutingCorrection(beforeSnap, item);
     saveLocalState();
     renderAll();
     syncAll(item).catch(() => {});
@@ -7482,6 +7983,10 @@
     if (tmEl) f.planTime = tmEl.value;
     const recEl = document.getElementById('np-recur');
     if (recEl) f.recur = recEl.value;
+    const slotEl = document.getElementById('np-day-slot');
+    if (slotEl) f.daySlot = slotEl.value;
+    const estEl = document.getElementById('np-est-min');
+    if (estEl) f.estMin = Number(estEl.value || 20);
     const priEl = document.getElementById('np-priority');
     if (priEl) f.priority = priEl.value;
     const buEl = document.getElementById('np-bu');
@@ -7575,6 +8080,24 @@
           <div class="np-field-wrap">
             <label class="np-sublabel" for="np-plan-date">Date</label>
             <input type="date" id="np-plan-date" class="np-input" value="${esc(effectiveIso)}">
+          </div>
+          <div class="np-field-wrap">
+            <label class="np-sublabel" for="np-day-slot">Prayer Window</label>
+            <select id="np-day-slot" class="np-input">
+              <option value="morning" ${(!f.daySlot || f.daySlot === 'morning') ? 'selected' : ''}>Morning (Fajr - Dohor)</option>
+              <option value="afternoon" ${f.daySlot === 'afternoon' ? 'selected' : ''}>Afternoon (Dohor - Maghrib)</option>
+              <option value="evening" ${f.daySlot === 'evening' ? 'selected' : ''}>Evening (After Maghrib)</option>
+            </select>
+          </div>
+        </div>
+        <div class="np-datetime-2col">
+          <div class="np-field-wrap">
+            <label class="np-sublabel" for="np-est-min">Effort</label>
+            <select id="np-est-min" class="np-input">
+              ${[10, 15, 20, 30, 45, 60, 90]
+                .map((m) => `<option value="${m}" ${Number(f.estMin || 20) === m ? 'selected' : ''}>${m} min</option>`)
+                .join('')}
+            </select>
           </div>
           <div class="np-field-wrap">
             <label class="np-sublabel" for="np-recur">Repeat</label>
@@ -7837,11 +8360,13 @@
           ? capVal || state.draft.text || ''
           : '';
 
-    const draftCatSel = document.getElementById('draft-cluster-select')?.value || state.draft.clusterOverride || '';
+    const enginePreview = initTitle ? planDraftWithEngine(initTitle)?.items?.[0] : null;
+    const draftCatSel = state.draft.clusterOverride || '';
     const manualCluster = Boolean(prefillOpts.manualCluster || prefillOpts.clusterId || draftCatSel);
     const clusterId =
       prefillOpts.clusterId ||
       draftCatSel ||
+      enginePreview?.category ||
       detectCluster(initTitle, '').id;
 
     let whenMode = prefillOpts.whenMode || '';
@@ -7849,19 +8374,15 @@
     let holdChoice = '1d';
 
     if (!whenMode) {
-      const draftWhen = document.getElementById('draft-when-select')?.value || state.draft.whenSelect || 'auto';
-      if (draftWhen === 'tomorrow') {
+      if (state.draft.whenOverride === 'tomorrow' || enginePreview?.horizon === 'tomorrow') {
         whenMode = 'tomorrow';
-        planDate = tomIso;
-      } else if (draftWhen === 'week') {
+        planDate = enginePreview?.planDate || tomIso;
+      } else if (state.draft.whenOverride === 'week' || enginePreview?.horizon === 'week') {
         whenMode = 'week';
-        planDate = shiftIsoDate(baseIso, 3);
-      } else if (draftWhen === 'backlog') {
+        planDate = enginePreview?.planDate || shiftIsoDate(baseIso, 3);
+      } else if (state.draft.whenOverride === 'backlog' || enginePreview?.horizon === 'backlog') {
         whenMode = 'backlog';
         planDate = '';
-      } else if (draftWhen === '1d' || draftWhen === '5d') {
-        whenMode = 'timer';
-        holdChoice = draftWhen;
       } else if (selIso) {
         whenMode = selIso === baseIso ? 'today' : selIso === tomIso ? 'tomorrow' : 'date';
         planDate = selIso;
@@ -7870,7 +8391,7 @@
         planDate = '';
       } else {
         whenMode = 'today';
-        planDate = baseIso;
+        planDate = enginePreview?.planDate || baseIso;
       }
     } else if (!planDate && whenMode !== 'backlog' && whenMode !== 'timer') {
       planDate =
@@ -7881,18 +8402,21 @@
             : baseIso;
     }
 
-    const ctx = extractSmartContext(initTitle);
-    const initPriority = prefillOpts.priority || state.draft.priority || ctx.priority || 'p3';
-    const initBuId = prefillOpts.buId || state.draft.assigneeBu || ctx.buId || '';
-    const initAssignee = prefillOpts.assigneeName || state.draft.assigneeName || ctx.assigneeName || '';
+    const initPriority = prefillOpts.priority || state.draft.priority || enginePreview?.priority || 'p3';
+    const initBuId = prefillOpts.buId || (state.draft.buOverride === '__personal__' ? '' : state.draft.buOverride) || state.draft.assigneeBu || enginePreview?.buId || '';
+    const initAssignee = prefillOpts.assigneeName || state.draft.assigneeName || enginePreview?.assigneeName || '';
     const initNotes = prefillOpts.notes || state.draft.notes || '';
     const initPlanTime = prefillOpts.planTime || '';
+    const initDaySlot = prefillOpts.daySlot || state.draft.daySlotOverride || enginePreview?.daySlot || 'morning';
+    const initEstMin = Number(prefillOpts.estMin || state.draft.estMinOverride || enginePreview?.estMin || 20);
 
     state.newPlanForm = {
       title: initTitle,
       whenMode,
       planDate,
       planTime: initPlanTime,
+      daySlot: initDaySlot,
+      estMin: initEstMin,
       showTimePicker: Boolean(initPlanTime),
       holdChoice,
       recur: prefillOpts.recur || state.draft.recur || 'none',
@@ -7907,7 +8431,9 @@
       ),
       checklist: Array.isArray(prefillOpts.checklist)
         ? [...prefillOpts.checklist]
-        : parseChecklistStepsFromText(state.draft.checklistRaw || ''),
+        : Array.isArray(enginePreview?.checklist) && enginePreview.checklist.length > 0
+          ? [...enginePreview.checklist]
+          : parseChecklistStepsFromText(state.draft.checklistRaw || ''),
       pendingStep: ''
     };
 
@@ -8013,16 +8539,20 @@
     }
 
     // Clear top draft if it was prefilled into the modal
-    state.draft.text = '';
-    state.draft.notes = '';
-    state.draft.checklistRaw = '';
+    state.draft = createEmptyDraft();
     const capInp = document.getElementById('capture-input');
-    if (capInp) capInp.value = '';
+    if (capInp) {
+      capInp.value = '';
+      capInp.style.height = 'auto';
+    }
 
     await addQuickInlineTask({
       title: rawTitle,
+      keepRawTitle: true,
       clusterId: chosenCluster,
       horizon,
+      daySlot: f.daySlot || 'morning',
+      estMin: Number(f.estMin || 20),
       explicitTiming,
       priority: f.priority || 'p3',
       buId: f.buId || '',
@@ -8136,7 +8666,27 @@
 
         <div class="np-datetime-2col">
           <div class="np-field-wrap">
-            <label class="np-sublabel" for="wb-category-sel">Category</label>
+            <label class="np-sublabel" for="wb-day-slot">Prayer Window</label>
+            <select id="wb-day-slot" class="np-input">
+              <option value="morning" ${(!item.daySlot || item.daySlot === 'morning') ? 'selected' : ''}>Morning (Fajr - Dohor)</option>
+              <option value="afternoon" ${item.daySlot === 'afternoon' ? 'selected' : ''}>Afternoon (Dohor - Maghrib)</option>
+              <option value="evening" ${item.daySlot === 'evening' ? 'selected' : ''}>Evening (After Maghrib)</option>
+            </select>
+          </div>
+
+          <div class="np-field-wrap">
+            <label class="np-sublabel" for="wb-est-min">Effort Duration</label>
+            <select id="wb-est-min" class="np-input">
+              ${[10, 15, 20, 30, 45, 60, 90, 120]
+                .map((m) => `<option value="${m}" ${Number(item.estMin || 20) === m ? 'selected' : ''}>${m} min</option>`)
+                .join('')}
+            </select>
+          </div>
+        </div>
+
+        <div class="np-datetime-2col">
+          <div class="np-field-wrap">
+            <label class="np-sublabel" for="wb-cluster">Category</label>
             <select id="wb-cluster" class="np-input">
               ${getClustersByFrequency().map(
                 (c) => `<option value="${c.id}" ${item.category === c.id ? 'selected' : ''}>${esc(c.label)}</option>`
@@ -8219,6 +8769,11 @@
         <div class="np-footer">
           <button type="button" class="t-act-btn danger" data-act="delete" data-id="${esc(item.id)}" style="min-height:38px;padding:7px 11px">✕ Delete</button>
           <div class="np-footer-right">
+            ${
+              item.buId === 'tech' || (window.PlannerEngine?.routeDomainAndPerson?.(item.title || '')?.isTheoCandidate ?? false)
+                ? `<button type="button" class="np-btn-secondary" data-act="hand-to-theo" data-id="${esc(item.id)}">⚡ THEO</button>`
+                : ''
+            }
             <button type="submit" class="delegate-btn-wa" data-wb-submit="whatsapp" style="min-height:38px;padding:8px 11px">📲 WhatsApp</button>
             <button type="submit" class="np-btn-primary" data-wb-submit="save">✓ Save</button>
           </div>
@@ -8229,6 +8784,210 @@
     backdrop.hidden = false;
     body.scrollTop = 0;
     body.scrollLeft = 0;
+  }
+
+  async function refreshIngestTokensFromStore() {
+    if (!hasPairedStoreKey() || !CLOUD_URL || !CLOUD_KEY) return;
+    if (isHeadlessQuarantine() && !window.__PLANNER_ALLOW_PAIR_MOCK_FETCH) return;
+    state.ingestBusy = true;
+    try {
+      const res = await fetch(CLOUD_URL, {
+        method: 'POST',
+        headers: { 'Content-Type': 'text/plain;charset=UTF-8' },
+        body: JSON.stringify({ key: CLOUD_KEY, op: 'list_ingest_tokens' })
+      });
+      if (res.ok) {
+        const data = await res.json().catch(() => null);
+        if (data?.ok && Array.isArray(data.items)) {
+          state.ingestTokens = data.items;
+        }
+      }
+    } catch {} finally {
+      state.ingestBusy = false;
+      if (state.openSheetKind === 'text_setup' && !document.getElementById('sheet-backdrop')?.hidden) {
+        renderTextAutomationSheetBody();
+      }
+    }
+  }
+
+  async function mintNewIngestToken() {
+    if (!hasPairedStoreKey() || !CLOUD_URL || !CLOUD_KEY) {
+      showToast('Pair this device first to mint a scoped Text-to-Plan token');
+      return;
+    }
+    state.ingestBusy = true;
+    renderTextAutomationSheetBody();
+    try {
+      const res = await fetch(CLOUD_URL, {
+        method: 'POST',
+        headers: { 'Content-Type': 'text/plain;charset=UTF-8' },
+        body: JSON.stringify({
+          key: CLOUD_KEY,
+          op: 'mint_ingest_token',
+          label: 'iPhone Text to Plan'
+        })
+      });
+      const data = await res.json().catch(() => null);
+      if (res.ok && data?.ok && data.token) {
+        state.mintedIngestToken = data.token;
+        try {
+          navigator.clipboard?.writeText(data.token)?.catch?.(() => {});
+        } catch {}
+        showToast('Token generated & copied! Paste into Text to Plan shortcut');
+        await refreshIngestTokensFromStore();
+      } else {
+        showToast(data?.error || 'Could not mint Text-to-Plan token');
+      }
+    } catch {
+      showToast('Relay unreachable while minting token');
+    } finally {
+      state.ingestBusy = false;
+      if (state.openSheetKind === 'text_setup' && !document.getElementById('sheet-backdrop')?.hidden) {
+        renderTextAutomationSheetBody();
+      }
+    }
+  }
+
+  async function revokeIngestTokenById(tokenId) {
+    if (!tokenId || !hasPairedStoreKey() || !CLOUD_URL || !CLOUD_KEY) return;
+    try {
+      const res = await fetch(CLOUD_URL, {
+        method: 'POST',
+        headers: { 'Content-Type': 'text/plain;charset=UTF-8' },
+        body: JSON.stringify({
+          key: CLOUD_KEY,
+          op: 'revoke_ingest_token',
+          id: tokenId
+        })
+      });
+      if (res.ok) {
+        state.ingestTokens = (state.ingestTokens || []).filter((t) => t.id !== tokenId);
+        renderTextAutomationSheetBody();
+        showToast('Revoked Text-to-Plan token');
+      }
+    } catch {}
+  }
+
+  function renderTextAutomationSheetBody() {
+    const titleWrap = document.getElementById('sheet-title-wrap');
+    const body = document.getElementById('sheet-body');
+    if (!titleWrap || !body) return;
+
+    const paired = hasPairedStoreKey();
+    const tokens = Array.isArray(state.ingestTokens) ? state.ingestTokens : [];
+    const minted = state.mintedIngestToken || '';
+    const externalShortcutUrl =
+      'https://raw.githubusercontent.com/HusseinBdeir/planner/main/assets/Text-to-Plan.shortcut';
+
+    titleWrap.innerHTML = `
+      <div>
+        <strong style="font-size:15px">Text to Plan &amp; Siri Automation</strong>
+        <div style="font-size:11px;color:var(--text-muted)">Send any text, WhatsApp forward, or Siri command directly into Planner without opening the app</div>
+      </div>
+    `;
+
+    body.innerHTML = `
+      <div class="text-setup-card">
+        <div style="font-size:12.5px;font-weight:700;color:var(--text-primary)">1. Scoped Write-Only Text Token</div>
+        <div style="font-size:11.5px;color:var(--text-secondary)">
+          Works on <strong>iPhone Shortcuts</strong>, <strong>Siri</strong> ("Hey Siri, Text to Plan"), and the <strong>Action Button</strong>. Tokens can only file plans and can be revoked anytime.
+        </div>
+        ${
+          !paired
+            ? `<div style="font-size:12px;color:var(--amber);font-weight:600">Pair this device first using the 6-digit code banner above to generate a token.</div>`
+            : `
+          <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap">
+            <button type="button" class="np-btn-primary" id="btn-mint-ingest-token" data-text-act="mint-token" ${state.ingestBusy ? 'disabled' : ''}>
+              ${state.ingestBusy ? 'Working…' : minted ? 'Generate Another Token' : 'Generate Scoped Text Token'}
+            </button>
+          </div>
+          ${
+            minted
+              ? `
+            <div class="text-token-box">${esc(minted)}</div>
+            <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap">
+              <button type="button" class="mini-chip active" data-text-act="copy-token">Copy Token</button>
+              <span style="font-size:11px;color:var(--text-muted)">Shown once — paste it when importing or editing Text to Plan</span>
+            </div>
+          `
+              : ''
+          }
+          ${
+            tokens.length > 0
+              ? `
+            <div style="display:flex;flex-direction:column;gap:4px;margin-top:4px">
+              <div style="font-size:11px;font-weight:700;color:var(--text-muted);text-transform:uppercase">Active Tokens (${tokens.length})</div>
+              ${tokens
+                .map(
+                  (t) => `
+                <div class="adv-multi-row">
+                  <div class="adv-multi-row-main">
+                    <span class="t-pill tabular">${esc(t.prefix || 'pln_ing_')}</span>
+                    <span style="font-size:12px;font-weight:600">${esc(t.label || 'iPhone Shortcut')}</span>
+                    <span style="font-size:10.5px;color:var(--text-muted)">${t.lastUsedAt ? `Used ${esc(formatRelativeNotifTime(t.lastUsedAt))}` : 'Unused'}</span>
+                  </div>
+                  <button type="button" class="mini-chip" data-text-act="revoke-token" data-token-id="${esc(t.id)}">Revoke</button>
+                </div>
+              `
+                )
+                .join('')}
+            </div>
+          `
+              : ''
+          }
+        `
+        }
+      </div>
+
+      <div class="text-setup-card">
+        <div style="font-size:12.5px;font-weight:700;color:var(--text-primary)">2. Run or Install Apple Shortcut ("Text to Plan")</div>
+        <div style="font-size:11.5px;color:var(--text-secondary)">
+          Tap <strong>Run "Text to Plan" in Shortcuts</strong> once installed, or share any WhatsApp/Messages text to Planner from the iOS Share Sheet.
+        </div>
+        <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap">
+          <a class="np-btn-primary" href="shortcuts://run-shortcut?name=Text%20to%20Plan" style="text-decoration:none;display:inline-flex;align-items:center">
+            Run "Text to Plan" in Shortcuts
+          </a>
+          <button type="button" class="np-btn-secondary" data-text-act="toggle-shortcut-drawer">
+            ${state.textShortcutDrawerOpen ? 'Hide Installer' : 'Install / Re-Download Shortcut'}
+          </button>
+        </div>
+        ${
+          state.textShortcutDrawerOpen
+            ? `
+          <div style="padding:10px;border-radius:8px;background:var(--bg-card);border:1px solid var(--border-subtle);display:flex;flex-direction:column;gap:7px">
+            <div style="font-size:11.5px;color:var(--text-secondary)">
+              Opens in Safari so iOS Shortcuts can import cleanly without disrupting the Home Screen app. Paste your token when prompted.
+            </div>
+            <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap">
+              <a
+                class="mini-chip active"
+                id="lnk-download-text-shortcut"
+                href="${externalShortcutUrl}"
+                target="_blank"
+                rel="noopener external"
+                style="text-decoration:none"
+              >Open Shortcut Installer (Safari)</a>
+              <button type="button" class="mini-chip" data-text-act="close-shortcut-drawer">Cancel</button>
+            </div>
+          </div>
+        `
+            : ''
+        }
+      </div>
+    `;
+  }
+
+  function openTextAutomationSheet() {
+    state.openClusterSheetId = '';
+    state.openTaskWorkbenchId = '';
+    state.openSheetKind = 'text_setup';
+    document.getElementById('sheet-dialog')?.classList.remove('is-composer-sheet');
+    const backdrop = document.getElementById('sheet-backdrop');
+    if (!backdrop) return;
+    renderTextAutomationSheetBody();
+    backdrop.hidden = false;
+    refreshIngestTokensFromStore().catch(() => {});
   }
 
   function openNotificationCenterSheet(preserveViewedSnapshot = false) {
@@ -8498,6 +9257,11 @@
       selector = `[data-card-inline-input="${CSS.escape(el.getAttribute('data-card-inline-input'))}"]`;
     } else if (el.getAttribute('data-step-input-for')) {
       selector = `[data-step-input-for="${CSS.escape(el.getAttribute('data-step-input-for'))}"]`;
+    } else if (el.getAttribute('data-slot-inline-input')) {
+      selector = `[data-slot-inline-input="${CSS.escape(el.getAttribute('data-slot-inline-input'))}"]`;
+    } else if (el.closest('[data-inline-slot-form]')) {
+      const sId = el.closest('[data-inline-slot-form]').getAttribute('data-inline-slot-form');
+      selector = `[data-inline-slot-form="${CSS.escape(sId)}"] input`;
     } else if (el.closest('[data-inline-cluster-form]')) {
       const cId = el.closest('[data-inline-cluster-form]').getAttribute('data-inline-cluster-form');
       selector = `[data-inline-cluster-form="${CSS.escape(cId)}"] input`;
@@ -9005,39 +9769,26 @@
       openNewPlanSheet();
     });
 
+    document.getElementById('btn-open-text-setup')?.addEventListener('click', () => {
+      openTextAutomationSheet();
+    });
+
+    document.getElementById('btn-ai-decompose')?.addEventListener('click', () => {
+      triggerDraftDecomposition();
+    });
+
     document.getElementById('btn-draft-details')?.addEventListener('click', () => {
       openNewPlanSheet({ fromDraft: true });
     });
 
-    // Capture Bar input, Category/When selectors & submit
+    // Capture Bar input & submit
     const capInp = document.getElementById('capture-input');
     const capShell = document.getElementById('capture-input-shell');
-
-    document.getElementById('draft-cluster-select')?.addEventListener('change', (e) => {
-      state.draft.clusterOverride = e.target.value || '';
-      renderLiveAdvisorDrawer();
-      capInp?.focus({ preventScroll: true });
-    });
-
-    document.getElementById('draft-when-select')?.addEventListener('change', (e) => {
-      const val = e.target.value || 'auto';
-      if (val === 'all_dates') {
-        state.selectedPlanDate = '';
-        state.draft.whenSelect = 'auto';
-        e.target.value = 'auto';
-        renderLiveAdvisorDrawer();
-        renderPlanningView();
-        return;
-      }
-      if (val === 'custom') {
-        e.target.value = state.draft.whenSelect || 'auto';
-        openNewPlanSheet({ fromDraft: true, whenMode: 'date', focusDate: true });
-        return;
-      }
-      state.draft.whenSelect = val;
-      renderLiveAdvisorDrawer();
-      capInp?.focus({ preventScroll: true });
-    });
+    const syncCapHeight = () => {
+      if (!capInp) return;
+      capInp.style.height = 'auto';
+      capInp.style.height = `${Math.min(116, Math.max(24, capInp.scrollHeight))}px`;
+    };
 
     // Global Escape & keyboard shortcut ('n' opens New Plan when not typing)
     document.addEventListener('keydown', (e) => {
@@ -9048,9 +9799,10 @@
           closeActiveSheet();
           return;
         }
-        if (state.activeInlineClusterId) {
+        if (state.activeInlineClusterId || state.activeInlineSlotId) {
           e.preventDefault();
           state.activeInlineClusterId = '';
+          state.activeInlineSlotId = '';
           renderPlanningView();
         }
         return;
@@ -9080,13 +9832,22 @@
     });
 
     capShell?.addEventListener('click', (e) => {
-      if (!e.target.closest('button') && !e.target.closest('input') && !e.target.closest('select')) {
+      if (!e.target.closest('button') && !e.target.closest('input') && !e.target.closest('textarea')) {
         capInp?.focus();
       }
     });
 
     capInp?.addEventListener('input', () => {
       state.draft.text = capInp.value;
+      if (state.draft.decomposedForText && state.draft.decomposedForText !== capInp.value.trim()) {
+        state.draft.decomposedItems = null;
+        state.draft.decomposedForText = '';
+      }
+      if (!capInp.value.trim()) {
+        state.draft.excludedMultiIdx = {};
+        state.draft.keepTodayOverride = false;
+      }
+      syncCapHeight();
       renderLiveAdvisorDrawer();
     });
 
@@ -9098,101 +9859,80 @@
       }
     });
 
-    document.getElementById('btn-draft-horizon')?.addEventListener('click', () => {
-      const order = ['auto', 'today', 'tomorrow', 'week', 'backlog'];
-      const cur = state.draft.horizon || 'auto';
-      const next = order[(order.indexOf(cur) + 1) % order.length];
-      state.draft.horizon = next;
-      renderLiveAdvisorDrawer();
-      capInp?.focus({ preventScroll: true });
-    });
-
-    document.getElementById('btn-draft-priority')?.addEventListener('click', () => {
-      const order = ['', 'p1', 'p2', 'p3'];
-      const cur = state.draft.priority || '';
-      const next = order[(order.indexOf(cur) + 1) % order.length];
-      state.draft.priority = next;
-      renderLiveAdvisorDrawer();
-      capInp?.focus({ preventScroll: true });
-    });
-
     document.getElementById('capture-form')?.addEventListener('submit', (e) => {
       e.preventDefault();
       if (capInp) state.draft.text = capInp.value;
       addTaskFromDraft(false);
     });
 
-    document.getElementById('btn-pick-assignee')?.addEventListener('click', () => {
-      openTeamRosterSheet({ pickForDraft: true });
-    });
-
-    document.getElementById('btn-clear-assignee')?.addEventListener('click', (e) => {
-      e.stopPropagation();
-      state.draft.assigneeId = '';
-      state.draft.assigneeName = '';
-      state.draft.assigneeBu = '';
-      if (state.draft.text) {
-        state.draft.text = state.draft.text.replace(/^@[A-Za-z0-9_]+\s*[:,-]?\s*/, '');
-        const inp = document.getElementById('capture-input');
-        if (inp) inp.value = state.draft.text;
-      }
-      renderLiveAdvisorDrawer();
-      capInp?.focus({ preventScroll: true });
-      showToast('Cleared assignee');
-    });
-
     // Live Advisor Drawer clicks & inputs
     const advDrawer = document.getElementById('live-advisor-drawer');
-    advDrawer?.addEventListener('input', (e) => {
-      if (e.target.id === 'draft-steps-input') {
-        state.draft.checklistRaw = e.target.value;
-      } else if (e.target.id === 'draft-notes-input') {
-        state.draft.notes = e.target.value;
-      }
-    });
-
-    advDrawer?.addEventListener('keydown', (e) => {
-      if (
-        (e.target.id === 'draft-steps-input' || e.target.id === 'draft-notes-input') &&
-        e.key === 'Enter' &&
-        !e.shiftKey &&
-        !e.isComposing
-      ) {
-        e.preventDefault();
-        if (e.target.id === 'draft-steps-input') state.draft.checklistRaw = e.target.value;
-        if (e.target.id === 'draft-notes-input') state.draft.notes = e.target.value;
-        addTaskFromDraft(false);
-      }
-    });
-
     advDrawer?.addEventListener('click', (e) => {
-      const hChip = e.target.closest('[data-horizon-chip]');
-      if (hChip) {
-        state.draft.horizon = hChip.getAttribute('data-horizon-chip') || 'auto';
+      if (e.target.closest('[data-cycle-draft-cluster]')) {
+        const order = getClustersByFrequency().map((c) => c.id);
+        const curPlan = planDraftWithEngine(state.draft.text)?.items?.[0];
+        const cur = state.draft.clusterOverride || curPlan?.category || 'work';
+        state.draft.clusterOverride = order[(order.indexOf(cur) + 1) % order.length];
         renderLiveAdvisorDrawer();
-        capInp?.focus({ preventScroll: true });
         return;
       }
-      const pChip = e.target.closest('[data-priority-chip]');
-      if (pChip) {
-        const pVal = pChip.getAttribute('data-priority-chip') || '';
-        state.draft.priority = state.draft.priority === pVal ? '' : pVal;
+      if (e.target.closest('[data-cycle-draft-bu]')) {
+        const order = [...getBusByFrequency().map((b) => b.id), '__personal__'];
+        const curPlan = planDraftWithEngine(state.draft.text)?.items?.[0];
+        const cur = state.draft.buOverride || curPlan?.buId || '__personal__';
+        state.draft.buOverride = order[(order.indexOf(cur) + 1) % order.length];
         renderLiveAdvisorDrawer();
-        capInp?.focus({ preventScroll: true });
         return;
       }
-      const wChip = e.target.closest('[data-wait-chip]');
-      if (wChip) {
-        state.draft.waitChoice = wChip.getAttribute('data-wait-chip');
+      if (e.target.closest('[data-cycle-draft-when]')) {
+        const order = ['', 'today', 'tomorrow', 'week', 'backlog'];
+        const cur = state.draft.whenOverride || '';
+        state.draft.whenOverride = order[(order.indexOf(cur) + 1) % order.length];
         renderLiveAdvisorDrawer();
-        capInp?.focus({ preventScroll: true });
         return;
       }
-      const cChip = e.target.closest('[data-cluster-chip]');
-      if (cChip) {
-        state.draft.clusterOverride = cChip.getAttribute('data-cluster-chip');
+      if (e.target.closest('[data-cycle-draft-slot]')) {
+        const order = ['morning', 'afternoon', 'evening'];
+        const curPlan = planDraftWithEngine(state.draft.text)?.items?.[0];
+        const cur = state.draft.daySlotOverride || curPlan?.daySlot || 'morning';
+        state.draft.daySlotOverride = order[(order.indexOf(cur) + 1) % order.length];
         renderLiveAdvisorDrawer();
-        capInp?.focus({ preventScroll: true });
+        return;
+      }
+      if (e.target.closest('[data-cycle-draft-est]')) {
+        const order = [10, 20, 30, 45, 60];
+        const curPlan = planDraftWithEngine(state.draft.text)?.items?.[0];
+        const cur = Number(state.draft.estMinOverride || curPlan?.estMin || 20);
+        const idx = order.indexOf(cur);
+        state.draft.estMinOverride = order[(idx + 1) % order.length];
+        renderLiveAdvisorDrawer();
+        return;
+      }
+      if (e.target.closest('[data-pick-draft-person]')) {
+        openTeamRosterSheet({ pickForDraft: true });
+        return;
+      }
+      if (e.target.closest('[data-keep-today]')) {
+        state.draft.keepTodayOverride = true;
+        renderLiveAdvisorDrawer();
+        return;
+      }
+      if (e.target.closest('[data-hand-to-theo]')) {
+        const curPlan = planDraftWithEngine(state.draft.text)?.items?.[0];
+        handTaskToTheo(curPlan?.title || state.draft.text, state.draft.notes || '');
+        return;
+      }
+      const exBtn = e.target.closest('[data-exclude-multi]');
+      if (exBtn) {
+        const idx = Number(exBtn.getAttribute('data-exclude-multi'));
+        if (!state.draft.excludedMultiIdx) state.draft.excludedMultiIdx = {};
+        state.draft.excludedMultiIdx[idx] = true;
+        renderLiveAdvisorDrawer();
+        return;
+      }
+      if (e.target.closest('[data-reset-excluded]')) {
+        state.draft.excludedMultiIdx = {};
+        renderLiveAdvisorDrawer();
         return;
       }
       if (e.target.closest('#btn-advisor-open-details')) {
@@ -9336,6 +10076,26 @@
         return true;
       }
 
+      const inlineSlotForm = e.target.closest('[data-inline-slot-form]');
+      if (inlineSlotForm) {
+        e.preventDefault();
+        const sId = inlineSlotForm.getAttribute('data-inline-slot-form') || 'morning';
+        const sDate = inlineSlotForm.getAttribute('data-slot-date') || todayIso();
+        const inp = inlineSlotForm.querySelector('input');
+        const val = inp?.value?.trim() || '';
+        if (val) {
+          if (inp) inp.value = '';
+          state.activeInlineSlotId = '';
+          await addQuickInlineTask({
+            title: val,
+            planDate: sDate,
+            horizon: horizonFromIso(sDate),
+            daySlot: sId
+          });
+        }
+        return true;
+      }
+
       const inlineClusterForm = e.target.closest('[data-inline-cluster-form]');
       if (inlineClusterForm) {
         e.preventDefault();
@@ -9385,10 +10145,12 @@
         const val = inp?.value?.trim() || '';
         if (val) {
           if (inp) inp.value = '';
+          const mappedBu = bId === 'personal' || bId === 'people' ? '' : bId;
+          const mappedCluster = bId === 'personal' ? 'family' : bId === 'people' ? 'people' : 'work';
           await addQuickInlineTask({
             title: val,
-            buId: bId === 'personal' ? '' : bId,
-            clusterId: bId === 'personal' ? 'family' : 'work',
+            buId: mappedBu,
+            clusterId: mappedCluster,
             horizon: 'today'
           });
         }
@@ -9458,6 +10220,8 @@
 
         const newTitle = document.getElementById('wb-title')?.value?.trim() || item.title;
         const newHorizon = document.getElementById('wb-horizon')?.value || 'today';
+        const newDaySlot = document.getElementById('wb-day-slot')?.value || item.daySlot || 'morning';
+        const newEstMin = Number(document.getElementById('wb-est-min')?.value || item.estMin || 20);
         const newPriority = document.getElementById('wb-priority')?.value || 'p3';
         const newCluster = document.getElementById('wb-cluster')?.value || item.category;
         const newBu = document.getElementById('wb-bu')?.value || '';
@@ -9469,8 +10233,18 @@
         const pendingStepTxt = pendingStepInp?.value?.trim() || '';
         const subAct = e.submitter?.getAttribute?.('data-wb-submit') || 'save';
 
+        const beforeSnap = {
+          title: item.title,
+          category: item.category,
+          buId: item.buId,
+          assigneeName: item.assigneeName,
+          daySlot: item.daySlot
+        };
+
         item.title = newTitle;
         item.horizon = newHorizon;
+        item.daySlot = newDaySlot;
+        item.estMin = newEstMin;
         item.priority = newPriority;
         item.category = newCluster;
         item.buId = newBu;
@@ -9533,6 +10307,7 @@
         }
 
         item.updatedAt = Date.now();
+        recordRoutingCorrection(beforeSnap, item);
         saveLocalState();
         closeActiveSheet();
         renderAll();
@@ -9623,6 +10398,21 @@
         return;
       }
 
+      const toggleSlotAddBtn = e.target.closest('[data-toggle-slot-add]');
+      if (toggleSlotAddBtn) {
+        e.stopPropagation();
+        const sId = toggleSlotAddBtn.getAttribute('data-toggle-slot-add') || '';
+        state.activeInlineSlotId = state.activeInlineSlotId === sId ? '' : sId;
+        renderPlanningView();
+        if (state.activeInlineSlotId) {
+          setTimeout(() => {
+            const inp = document.querySelector(`[data-slot-inline-input="${CSS.escape(sId)}"]`);
+            if (inp) inp.focus({ preventScroll: true });
+          }, 15);
+        }
+        return;
+      }
+
       const planDateCell = e.target.closest('[data-plan-date]');
       if (planDateCell) {
         const dIso = planDateCell.getAttribute('data-plan-date') || 'all';
@@ -9648,8 +10438,8 @@
 
       const planModeBtn = e.target.closest('[data-planning-mode]');
       if (planModeBtn) {
-        const nextMode = planModeBtn.getAttribute('data-planning-mode') || 'radar';
-        if (nextMode === 'radar' && state.planningMode === 'radar' && state.selectedPlanDate) {
+        const nextMode = normalizePlanningMode(planModeBtn.getAttribute('data-planning-mode') || 'day');
+        if (nextMode === 'day' && state.planningMode === 'day' && state.selectedPlanDate) {
           state.selectedPlanDate = '';
           renderLiveAdvisorDrawer();
         }
@@ -9762,6 +10552,112 @@
           dispatchPersonDigestWhatsApp(person);
           return;
         }
+        if (act === 'toggle-carried-list') {
+          state.carriedExpanded = !state.carriedExpanded;
+          renderPlanningView();
+          return;
+        }
+        if (act === 'triage-pull-top3') {
+          const carried = state.reminders.filter((r) => isCarriedOverItem(r, Date.now()));
+          carried.sort((a, b) => {
+            const pOrder = { p1: 0, p2: 1, p3: 2 };
+            return (pOrder[a.priority || 'p3'] ?? 2) - (pOrder[b.priority || 'p3'] ?? 2);
+          });
+          const picked = carried.slice(0, 3);
+          if (picked.length > 0) {
+            state.lastBulkTriageUndo = {
+              label: `Pull Top ${picked.length}`,
+              items: picked.map((r) => ({
+                id: r.id,
+                planDate: r.planDate || '',
+                horizon: r.horizon || '',
+                kind: r.kind || 'task',
+                hasAlarm: Boolean(r.hasAlarm),
+                dueAt: Number(r.dueAt || 0),
+                matureAt: Number(r.matureAt || 0),
+                updatedAt: Number(r.updatedAt || 0)
+              }))
+            };
+            const nowTs = Date.now();
+            const tIso = todayIso();
+            for (const r of picked) {
+              r.planDate = tIso;
+              r.horizon = 'today';
+              if (r.kind === 'parked') r.kind = 'task';
+              r.updatedAt = nowTs;
+            }
+            saveLocalState();
+            renderAll();
+            syncAll().catch(() => {});
+            showToast(`Pulled ${picked.length} item${picked.length === 1 ? '' : 's'} to Today`);
+          }
+          return;
+        }
+        if (act === 'triage-park-stale') {
+          const staleCutoff = shiftIsoDate(todayIso(), -7);
+          const stale = state.reminders.filter((r) => {
+            if (!isCarriedOverItem(r, Date.now())) return false;
+            const iso = itemIsoDate(r);
+            return Boolean(iso && iso <= staleCutoff);
+          });
+          if (stale.length > 0) {
+            state.lastBulkTriageUndo = {
+              label: `Park Stale (${stale.length})`,
+              items: stale.map((r) => ({
+                id: r.id,
+                planDate: r.planDate || '',
+                horizon: r.horizon || '',
+                kind: r.kind || 'task',
+                hasAlarm: Boolean(r.hasAlarm),
+                dueAt: Number(r.dueAt || 0),
+                matureAt: Number(r.matureAt || 0),
+                updatedAt: Number(r.updatedAt || 0)
+              }))
+            };
+            const nowTs = Date.now();
+            for (const r of stale) {
+              r.planDate = '';
+              r.horizon = 'backlog';
+              r.kind = 'parked';
+              r.hasAlarm = false;
+              r.dueAt = 0;
+              r.matureAt = 0;
+              r.updatedAt = nowTs;
+            }
+            saveLocalState();
+            renderAll();
+            syncAll().catch(() => {});
+            showToast(`Parked ${stale.length} older item${stale.length === 1 ? '' : 's'} to Someday`);
+          }
+          return;
+        }
+        if (act === 'undo-bulk-triage') {
+          const undo = state.lastBulkTriageUndo;
+          if (undo && Array.isArray(undo.items)) {
+            const nowTs = Date.now();
+            for (const snap of undo.items) {
+              const target = state.reminders.find((r) => r.id === snap.id);
+              if (target) {
+                target.planDate = snap.planDate;
+                target.horizon = snap.horizon;
+                target.kind = snap.kind;
+                target.hasAlarm = Boolean(snap.hasAlarm);
+                target.dueAt = Number(snap.dueAt || 0);
+                target.matureAt = Number(snap.matureAt || 0);
+                target.updatedAt = Math.max(nowTs, snap.updatedAt + 1);
+                if (target.dueAt || target.matureAt) {
+                  scheduleCloudTimerPush(target, null, true);
+                }
+              }
+            }
+            state.lastBulkTriageUndo = null;
+            saveLocalState();
+            renderAll();
+            syncAll().catch(() => {});
+            showToast('Undid bulk triage');
+          }
+          return;
+        }
 
         const id = actBtn.getAttribute('data-id');
         if (id) {
@@ -9772,6 +10668,39 @@
 
         if (act === 'open-workbench') {
           openTaskWorkbenchSheet(item.id);
+          return;
+        }
+        if (act === 'hand-to-theo') {
+          handTaskToTheo(item.title, item.notes || '');
+          return;
+        }
+        if (act === 'toggle-focus-outcome') {
+          item.isFocusOutcome = !item.isFocusOutcome;
+          item.updatedAt = Date.now();
+          saveLocalState();
+          renderAll();
+          syncAll().catch(() => {});
+          showToast(item.isFocusOutcome ? 'Pinned to Top Outcomes' : 'Removed from Top Outcomes');
+          return;
+        }
+        if (act === 'set-day-slot') {
+          const nextSlot = actBtn.getAttribute('data-slot') || 'morning';
+          if (['morning', 'afternoon', 'evening'].includes(nextSlot)) {
+            const beforeSnap = {
+              title: item.title,
+              category: item.category,
+              buId: item.buId,
+              assigneeName: item.assigneeName,
+              daySlot: item.daySlot
+            };
+            item.daySlot = nextSlot;
+            item.updatedAt = Date.now();
+            recordRoutingCorrection(beforeSnap, item);
+            saveLocalState();
+            renderAll();
+            syncAll().catch(() => {});
+            showToast(`Scheduled in ${nextSlot.charAt(0).toUpperCase() + nextSlot.slice(1)}`);
+          }
           return;
         }
         if (act === 'set-horizon') {
@@ -9946,7 +10875,7 @@
         if (act === 'copy-link') {
           if (!item.taskToken) item.taskToken = randomToken(12);
           const url = getDelegationMagicUrl(item);
-          navigator.clipboard?.writeText(url);
+          navigator.clipboard?.writeText(url)?.catch?.(() => {});
           saveLocalState();
           syncAll(item).catch(() => {});
           showToast('🔗 Private staff status link copied!');
@@ -9985,9 +10914,17 @@
         if (act === 'set-cluster') {
           const targetClusterId = actBtn.getAttribute('data-cluster') || 'work';
           const chosen = CLUSTERS.find((c) => c.id === targetClusterId) || CLUSTERS[0];
+          const beforeSnap = {
+            title: item.title,
+            category: item.category,
+            buId: item.buId,
+            assigneeName: item.assigneeName,
+            daySlot: item.daySlot
+          };
           item.category = chosen.id;
           state.clusterPickerRowId = '';
           item.updatedAt = Date.now();
+          recordRoutingCorrection(beforeSnap, item);
           saveLocalState();
           renderAll();
           syncAll().catch(() => {});
@@ -10244,6 +11181,37 @@
         return;
       }
 
+      const textActBtn = e.target.closest('[data-text-act]');
+      if (textActBtn) {
+        const tAct = textActBtn.getAttribute('data-text-act') || '';
+        if (tAct === 'mint-token') {
+          await mintNewIngestToken();
+          return;
+        }
+        if (tAct === 'copy-token' && state.mintedIngestToken) {
+          try {
+            navigator.clipboard?.writeText(state.mintedIngestToken)?.catch?.(() => {});
+          } catch {}
+          showToast('Copied scoped Text-to-Plan token');
+          return;
+        }
+        if (tAct === 'revoke-token') {
+          const tokId = textActBtn.getAttribute('data-token-id') || '';
+          await revokeIngestTokenById(tokId);
+          return;
+        }
+        if (tAct === 'toggle-shortcut-drawer') {
+          state.textShortcutDrawerOpen = !state.textShortcutDrawerOpen;
+          renderTextAutomationSheetBody();
+          return;
+        }
+        if (tAct === 'close-shortcut-drawer') {
+          state.textShortcutDrawerOpen = false;
+          renderTextAutomationSheetBody();
+          return;
+        }
+      }
+
       const quickAdd = e.target.closest('#sheet-quick-add');
       if (quickAdd) {
         const cId = quickAdd.getAttribute('data-cluster');
@@ -10251,7 +11219,8 @@
         if (qInp && qInp.value.trim()) {
           state.draft.text = qInp.value.trim();
           state.draft.clusterOverride = cId;
-          addTaskFromDraft(false);
+          qInp.value = '';
+          await addTaskFromDraft(false);
         }
         return;
       }
@@ -10801,7 +11770,7 @@
         }
       });
       navigator.serviceWorker
-        .register('./sw.js?v=35', { updateViaCache: 'none' })
+        .register('./sw.js?v=36', { updateViaCache: 'none' })
         .then(async (reg) => {
           reg.update().catch(() => {});
           if (reg.waiting) reg.waiting.postMessage({ type: 'SKIP_WAITING' });
@@ -10851,9 +11820,20 @@
     const initTab = params.get('tab');
     const navTaskId = params.get('taskId') || params.get('rem');
     const prayerParam = params.get('prayer');
+    const ingestParam = params.get('ingest') || params.get('text') || '';
+    const shareTitle = params.get('share_title') || '';
+    const shareUrl = params.get('share_url') || '';
+    const pendingIngestText = [shareTitle, ingestParam, shareUrl]
+      .map((x) => String(x || '').trim())
+      .filter(Boolean)
+      .join(' ')
+      .slice(0, 1500);
+
     if (prayerParam === '1') {
       state.activeTab = 'prayers';
       markNotificationsChecked((n) => n && (n.openPrayer || n.tab === 'prayers'));
+    } else if (pendingIngestText) {
+      state.activeTab = 'planning';
     } else if (initTab) {
       state.activeTab = normalizeCommandTab(initTab);
     } else if (navTaskId) {
@@ -10863,7 +11843,7 @@
       state.expandedRowId = navTaskId;
       markNotificationsChecked((n) => n && n.taskId === navTaskId);
     }
-    if (initTab || navTaskId || prayerParam) {
+    if (initTab || navTaskId || prayerParam || ingestParam || shareTitle || shareUrl) {
       try {
         history.replaceState(null, '', window.location.pathname + (window.location.hash || ''));
       } catch {}
@@ -10923,7 +11903,12 @@
     updatePairBannerState();
     updateMigrationBannerState();
     bindOwnerEvents();
-    renderAll();
+    if (pendingIngestText) {
+      state.draft.text = pendingIngestText;
+      await addTaskFromDraft(false);
+    } else {
+      renderAll();
+    }
 
     await syncNotificationsWithSwCache();
     await consumePendingCommandNav();

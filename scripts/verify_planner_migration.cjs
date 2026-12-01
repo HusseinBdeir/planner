@@ -106,7 +106,9 @@ async function main() {
 
   assert.equal(manifest.id, './', 'manifest.id must be ./');
   assert.equal(manifest.name, 'Planner', 'manifest.name must be Planner');
-  assert.ok(sw.includes("CACHE_NAME = 'bhf-planner-v35'"), 'sw.js must be v35');
+  const verMatch = sw.match(/CACHE_NAME\s*=\s*'bhf-planner-v(\d+)'/);
+  assert.ok(verMatch && Number(verMatch[1]) >= 36, 'sw.js must be v36+');
+  const ver = verMatch[1];
   assert.ok(html.includes('<title>Planner</title>'), 'index.html title must be Planner');
   assert.ok(!html.includes('<title>Planner —'), 'index.html title must not have subtitle');
   const scoreShortcut = (manifest.shortcuts || []).find((s) => s && s.url === './?tab=score');
@@ -450,10 +452,12 @@ async function main() {
     const cmdSw = fs.readFileSync(path.join(ROOT, 'sw.js'), 'utf8');
     const cmdMan = fs.readFileSync(path.join(ROOT, 'manifest.json'), 'utf8');
     const cmdApp = fs.readFileSync(path.join(ROOT, 'js', 'app.js'), 'utf8');
-    assert.ok(cmdSw.includes("const CACHE_NAME = 'bhf-planner-v35';"), 'sw.js must be bumped to bhf-planner-v35');
-    assert.ok(cmdIdx.includes('manifest.json?v=35') && cmdIdx.includes('css/command.css?v=35') && cmdIdx.includes('class="pwa-status-bar-surface"'), 'index.html v35 & status-bar surface mismatch');
-    assert.ok(cmdApp.includes("sw.js?v=35'"), 'js/app.js must register sw.js?v=35');
-    assert.ok(cmdMan.includes('icon-192.png?v=35'), 'manifest.json must reference ?v=35 icons');
+    const verM = cmdSw.match(/const CACHE_NAME = 'bhf-planner-v(\d+)';/);
+    assert.ok(verM && Number(verM[1]) >= 36, 'sw.js must be bumped to bhf-planner-v36+');
+    const cmdVer = verM[1];
+    assert.ok(cmdIdx.includes(`manifest.json?v=${cmdVer}`) && cmdIdx.includes(`css/command.css?v=${cmdVer}`) && cmdIdx.includes('class="pwa-status-bar-surface"'), `index.html v${cmdVer} & status-bar surface mismatch`);
+    assert.ok(cmdApp.includes(`sw.js?v=${cmdVer}'`), `js/app.js must register sw.js?v=${cmdVer}`);
+    assert.ok(cmdMan.includes(`icon-192.png?v=${cmdVer}`), `manifest.json must reference ?v=${cmdVer} icons`);
     assert.ok(cmdCss.includes('--ios-pwa-top-clear') && cmdCss.includes('@supports (-webkit-touch-callout: none)'), 'command.css must guard --ios-pwa-top-clear under @supports');
 
     console.log('verify_planner_migration: ALL CDP & WORKER CHECKS PASS');

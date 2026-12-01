@@ -10,7 +10,7 @@ const PUBLIC_EXACT = new Set([
   '/icon-512-maskable.png',
 ]);
 
-const PUBLIC_PREFIXES = ['/css/', '/js/'];
+const PUBLIC_PREFIXES = ['/css/', '/js/', '/assets/'];
 
 function isAllowedPath(pathname) {
   if (PUBLIC_EXACT.has(pathname)) return true;

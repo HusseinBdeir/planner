@@ -20,7 +20,7 @@ const EXACT_FILES = [
   'icon-512-maskable.png',
 ];
 
-const ALLOW_DIRS = ['css', 'js'];
+const ALLOW_DIRS = ['css', 'js', 'assets'];
 
 function copyDirRecursive(relDir, copied) {
   const absDir = path.join(REPO_ROOT, relDir);

@@ -1,0 +1,575 @@
+'use strict';
+// Headless verification of Planner v36 Day Architect, NLP/Temporal Engine,
+// Carried-Over Triage, Workers AI decomposition mock, Text/Siri setup, and URL ?ingest= capture.
+// Run: node scripts/verify_planner_architect.cjs
+const assert = require('assert');
+const { spawn } = require('child_process');
+const crypto = require('crypto');
+const fs = require('fs');
+const http = require('http');
+const net = require('net');
+const os = require('os');
+const path = require('path');
+const { pathToFileURL } = require('url');
+
+const REPO_ROOT = path.resolve(__dirname, '..');
+const RELAY = 'https://theo-edge-relay.husseinbdeir.workers.dev';
+const MIME = {
+  '.html': 'text/html; charset=utf-8',
+  '.css': 'text/css; charset=utf-8',
+  '.js': 'application/javascript; charset=utf-8',
+  '.json': 'application/json; charset=utf-8',
+  '.png': 'image/png',
+  '.svg': 'image/svg+xml'
+};
+
+const STORE_KEY = crypto.createHash('sha256').update('architect-test-key', 'utf8').digest('hex');
+
+function findBrowser() {
+  for (const p of [
+    'C:\\Program Files (x86)\\Microsoft\\Edge\\Application\\msedge.exe',
+    'C:\\Program Files\\Microsoft\\Edge\\Application\\msedge.exe',
+    'C:\\Program Files\\Google\\Chrome\\Application\\chrome.exe'
+  ]) {
+    if (fs.existsSync(p)) return p;
+  }
+  throw new Error('msedge.exe / chrome.exe not found');
+}
+
+function freePort() {
+  return new Promise((resolve, reject) => {
+    const s = net.createServer();
+    s.listen(0, '127.0.0.1', () => {
+      const port = s.address().port;
+      s.close(() => resolve(port));
+    });
+    s.on('error', reject);
+  });
+}
+
+function startStatic(root) {
+  return new Promise((resolve) => {
+    const srv = http.createServer((req, res) => {
+      let rel = decodeURIComponent(req.url.split('?')[0]);
+      if (rel.endsWith('/')) rel += 'index.html';
+      const file = path.join(root, rel);
+      if (!file.startsWith(root) || !fs.existsSync(file) || fs.statSync(file).isDirectory()) {
+        res.writeHead(404);
+        res.end('not found');
+        return;
+      }
+      res.writeHead(200, {
+        'Content-Type': MIME[path.extname(file)] || 'application/octet-stream',
+        'Cache-Control': 'no-store'
+      });
+      fs.createReadStream(file).pipe(res);
+    });
+    srv.listen(0, '127.0.0.1', () => resolve({ srv, port: srv.address().port }));
+  });
+}
+
+class Cdp {
+  constructor(wsUrl) {
+    this.ws = new WebSocket(wsUrl);
+    this.id = 0;
+    this.pending = new Map();
+    this.handlers = [];
+    this.ready = new Promise((resolve, reject) => {
+      this.ws.addEventListener('open', resolve);
+      this.ws.addEventListener('error', reject);
+    });
+    this.ws.addEventListener('message', (ev) => {
+      const msg = JSON.parse(ev.data);
+      if (msg.id && this.pending.has(msg.id)) {
+        const { resolve, reject } = this.pending.get(msg.id);
+        this.pending.delete(msg.id);
+        if (msg.error) reject(new Error(msg.error.message));
+        else resolve(msg.result);
+      } else if (msg.method) {
+        for (const h of this.handlers) h(msg);
+      }
+    });
+  }
+  send(method, params = {}, sessionId) {
+    const id = ++this.id;
+    return new Promise((resolve, reject) => {
+      this.pending.set(id, { resolve, reject });
+      this.ws.send(JSON.stringify({ id, method, params, ...(sessionId ? { sessionId } : {}) }));
+    });
+  }
+  on(fn) {
+    this.handlers.push(fn);
+  }
+}
+
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+
+async function runEngineUnitSuite() {
+  const cjsEngine = require(path.join(REPO_ROOT, 'js', 'planner_engine.js'));
+  const esmPath = path.resolve(REPO_ROOT, '..', 'theo-hub', 'cloudflare-relay', 'src', 'planner_engine.js');
+  const esmEngine = await import(pathToFileURL(esmPath).href);
+
+  // Use a deterministic Monday morning at 09:00 Asia/Beirut (2026-11-30T07:00:00Z = 09:00 UTC+2)
+  const fixedMorningMs = Date.parse('2026-11-30T07:00:00Z');
+  const fixedEveningMs = Date.parse('2026-11-30T19:00:00Z'); // 21:00 Asia/Beirut
+  const prayerTimesByIso = {
+    '2026-11-30': { fajr: { time24: '04:55' }, dhuhr: { time24: '11:32' }, maghrib: { time24: '16:50' } },
+    '2026-12-01': { fajr: { time24: '04:56' }, dhuhr: { time24: '11:32' }, maghrib: { time24: '16:50' } },
+    '2026-12-02': { fajr: { time24: '04:57' }, dhuhr: { time24: '11:33' }, maghrib: { time24: '16:50' } },
+    '2026-12-03': { fajr: { time24: '04:57' }, dhuhr: { time24: '11:33' }, maghrib: { time24: '16:50' } },
+    '2026-12-04': { fajr: { time24: '04:58' }, dhuhr: { time24: '11:34' }, maghrib: { time24: '16:50' } }
+  };
+  const baseCtx = {
+    nowMs: fixedMorningMs,
+    timeZone: 'Asia/Beirut',
+    prayerTimesByIso,
+    teamRoster: [
+      { id: 'tm_1', name: 'Karim', bu: 'manufacturing' },
+      { id: 'tm_2', name: 'Jad', bu: 'trading' }
+    ]
+  };
+
+  // 1. Parity between command CJS and theo-hub ESM engine
+  const multiInput =
+    'pay wtc filter press $3,200 thursday, tell karim check cement stock tmrw morning, dinner with parents friday after maghrib';
+  const rCjs = cjsEngine.parseAndPlanText(multiInput, baseCtx);
+  const rEsm = esmEngine.parseAndPlanText(multiInput, baseCtx);
+  assert.deepStrictEqual(rCjs, rEsm, 'CJS and ESM planner_engine outputs must be identical');
+  assert.strictEqual(rCjs.items.length, 3, 'multi-item dump must split into 3 plans');
+  assert.strictEqual(rCjs.items[0].amount, 3200, 'comma dollar amount $3,200 preserved');
+  assert.strictEqual(rCjs.items[0].category, 'payments');
+  assert.strictEqual(rCjs.items[0].buId, 'manufacturing');
+  assert.strictEqual(rCjs.items[0].planDate, '2026-12-03');
+  assert.strictEqual(rCjs.items[1].assigneeName, 'Karim');
+  assert.strictEqual(rCjs.items[1].isDelegated, true);
+  assert.strictEqual(rCjs.items[1].planDate, '2026-12-01');
+  assert.strictEqual(rCjs.items[1].daySlot, 'morning');
+  assert.strictEqual(rCjs.items[2].category, 'family');
+  assert.strictEqual(rCjs.items[2].isDelegated, false);
+  assert.strictEqual(rCjs.items[2].planDate, '2026-12-04');
+  assert.strictEqual(rCjs.items[2].daySlot, 'evening');
+
+  // 2. Noun-list non-split
+  const listRes = cjsEngine.parseAndPlanText('check Blanca, La Una, and Palms reports', baseCtx);
+  assert.strictEqual(listRes.items.length, 1, 'comma noun list inside one BU must NOT split');
+  assert.strictEqual(listRes.items[0].buId, 'hospitality');
+
+  // 3. Lowercase delegation + Trading BU
+  const jadRes = cjsEngine.parseAndPlanText('ask jad to inspect shacman vin list tomorrow', baseCtx);
+  assert.strictEqual(jadRes.items[0].assigneeName, 'Jad');
+  assert.strictEqual(jadRes.items[0].isDelegated, true);
+  assert.strictEqual(jadRes.items[0].buId, 'trading');
+  assert.strictEqual(jadRes.items[0].planDate, '2026-12-01');
+
+  // 4. Prayer anchors
+  assert.strictEqual(cjsEngine.parseAndPlanText('call supplier after dohor', baseCtx).items[0].daySlot, 'afternoon');
+  assert.strictEqual(cjsEngine.parseAndPlanText('review site before dohor', baseCtx).items[0].daySlot, 'morning');
+  assert.strictEqual(cjsEngine.parseAndPlanText('visit uncle after maghrib', baseCtx).items[0].daySlot, 'evening');
+
+  // 5. Franco-Arabic bokra
+  const bokraRes = cjsEngine.parseAndPlanText('call accountant bokra', baseCtx);
+  assert.strictEqual(bokraRes.items[0].planDate, '2026-12-01');
+  assert.strictEqual(bokraRes.items[0].category, 'people');
+
+  // 6. Explicit DD/MM date + Real Estate
+  const dateRes = cjsEngine.parseAndPlanText('settle 4235 lease 15/12', baseCtx);
+  assert.strictEqual(dateRes.items[0].planDate, '2026-12-15');
+  assert.strictEqual(dateRes.items[0].buId, 'realestate_ins');
+
+  // 7. Colon checklist
+  const ckRes = cjsEngine.parseAndPlanText(
+    'prepare korri audit: pull vin list, check customs, verify vat',
+    baseCtx
+  );
+  assert.strictEqual(ckRes.items.length, 1, 'colon list stays 1 plan with checklist');
+  assert.strictEqual(ckRes.items[0].checklist.length, 3);
+  assert.strictEqual(ckRes.items[0].buId, 'trading');
+
+  // 8. Capacity auto-defer when Today load >= 240 min
+  const heavyToday = Array.from({ length: 8 }, (_, idx) => ({
+    id: `r_${idx}`,
+    completed: false,
+    deleted: false,
+    planDate: '2026-11-30',
+    estMin: 35
+  }));
+  const capRes = cjsEngine.parseAndPlanText('review monthly files', {
+    ...baseCtx,
+    existingReminders: heavyToday
+  });
+  assert.strictEqual(capRes.items[0].planDate, '2026-12-01', 'full Today capacity must auto-defer ordinary task to Tomorrow');
+  assert.ok(capRes.items[0].autoDeferredReason, 'autoDeferredReason must explain deferral');
+
+  // 9. Evening 21:00 auto-defer of unscheduled work item to Tomorrow
+  const eveRes = cjsEngine.parseAndPlanText('prepare q4 tax memo', {
+    ...baseCtx,
+    nowMs: fixedEveningMs
+  });
+  assert.strictEqual(eveRes.items[0].planDate, '2026-12-01');
+
+  // 10. Self-learning learnedRouting + mergeLearnedRouting
+  const learned1 = cjsEngine.learnFromUserCorrection(
+    { tokens: {}, updatedAt: 0 },
+    { title: 'sintered line inspection', category: 'work', buId: '', assigneeName: '', daySlot: 'morning' },
+    { title: 'sintered line inspection', category: 'people', buId: 'manufacturing', assigneeName: 'Karim', daySlot: 'afternoon' },
+    fixedMorningMs
+  );
+  const learned2 = cjsEngine.learnFromUserCorrection(
+    learned1,
+    null,
+    { title: 'sintered belt replacement', category: 'people', buId: 'manufacturing', assigneeName: 'Karim', daySlot: 'afternoon' },
+    fixedMorningMs + 1000
+  );
+  const mergedLR = cjsEngine.mergeLearnedRouting(learned1, learned2, fixedMorningMs + 2000);
+  const routedFromMemory = cjsEngine.parseAndPlanText('check sintered line pressure', {
+    ...baseCtx,
+    learnedRouting: mergedLR
+  });
+  assert.strictEqual(routedFromMemory.items[0].buId, 'manufacturing');
+  assert.strictEqual(routedFromMemory.items[0].assigneeName, 'Karim');
+  assert.strictEqual(routedFromMemory.items[0].daySlot, 'afternoon');
+
+  // 11. THEO handoff detection & Verify/Payment holds
+  const theoRes = cjsEngine.parseAndPlanText('fix sw cache bug in pos pwa', baseCtx);
+  assert.strictEqual(theoRes.items[0].isTheoCandidate, true);
+  assert.strictEqual(theoRes.items[0].buId, 'tech');
+
+  const verifyRes = cjsEngine.parseAndPlanText("paid $150 on whish didn't show up on app", baseCtx);
+  assert.strictEqual(verifyRes.items[0].category, 'verify');
+  assert.strictEqual(verifyRes.items[0].isHold, true);
+  assert.strictEqual(verifyRes.items[0].amount, 150);
+
+  // 12. Slot-only learning must not override explicit $payments / ideas on shared BU tokens
+  const slotOnlyLearned = cjsEngine.learnFromUserCorrection(
+    { tokens: {}, updatedAt: 0 },
+    { title: 'Review WTC daily report', category: 'work', buId: 'manufacturing', assigneeName: '', daySlot: 'morning' },
+    { title: 'Review WTC daily report', category: 'work', buId: 'manufacturing', assigneeName: '', daySlot: 'evening' },
+    fixedMorningMs
+  );
+  assert.strictEqual(slotOnlyLearned.tokens.wtc.catWeight, 0, 'slot-only move must keep catWeight at 0');
+  const payAfterLearn = cjsEngine.parseAndPlanText('pay WTC $3,200', { ...baseCtx, learnedRouting: slotOnlyLearned });
+  assert.strictEqual(payAfterLearn.items[0].category, 'payments', 'money signal must stay payments after slot learning');
+  const ideaAfterLearn = cjsEngine.parseAndPlanText('idea: build WTC dashboard', { ...baseCtx, learnedRouting: slotOnlyLearned });
+  assert.strictEqual(ideaAfterLearn.items[0].category, 'ideas', 'idea signal must stay ideas after slot learning');
+  const selDateRes = cjsEngine.parseAndPlanText('review supplier terms', { ...baseCtx, selectedPlanDate: '2026-12-03' });
+  assert.strictEqual(selDateRes.items[0].planDate, '2026-12-03', 'selectedPlanDate defaults undated task');
+
+  const payRes = cjsEngine.parseAndPlanText('hold supplier wire $6,000', baseCtx);
+  assert.strictEqual(payRes.items[0].category, 'payments');
+  assert.strictEqual(payRes.items[0].isHold, true);
+  assert.strictEqual(payRes.items[0].amount, 6000);
+
+  console.log('[PASS] Suite A: PlannerEngine parity + 12+ NLP/Prayer/Capacity/Learning assertions passed');
+}
+
+async function runCdpUiSuite() {
+  const browserExe = findBrowser();
+  const cdpPort = await freePort();
+  const userDataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'planner-arch-verify-'));
+  const { srv, port } = await startStatic(REPO_ROOT);
+  const base = `http://127.0.0.1:${port}`;
+  const proc = spawn(
+    browserExe,
+    [
+      '--headless=new',
+      `--remote-debugging-port=${cdpPort}`,
+      `--user-data-dir=${userDataDir}`,
+      '--no-first-run',
+      '--no-default-browser-check',
+      '--disable-gpu',
+      '--mute-audio',
+      'about:blank'
+    ],
+    { stdio: 'ignore', windowsHide: true }
+  );
+  let cdp;
+  try {
+    let version = null;
+    for (let i = 0; i < 60 && !version; i++) {
+      await sleep(250);
+      try {
+        version = await (await fetch(`http://127.0.0.1:${cdpPort}/json/version`)).json();
+      } catch {}
+    }
+    assert.ok(version, 'browser CDP endpoint did not start');
+    cdp = new Cdp(version.webSocketDebuggerUrl);
+    await cdp.ready;
+
+    async function scenario(name, { width, height, mobile, url = '', seedScript = '' }, fn) {
+      const { browserContextId } = await cdp.send('Target.createBrowserContext');
+      const { targetId } = await cdp.send('Target.createTarget', { url: 'about:blank', browserContextId });
+      const { sessionId } = await cdp.send('Target.attachToTarget', { targetId, flatten: true });
+      const S = (m, p) => cdp.send(m, p, sessionId);
+      const relayCalls = [];
+      const consoleErrors = [];
+      const exceptions = [];
+      const tokensState = [];
+
+      cdp.on(async (msg) => {
+        if (msg.sessionId !== sessionId) return;
+        if (msg.method === 'Runtime.consoleAPICalled' && msg.params.type === 'error') {
+          consoleErrors.push(msg.params.args.map((a) => a.value || a.description || '').join(' '));
+        } else if (msg.method === 'Runtime.exceptionThrown') {
+          exceptions.push(msg.params.exceptionDetails.exception?.description || msg.params.exceptionDetails.text);
+        } else if (msg.method === 'Fetch.requestPaused') {
+          const req = msg.params.request;
+          const u = new URL(req.url);
+          if (u.hostname !== new URL(RELAY).hostname) {
+            await S('Fetch.failRequest', { requestId: msg.params.requestId, errorReason: 'BlockedByClient' }).catch(() => {});
+            return;
+          }
+          let bodyObj = null;
+          try {
+            bodyObj = JSON.parse(req.postData || 'null');
+          } catch {}
+          relayCalls.push({ path: u.pathname, op: bodyObj?.op || '', body: bodyObj });
+
+          let payload = { ok: true };
+          if (bodyObj?.op === 'get_control') {
+            payload = { ok: true, serverTime: new Date().toISOString(), docs: {} };
+          } else if (bodyObj?.op === 'smart_plan') {
+            payload = {
+              ok: true,
+              usedAi: true,
+              summary: 'Workers AI decomposed plan',
+              items: [
+                {
+                  title: String(bodyObj.text || 'AI Goal').slice(0, 80),
+                  category: 'work',
+                  buId: 'hospitality',
+                  daySlot: 'morning',
+                  estMin: 35,
+                  priority: 'p2',
+                  planDate: new Date().toISOString().slice(0, 10),
+                  horizon: 'today',
+                  checklist: [
+                    { id: 'ai_1', text: 'Audit Blanca pre-winter inventory', done: false },
+                    { id: 'ai_2', text: 'Schedule maintenance lead walk-through', done: false }
+                  ]
+                }
+              ]
+            };
+          } else if (bodyObj?.op === 'mint_ingest_token') {
+            const tok = 'pln_ing_' + 'a1b2c3d4'.repeat(6);
+            const entry = {
+              id: 'ing_mock_1',
+              prefix: 'pln_ing_a1b2',
+              label: bodyObj.label || 'iPhone Text to Plan',
+              createdAt: Date.now(),
+              lastUsedAt: 0
+            };
+            tokensState.push(entry);
+            payload = { ok: true, id: entry.id, prefix: entry.prefix, token: tok };
+          } else if (bodyObj?.op === 'list_ingest_tokens') {
+            payload = { ok: true, items: tokensState };
+          } else if (bodyObj?.op === 'revoke_ingest_token') {
+            payload = { ok: true };
+          }
+          const origin = req.headers.Origin || req.headers.origin || base;
+          await S('Fetch.fulfillRequest', {
+            requestId: msg.params.requestId,
+            responseCode: 200,
+            responseHeaders: [
+              { name: 'Content-Type', value: 'application/json' },
+              { name: 'Access-Control-Allow-Origin', value: origin },
+              { name: 'Access-Control-Allow-Headers', value: 'Content-Type, Authorization' },
+              { name: 'Access-Control-Allow-Methods', value: 'POST, OPTIONS' }
+            ],
+            body: Buffer.from(JSON.stringify(payload)).toString('base64')
+          }).catch(() => {});
+        }
+      });
+
+      await S('Runtime.enable');
+      await S('Page.enable');
+      await S('Fetch.enable', { patterns: [{ urlPattern: 'https://*' }] });
+      await S('Emulation.setDeviceMetricsOverride', { width, height, deviceScaleFactor: mobile ? 2 : 1, mobile: Boolean(mobile) });
+      await S('Page.addScriptToEvaluateOnNewDocument', {
+        source: `window.__PLANNER_HEADLESS_TEST = true; window.__PLANNER_ALLOW_PAIR_MOCK_FETCH = true; ${seedScript}`
+      });
+
+      const ev = async (expr) => {
+        const r = await S('Runtime.evaluate', { expression: expr, awaitPromise: true, returnByValue: true });
+        if (r.exceptionDetails) {
+          throw new Error(`${name}: eval failed: ${r.exceptionDetails.exception?.description || r.exceptionDetails.text}`);
+        }
+        return r.result.value;
+      };
+      const waitFor = async (expr, label, timeoutMs = 10000) => {
+        const t0 = Date.now();
+        while (Date.now() - t0 < timeoutMs) {
+          try {
+            if (await ev(expr)) return;
+          } catch {}
+          await sleep(100);
+        }
+        throw new Error(`${name}: timed out waiting for ${label}`);
+      };
+
+      await S('Page.navigate', { url: `${base}/${url}` });
+      await waitFor('document.readyState === "complete" && !!document.getElementById("view-planning")', 'page boot');
+      await sleep(500);
+
+      try {
+        await fn({ S, ev, waitFor, relayCalls });
+        const realErrors = consoleErrors.filter((e) => !/Failed to load resource|net::ERR_|favicon/i.test(e));
+        assert.deepStrictEqual(realErrors, [], `${name}: unexpected console errors`);
+        assert.deepStrictEqual(exceptions, [], `${name}: uncaught exceptions`);
+        console.log(`[PASS] ${name}`);
+      } finally {
+        await cdp.send('Target.disposeBrowserContext', { browserContextId }).catch(() => {});
+      }
+    }
+
+    const seedLedger = `(() => {
+      if (localStorage.getItem('theo_command_state_v1')) return;
+      localStorage.setItem('theo_cmd_store_key_v1', '${STORE_KEY}');
+      const d = new Date();
+      const today = d.getFullYear() + '-' + String(d.getMonth() + 1).padStart(2, '0') + '-' + String(d.getDate()).padStart(2, '0');
+      localStorage.setItem('theo_command_state_v1', JSON.stringify({
+        reminders: [
+          { id: 't_1', title: 'Review WTC production sheet', category: 'work', buId: 'manufacturing', planDate: today, daySlot: 'morning', estMin: 30, priority: 'p1', createdAt: 10, updatedAt: 10 },
+          { id: 't_2', title: 'Call auditor for VAT file', category: 'people', buId: 'holding', planDate: today, daySlot: 'afternoon', estMin: 20, priority: 'p2', createdAt: 11, updatedAt: 11 },
+          { id: 'old_ready_1', title: 'Verify mature Whish transfer', category: 'verify', kind: 'wait', buId: 'holding', planDate: '2026-10-28', daySlot: 'morning', hasAlarm: true, dueAt: Date.now() - 60000, matureAt: Date.now() - 60000, estMin: 15, createdAt: 7, updatedAt: 7 },
+          { id: 'old_1', title: 'Old October check', category: 'work', planDate: '2026-10-28', daySlot: 'morning', estMin: 20, createdAt: 5, updatedAt: 5 },
+          { id: 'old_2', title: 'Old November check', category: 'work', planDate: '2026-11-12', daySlot: 'morning', estMin: 20, createdAt: 6, updatedAt: 6 }
+        ],
+        deletedIds: [],
+        dailyScores: {},
+        teamRoster: [{ id: 'tm_1', name: 'Karim', role: 'Plant Manager', bu: 'manufacturing', phone: '' }],
+        updatedAt: Date.now()
+      }));
+    })()`;
+
+    // Scenario 1: Desktop 1280x800 Day Architect, Carried-Over Triage, Multi-Plan, Break Down AI & Text Setup
+    await scenario('Desktop 1280x800: Day Architect, Carried-Over Triage, Multi-Plan & Text Setup', { width: 1280, height: 800, mobile: false, seedScript: seedLedger }, async (t) => {
+      const initCheck = await t.ev(`(() => ({
+        dayBtn: document.querySelector('[data-planning-mode="day"]')?.textContent?.trim(),
+        carriedText: document.querySelector('.carried-triage-title')?.textContent?.trim(),
+        inReadyCard: !!Array.from(document.querySelectorAll('.day-outcomes-card')).find(el => el.textContent.includes('Ready to Verify') && el.textContent.includes('Verify mature Whish transfer')),
+        inCarriedCard: !!document.querySelector('.carried-triage-card')?.textContent?.includes('Verify mature Whish transfer'),
+        titlesInPlan: document.querySelectorAll('#view-planning [title], #capture-bar-wrap [title]').length,
+        scrollW: document.documentElement.scrollWidth,
+        vw: window.innerWidth
+      }))()`);
+      assert.ok(initCheck.dayBtn.includes('Day (3)'), `Today + ready hold must show 3 items (got ${initCheck.dayBtn})`);
+      assert.ok(initCheck.carriedText.includes('2 carried over'), `Carried-over triage must exclude matured holds and show 2 items (got ${initCheck.carriedText})`);
+      assert.ok(initCheck.inReadyCard && !initCheck.inCarriedCard, 'Matured prior-day hold must render in Ready to Verify, not Carried Over');
+      assert.strictEqual(initCheck.titlesInPlan, 0, 'zero native [title] tooltips in capture bar and #view-planning');
+      assert.ok(initCheck.scrollW <= initCheck.vw, `desktop scrollWidth ${initCheck.scrollW} > ${initCheck.vw}`);
+
+      // Park Stale (>7d) then Undo Triage
+      await t.ev(`document.querySelector('[data-act="triage-park-stale"]').click()`);
+      await t.waitFor(`!document.querySelector('.carried-triage-card') && !!document.querySelector('[data-act="undo-bulk-triage"]')`, 'park stale');
+      await t.ev(`document.querySelector('[data-act="undo-bulk-triage"]').click()`);
+      await t.waitFor(`!!document.querySelector('.carried-triage-card')`, 'undo triage restore');
+
+      // Multi-item natural capture
+      await t.ev(`(() => {
+        const ta = document.getElementById('capture-input');
+        ta.value = 'pay wtc cement $1,800 tomorrow morning, tell karim check mixer 4 today afternoon, dinner with family tonight';
+        ta.dispatchEvent(new Event('input', { bubbles: true }));
+      })()`);
+      await t.waitFor(`document.querySelectorAll('.adv-multi-row').length === 3`, '3 multi-item preview rows');
+      assert.strictEqual(await t.ev(`document.getElementById('capture-submit-btn').textContent.trim()`), 'Plan All 3');
+      await t.ev(`document.getElementById('capture-form').requestSubmit()`);
+      await t.waitFor(`document.getElementById('live-advisor-drawer').hidden === true`, 'multi-plan submit reset');
+
+      const afterMulti = await t.ev(`(() => {
+        const st = JSON.parse(localStorage.getItem('theo_command_state_v1'));
+        return st.reminders.map(r => ({ title: r.title, buId: r.buId, daySlot: r.daySlot, assigneeName: r.assigneeName, amount: r.amount }));
+      })()`);
+      assert.ok(afterMulti.some((x) => x.amount === 1800 && x.buId === 'manufacturing'), 'cement payment stored with $1800 & manufacturing');
+      assert.ok(afterMulti.some((x) => x.assigneeName === 'Karim' && x.daySlot === 'afternoon'), 'Karim delegation slotted in afternoon');
+      assert.ok(afterMulti.some((x) => /dinner with family/i.test(x.title) && x.daySlot === 'evening'), 'dinner slotted in evening');
+
+      // Single-item Break Down via mocked Workers AI
+      await t.ev(`(() => {
+        const ta = document.getElementById('capture-input');
+        ta.value = 'Prepare Blanca winter seasonal readiness across kitchens';
+        ta.dispatchEvent(new Event('input', { bubbles: true }));
+      })()`);
+      await t.waitFor(`!document.getElementById('btn-ai-decompose').hidden`, 'Break Down button visible');
+      await t.ev(`document.getElementById('btn-ai-decompose').click()`);
+      await t.waitFor(`document.querySelectorAll('.adv-step-pill').length >= 2`, 'AI decomposed steps preview');
+      assert.ok(t.relayCalls.some((c) => c.op === 'smart_plan'), 'Break Down invoked /store op: smart_plan');
+
+      // Text / Siri setup sheet + token minting + external-origin shortcut drawer
+      await t.ev(`document.getElementById('btn-open-text-setup').click()`);
+      await t.waitFor(`!document.getElementById('sheet-backdrop').hidden && !!document.getElementById('btn-mint-ingest-token')`, 'Text/Siri setup opened');
+      await t.ev(`document.getElementById('btn-mint-ingest-token').click()`);
+      await t.waitFor(`document.querySelector('.text-token-box')?.textContent?.startsWith('pln_ing_')`, 'scoped token displayed');
+      await t.ev(`document.querySelector('[data-text-act="toggle-shortcut-drawer"]').click()`);
+      await t.waitFor(`!!document.getElementById('lnk-download-text-shortcut')`, 'external shortcut drawer open');
+      const shortcutMeta = await t.ev(`(() => {
+        const lnk = document.getElementById('lnk-download-text-shortcut');
+        const sameOrigLinks = Array.from(document.querySelectorAll('a[href$=".shortcut"]')).filter(a => !a.href.includes('raw.githubusercontent.com'));
+        return { href: lnk?.getAttribute('href'), target: lnk?.getAttribute('target'), rel: lnk?.getAttribute('rel'), sameOrigCount: sameOrigLinks.length };
+      })()`);
+      assert.ok(shortcutMeta.href.startsWith('https://raw.githubusercontent.com/'), 'installer link must point to external origin');
+      assert.strictEqual(shortcutMeta.sameOrigCount, 0, 'zero foreground same-origin .shortcut links');
+      await t.ev(`document.querySelector('[data-text-act="close-shortcut-drawer"]').click()`);
+      await t.ev(`document.getElementById('sheet-close-btn').click()`);
+
+      // Switch lenses Week -> Domains -> Day
+      await t.ev(`document.querySelector('[data-planning-mode="week"]').click()`);
+      await t.waitFor(`document.querySelectorAll('.horizon-col').length === 4`, 'Week 4 columns');
+      await t.ev(`document.querySelector('[data-planning-mode="domains"]').click()`);
+      await t.waitFor(`document.querySelectorAll('.bu-plan-card').length >= 1`, 'Domains cards');
+      await t.ev(`document.querySelector('[data-planning-mode="day"]').click()`);
+    });
+
+    // Scenario 2: Mobile 390x844 + ?ingest= URL share capture
+    await scenario(
+      'Mobile 390x844: ?ingest= URL auto-plan & responsive geometry',
+      {
+        width: 390,
+        height: 844,
+        mobile: true,
+        url: '?ingest=' + encodeURIComponent('check blanca cabana maintenance tomorrow morning'),
+        seedScript: seedLedger
+      },
+      async (t) => {
+        await t.waitFor(`window.location.search === ''`, 'query string stripped via replaceState');
+        const mob = await t.ev(`(() => {
+          const inp = document.getElementById('capture-input');
+          const st = JSON.parse(localStorage.getItem('theo_command_state_v1'));
+          return {
+            scrollW: document.documentElement.scrollWidth,
+            vw: window.innerWidth,
+            capFont: parseFloat(getComputedStyle(inp).fontSize),
+            titlesInPlan: document.querySelectorAll('#view-planning [title], #capture-bar-wrap [title]').length,
+            hasCabana: st.reminders.some(r => /cabana/i.test(r.title) && r.buId === 'hospitality' && r.daySlot === 'morning')
+          };
+        })()`);
+        assert.ok(mob.hasCabana, '?ingest= URL item planned automatically with hospitality + morning');
+        assert.ok(mob.scrollW <= mob.vw, `mobile scrollWidth ${mob.scrollW} > ${mob.vw}`);
+        assert.ok(mob.capFont >= 16, `mobile capture textarea font must be >= 16px (got ${mob.capFont})`);
+        assert.strictEqual(mob.titlesInPlan, 0, 'zero native [title] tooltips on mobile');
+      }
+    );
+
+    // Scenario 3: Landscape 844x390 geometry
+    await scenario('Landscape phone 844x390: zero overflow', { width: 844, height: 390, mobile: true, seedScript: seedLedger }, async (t) => {
+      const land = await t.ev(`({ scrollW: document.documentElement.scrollWidth, vw: window.innerWidth })`);
+      assert.ok(land.scrollW <= land.vw, `landscape scrollWidth ${land.scrollW} > ${land.vw}`);
+    });
+  } finally {
+    try { cdp?.ws.close(); } catch {}
+    proc.kill();
+    srv.close();
+    await sleep(300);
+    fs.rmSync(userDataDir, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 });
+  }
+}
+
+async function main() {
+  await runEngineUnitSuite();
+  await runCdpUiSuite();
+  console.log('verify_planner_architect: ALL ENGINE & CDP CHECKS PASSED');
+}
+
+main().catch((err) => {
+  console.error(err);
+  process.exit(1);
+});
