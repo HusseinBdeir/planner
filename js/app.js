@@ -3440,8 +3440,8 @@
             const isPrayer = Boolean(payload.openPrayer || payload.tab === 'prayers');
             reg.showNotification(payload.title || 'Planner', {
               body: payload.body || '',
-              icon: './icon-192.png?v=33',
-              badge: './icon-192.png?v=33',
+              icon: './icon-192.png?v=34',
+              badge: './icon-192.png?v=34',
               tag: payload.tag || 'theo-cmd-notif',
               renotify: false,
               requireInteraction: Boolean(payload.requireInteraction),
@@ -6667,7 +6667,7 @@
   }
 
   /* ============================================================================
-     TAB 4: THE SCORE (DAILY 100-POINT PERSONAL DISCIPLINE LEDGER)
+     TAB 4: SCORE (DAILY 100-POINT PERSONAL DISCIPLINE LEDGER)
      ============================================================================ */
   function renderScoreView() {
     const root = document.getElementById('view-score');
@@ -10745,7 +10745,7 @@
         }
       });
       navigator.serviceWorker
-        .register('./sw.js?v=33', { updateViaCache: 'none' })
+        .register('./sw.js?v=34', { updateViaCache: 'none' })
         .then(async (reg) => {
           reg.update().catch(() => {});
           if (reg.waiting) reg.waiting.postMessage({ type: 'SKIP_WAITING' });

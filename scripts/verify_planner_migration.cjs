@@ -105,7 +105,9 @@ async function main() {
   const appJs = fs.readFileSync(path.join(ROOT, 'js', 'app.js'), 'utf8');
 
   assert.equal(manifest.id, './', 'manifest.id must be ./');
-  assert.ok(sw.includes("CACHE_NAME = 'bhf-planner-v33'"), 'sw.js must be v33');
+  assert.ok(sw.includes("CACHE_NAME = 'bhf-planner-v34'"), 'sw.js must be v34');
+  const scoreShortcut = (manifest.shortcuts || []).find((s) => s && s.url === './?tab=score');
+  assert.ok(scoreShortcut && scoreShortcut.short_name === 'Score', 'manifest.json score shortcut short_name must be Score');
   assert.ok(sw.includes("u.hostname === 'planner.husseinbdeir.workers.dev'"), 'isCommandClientUrl must match Cloudflare root host');
   assert.ok(!appJs.includes('https://husseinbdeir.github.io/planner/'), 'delegation URL must point to planner.husseinbdeir.workers.dev');
   assert.ok(appJs.includes("const base = 'https://planner.husseinbdeir.workers.dev/';"), 'getDelegationMagicUrl must use Cloudflare URL');
@@ -371,6 +373,16 @@ async function main() {
       const surfDisp = await ev(`getComputedStyle(document.querySelector('.pwa-status-bar-surface')).display`);
       assert.equal(surfCount, 1, 'Planner must render .pwa-status-bar-surface once');
       assert.equal(surfDisp, 'none', '.pwa-status-bar-surface must stay hidden on non-iOS browsers');
+      const desktopTasksLbl = await ev(`document.querySelector('#hud-desktop-nav [data-tab="tasks"] span')?.textContent?.trim()`);
+      const desktopScoreLbl = await ev(`document.querySelector('#hud-desktop-nav [data-tab="score"] span')?.textContent?.trim()`);
+      const dockTasksLbl = await ev(`document.querySelector('#cmd-bottom-dock [data-tab="tasks"] span')?.textContent?.trim()`);
+      const dockScoreLbl = await ev(`document.querySelector('#cmd-bottom-dock [data-tab="score"] span')?.textContent?.trim()`);
+      const hudScoreAria = await ev(`document.getElementById('hud-score-btn')?.getAttribute('aria-label')`);
+      assert.equal(desktopTasksLbl, 'Tasks', 'Desktop nav tasks tab must read Tasks');
+      assert.equal(desktopScoreLbl, 'Score', 'Desktop nav score tab must read Score');
+      assert.equal(dockTasksLbl, 'Tasks', 'Mobile dock tasks tab must read Tasks');
+      assert.equal(dockScoreLbl, 'Score', 'Mobile dock score tab must read Score');
+      assert.equal(hudScoreAria, 'Open Score', '#hud-score-btn aria-label must read Open Score');
     });
 
     const cmdIdx = fs.readFileSync(path.join(ROOT, 'index.html'), 'utf8');
@@ -378,10 +390,10 @@ async function main() {
     const cmdSw = fs.readFileSync(path.join(ROOT, 'sw.js'), 'utf8');
     const cmdMan = fs.readFileSync(path.join(ROOT, 'manifest.json'), 'utf8');
     const cmdApp = fs.readFileSync(path.join(ROOT, 'js', 'app.js'), 'utf8');
-    assert.ok(cmdSw.includes("const CACHE_NAME = 'bhf-planner-v33';"), 'sw.js must be bumped to bhf-planner-v33');
-    assert.ok(cmdIdx.includes('manifest.json?v=33') && cmdIdx.includes('css/command.css?v=33') && cmdIdx.includes('class="pwa-status-bar-surface"'), 'index.html v33 & status-bar surface mismatch');
-    assert.ok(cmdApp.includes("sw.js?v=33'"), 'js/app.js must register sw.js?v=33');
-    assert.ok(cmdMan.includes('icon-192.png?v=33'), 'manifest.json must reference ?v=33 icons');
+    assert.ok(cmdSw.includes("const CACHE_NAME = 'bhf-planner-v34';"), 'sw.js must be bumped to bhf-planner-v34');
+    assert.ok(cmdIdx.includes('manifest.json?v=34') && cmdIdx.includes('css/command.css?v=34') && cmdIdx.includes('class="pwa-status-bar-surface"'), 'index.html v34 & status-bar surface mismatch');
+    assert.ok(cmdApp.includes("sw.js?v=34'"), 'js/app.js must register sw.js?v=34');
+    assert.ok(cmdMan.includes('icon-192.png?v=34'), 'manifest.json must reference ?v=34 icons');
     assert.ok(cmdCss.includes('--ios-pwa-top-clear') && cmdCss.includes('@supports (-webkit-touch-callout: none)'), 'command.css must guard --ios-pwa-top-clear under @supports');
 
     console.log('verify_planner_migration: ALL CDP & WORKER CHECKS PASS');
