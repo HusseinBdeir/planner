@@ -871,6 +871,68 @@ async function runCdpUiSuite() {
         await runEveningCloseChecks(t, 'desktop');
       }
     );
+
+    // Scenario 6: v40 Morning Brief Top Outcomes Lock-Screen Text & SW v40 Shell Check (no ?morning=1 modal sheet)
+    const seedMorningBriefLedger = `(() => {
+      const _OrigD = Date;
+      const _mockMs = new _OrigD(2026, 11, 3, 8, 5, 0, 0).getTime();
+      class MockMorningDate extends _OrigD {
+        constructor(...args) {
+          super(...(args.length ? args : [_mockMs]));
+        }
+        static now() {
+          return _mockMs;
+        }
+      }
+      window.Date = MockMorningDate;
+      if (localStorage.getItem('theo_command_state_v1')) return;
+      localStorage.setItem('theo_cmd_store_key_v1', '${STORE_KEY}');
+      const morningIso = '2026-12-03';
+      localStorage.setItem('theo_command_state_v1', JSON.stringify({
+        reminders: [
+          { id: 'mb_1', title: 'Approve WTC quarry dispatch', category: 'work', buId: 'manufacturing', planDate: morningIso, horizon: 'today', priority: 'p1', isFocusOutcome: true, daySlot: 'morning', estMin: 30, createdAt: 10, updatedAt: 10 },
+          { id: 'mb_2', title: 'Confirm Blanca cold room', category: 'work', buId: 'hospitality', planDate: morningIso, horizon: 'today', priority: 'p2', isFocusOutcome: true, daySlot: 'afternoon', estMin: 20, createdAt: 11, updatedAt: 11 },
+          { id: 'mb_3', title: 'Sign NSSF clearance', category: 'work', buId: 'holding', planDate: morningIso, horizon: 'today', priority: 'p2', isFocusOutcome: true, daySlot: 'morning', estMin: 15, createdAt: 12, updatedAt: 12 },
+          { id: 'mb_4', title: 'Fourth low priority item', category: 'work', buId: 'trading', planDate: morningIso, horizon: 'today', priority: 'p3', isFocusOutcome: true, daySlot: 'afternoon', estMin: 15, createdAt: 99, updatedAt: 99 },
+          { id: 'mb_hold', title: 'Verify Whish transfer', category: 'verify', kind: 'wait', buId: 'holding', planDate: morningIso, hasAlarm: true, dueAt: _mockMs - 60000, matureAt: _mockMs - 60000, estMin: 15, createdAt: 13, updatedAt: 13 },
+          { id: 'mb_stale', title: 'Stale November leftover', category: 'work', planDate: '2026-11-20', horizon: 'today', priority: 'p1', isFocusOutcome: true, estMin: 20, createdAt: 14, updatedAt: 14 }
+        ],
+        deletedIds: [],
+        dailyScores: {},
+        teamRoster: [],
+        notifPrefs: { enabled: true, score: true, morningHour: 8, eveningMode: 'maghrib', eveningMaghribOffsetMin: 30, eveningHour: 21 },
+        updatedAt: _mockMs
+      }));
+    })()`;
+
+    await scenario(
+      'Desktop 1280x800: v40 Morning Brief Top Outcomes & SW v40',
+      { width: 1280, height: 800, mobile: false, seedScript: seedMorningBriefLedger },
+      async (t) => {
+        await t.waitFor(
+          `(JSON.parse(localStorage.getItem('theo_cmd_notif_inbox_v1') || '[]') || []).some((n) => n && n.tag === 'cmd-morning-2026-12-03')`,
+          'v40 morning brief notification recorded'
+        );
+        const mCheck = await t.ev(`(() => {
+          const notifs = JSON.parse(localStorage.getItem('theo_cmd_notif_inbox_v1') || '[]');
+          const m = notifs.find((n) => n && n.tag === 'cmd-morning-2026-12-03');
+          return {
+            hasV40Script: Boolean(document.querySelector('script[src*="js/app.js?v=40"]')),
+            sheetHidden: Boolean(document.getElementById('sheet-backdrop')?.hidden),
+            notif: m || null
+          };
+        })()`);
+        assert.strictEqual(mCheck.hasV40Script, true, 'index.html must reference js/app.js?v=40');
+        assert.strictEqual(mCheck.sheetHidden, true, 'Morning brief must NOT open a ?morning=1 modal sheet');
+        assert.ok(mCheck.notif, 'Morning brief notification missing');
+        assert.strictEqual(mCheck.notif.url, './?tab=planning', 'Morning brief must deep-link to ./?tab=planning');
+        assert.ok(mCheck.notif.body.startsWith('Top 3: ★ '), `Expected Top 3: ★ ..., got: ${mCheck.notif.body}`);
+        assert.ok(mCheck.notif.body.includes('Approve WTC quarry dispatch') && mCheck.notif.body.includes('Confirm Blanca cold room') && mCheck.notif.body.includes('Sign NSSF clearance'));
+        assert.strictEqual(mCheck.notif.body.includes('Fourth low priority item'), false, '4th p3 outcome must be capped out');
+        assert.ok(mCheck.notif.body.includes(' · 1 Ready · Fajr '), `Expected 1 Ready and prayer times, got: ${mCheck.notif.body}`);
+        assert.strictEqual(mCheck.notif.body.includes('Stale November leftover'), false, 'Stale carried-over item must be excluded from morning brief');
+      }
+    );
   } finally {
     try { cdp?.ws.close(); } catch {}
     proc.kill();

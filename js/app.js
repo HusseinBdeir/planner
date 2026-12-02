@@ -3690,8 +3690,8 @@
             const isEveningClose = Boolean(payload.openEveningClose);
             reg.showNotification(payload.title || 'Planner', {
               body: payload.body || '',
-              icon: './icon-192.png?v=39',
-              badge: './icon-192.png?v=39',
+              icon: './icon-192.png?v=40',
+              badge: './icon-192.png?v=40',
               tag: payload.tag || 'theo-cmd-notif',
               renotify: false,
               requireInteraction: Boolean(payload.requireInteraction),
@@ -3788,6 +3788,56 @@
     }
   }
 
+  function truncateMorningOutcomeTitle(str, maxChars = 42) {
+    const clean = String(str || '').replace(/\s+/g, ' ').trim();
+    if (!clean) return 'Outcome';
+    const cps = Array.from(clean);
+    if (cps.length <= maxChars) return clean;
+    return `${cps.slice(0, Math.max(1, maxChars - 1)).join('').trimEnd()}…`;
+  }
+
+  function buildLocalMorningBriefBody(iso, refMs = Date.now(), pSched = null) {
+    const activeAll = state.reminders.filter((r) => r && !r.completed && !r.deleted);
+    const activeTasks = activeAll.filter(
+      (r) => r.kind !== 'parked' && r.category !== 'ideas' && r.category !== 'want_to_do'
+    );
+    const delCount = activeTasks.filter((r) => r.isDelegated || r.assigneeName).length;
+    const readyCount = activeAll.filter((r) => isReadyNowItem(r, refMs)).length;
+    const matchesIso = (r) => {
+      if (isCarriedOverItem(r, refMs)) return false;
+      const rIso = itemIsoDate(r);
+      if (rIso) return rIso === iso;
+      return r.horizon !== 'tomorrow' && r.horizon !== 'week' && r.horizon !== 'backlog';
+    };
+    const pinnedOutcomes = activeTasks
+      .filter((r) => Boolean(r.isFocusOutcome) && matchesIso(r))
+      .sort((a, b) => {
+        const po = { p1: 0, p2: 1, p3: 2 };
+        const pa = po[a.priority || 'p3'] ?? 2;
+        const pb = po[b.priority || 'p3'] ?? 2;
+        if (pa !== pb) return pa - pb;
+        return Number(b.updatedAt || b.createdAt || 0) - Number(a.updatedAt || a.createdAt || 0);
+      })
+      .slice(0, 3);
+
+    const fajrT = pSched?.fajr?.time24 || '--:--';
+    const dhuhrT = pSched?.dhuhr?.time24 || '--:--';
+    const maghribT = pSched?.maghrib?.time24 || '--:--';
+    const readyPart = readyCount > 0 ? ` · ${readyCount} Ready` : '';
+    const prayerPart =
+      fajrT && fajrT !== '--:--' ? ` · Fajr ${fajrT} · Dohor ${dhuhrT} · Maghrib ${maghribT}` : '';
+
+    if (pinnedOutcomes.length > 0) {
+      const topStr = pinnedOutcomes.map((r) => `★ ${truncateMorningOutcomeTitle(r.title || 'Outcome', 42)}`).join(' · ');
+      return `Top ${pinnedOutcomes.length}: ${topStr}${readyPart}${prayerPart}`;
+    }
+    const dayPlannedCount = activeTasks.filter((r) => matchesIso(r)).length;
+    if (dayPlannedCount > 0 || readyCount > 0) {
+      return `${dayPlannedCount} planned${readyPart}${delCount > 0 ? ` (${delCount} delegated)` : ''}${prayerPart}`;
+    }
+    return `${activeTasks.length} active tasks (${delCount} delegated)${prayerPart}`;
+  }
+
   function checkLiveTaskNotificationsTick() {
     if (state.notifPrefs.enabled === false) return;
     const nowMs = Date.now();
@@ -3849,13 +3899,10 @@
         if (!alerted.has(mKey) && !alreadyInInbox) {
           alerted.add(mKey);
           changed = true;
-          const openTasks = state.reminders.filter(
-            (r) => r && !r.completed && !r.deleted && r.category !== 'ideas' && r.category !== 'want_to_do'
-          );
           playTaskChime();
           showLocalSwNotification({
             title: '☀️ Morning Executive & Prayer Brief — Planner',
-            body: `${openTasks.length} active items on radar. Start at 50% discipline baseline.`,
+            body: buildLocalMorningBriefBody(iso, nowMs, pSchedToday),
             tag: `cmd-morning-${iso}`,
             tab: 'planning',
             url: './?tab=planning'
@@ -12809,7 +12856,7 @@
         }
       });
       navigator.serviceWorker
-        .register('./sw.js?v=39', { updateViaCache: 'none' })
+        .register('./sw.js?v=40', { updateViaCache: 'none' })
         .then(async (reg) => {
           reg.update().catch(() => {});
           if (reg.waiting) reg.waiting.postMessage({ type: 'SKIP_WAITING' });
