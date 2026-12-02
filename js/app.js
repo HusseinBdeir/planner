@@ -407,7 +407,7 @@
     if (pairClaimInFlight) return false;
     const digits = String(rawCode || '').replace(/\D+/g, '');
     if (digits.length !== 6) {
-      showToast('Open THEO on your PC, choose Pair Device, then enter its 6-digit code here');
+      showToast('Enter your 6-digit Authenticator code for Planner (or a 10m PC code)');
       return false;
     }
     if (isHeadlessQuarantine() && !window.__PLANNER_ALLOW_PAIR_MOCK_FETCH) return false;
@@ -416,20 +416,22 @@
     try {
       const ctrl = new AbortController();
       timer = setTimeout(() => ctrl.abort(), 15000);
-      const res = await fetch(`${EDGE_HTTP_BASE}/pair/claim`, {
+      const res = await fetch(`${EDGE_HTTP_BASE}/pair/totp-claim`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ code: digits }),
+        body: JSON.stringify({ app: 'planner', code: digits }),
         signal: ctrl.signal
       });
       const data = await res.json().catch(() => ({}));
-      if (!res.ok || !data?.ok || !data?.bundle) {
+      if (!res.ok || !data?.ok || (!data?.storeKey && !data?.bundle)) {
         showToast(data?.error || 'Invalid or expired 6-digit code');
         return false;
       }
-      const derived = deriveStoreKeyFromEdgeKey(decodePairBundleEdgeKey(data.bundle));
+      const derived = isStoreKeyShape(data.storeKey)
+        ? String(data.storeKey).trim()
+        : deriveStoreKeyFromEdgeKey(decodePairBundleEdgeKey(data.bundle));
       if (!isStoreKeyShape(derived)) {
-        showToast('That code carried no edge key. Generate a new code in THEO.');
+        showToast('That code carried no Planner key. Re-enroll Authenticator in THEO.');
         return false;
       }
       // Keep the key only once the store has accepted it.
@@ -440,7 +442,7 @@
         signal: ctrl.signal
       });
       if (!probe.ok) {
-        showToast('The store did not accept this pairing. Generate a new code in THEO.');
+        showToast('The store did not accept this pairing. Generate a new code.');
         return false;
       }
       localStorage.setItem(PAIR_STORE_KEY, derived);
@@ -3719,8 +3721,8 @@
             const isPrayer = Boolean(payload.openPrayer || payload.tab === 'prayers');
             reg.showNotification(payload.title || 'Planner', {
               body: payload.body || '',
-              icon: './icon-192.png?v=37',
-              badge: './icon-192.png?v=37',
+              icon: './icon-192.png?v=38',
+              badge: './icon-192.png?v=38',
               tag: payload.tag || 'theo-cmd-notif',
               renotify: false,
               requireInteraction: Boolean(payload.requireInteraction),
@@ -10046,6 +10048,32 @@
       updateMigrationBannerState();
     });
 
+    document.getElementById('planner-pair-code')?.addEventListener('input', (ev) => {
+      const val = String(ev.target.value || '').trim();
+      const digits = val.replace(/\D+/g, '');
+      if (digits.length === 6 && /^[\d\s-]+$/.test(val)) {
+        document.getElementById('planner-pair-form')?.requestSubmit();
+      }
+    });
+
+    document.getElementById('btn-pair-paste')?.addEventListener('click', async () => {
+      let clipText = '';
+      try {
+        if (navigator.clipboard && typeof navigator.clipboard.readText === 'function') {
+          clipText = String((await navigator.clipboard.readText()) || '').trim();
+        }
+      } catch {}
+      const input = document.getElementById('planner-pair-code');
+      const digits = clipText.replace(/\D+/g, '');
+      if (digits.length === 6 && /^[\d\s-]+$/.test(clipText)) {
+        if (input) input.value = digits;
+        document.getElementById('planner-pair-form')?.requestSubmit();
+      } else {
+        input?.focus();
+        showToast(clipText ? 'Clipboard does not contain a 6-digit code' : 'Paste your 6-digit Authenticator code');
+      }
+    });
+
     document.getElementById('planner-pair-form')?.addEventListener('submit', async (ev) => {
       ev.preventDefault();
       const input = document.getElementById('planner-pair-code');
@@ -12135,7 +12163,7 @@
         }
       });
       navigator.serviceWorker
-        .register('./sw.js?v=37', { updateViaCache: 'none' })
+        .register('./sw.js?v=38', { updateViaCache: 'none' })
         .then(async (reg) => {
           reg.update().catch(() => {});
           if (reg.waiting) reg.waiting.postMessage({ type: 'SKIP_WAITING' });

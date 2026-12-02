@@ -155,10 +155,9 @@ async function main() {
           } else if (req.method === 'OPTIONS') {
             status = 204;
             payload = null;
-          } else if (u.pathname === '/pair/claim') {
-            if (bodyObj?.code === GOOD_CODE && mockMode.claim === 'good') {
-              const bundle = Buffer.from(JSON.stringify({ v: 1, e: EDGE_KEY, r: 'wss://theo-edge-relay.husseinbdeir.workers.dev/ws', u: '', k: '', p: 4318 })).toString('base64url');
-              payload = { ok: true, bundle };
+          } else if (u.pathname === '/pair/totp-claim') {
+            if (bodyObj?.app === 'planner' && bodyObj?.code === GOOD_CODE && mockMode.claim === 'good') {
+              payload = { ok: true, method: 'totp', app: 'planner', storeKey: EXPECTED_STORE_KEY };
             } else {
               status = 401;
               payload = { ok: false, error: 'Invalid or expired 6-digit code.' };
@@ -284,7 +283,7 @@ async function main() {
       // short code: no request at all
       await t.ev(`(() => { const i = document.getElementById('planner-pair-code'); i.value = '123'; document.getElementById('planner-pair-form').requestSubmit(); })()`);
       await sleep(400);
-      assert.strictEqual(t.relayRequests.filter((r) => r.path === '/pair/claim').length, 0, 'a short code is rejected locally');
+      assert.strictEqual(t.relayRequests.filter((r) => r.path === '/pair/totp-claim').length, 0, 'a short code is rejected locally');
 
       // wrong code
       await t.ev(`(() => { const i = document.getElementById('planner-pair-code'); i.value = '000000'; document.getElementById('planner-pair-form').requestSubmit(); })()`);
@@ -295,11 +294,11 @@ async function main() {
       assert.strictEqual(g.hidden, false);
       assert.strictEqual(t.relayRequests.filter((r) => r.path === '/store').length, 0, 'the store is not contacted after a refused code');
 
-      // right code (typed with a dash, as THEO displays it)
-      await t.ev(`(() => { const i = document.getElementById('planner-pair-code'); i.value = '482-913'; document.getElementById('planner-pair-form').requestSubmit(); })()`);
+      // right code (typed with a dash, dispatching input auto-submit)
+      await t.ev(`(() => { const i = document.getElementById('planner-pair-code'); i.value = '482-913'; i.dispatchEvent(new Event('input', { bubbles: true })); })()`);
       await t.waitFor(`localStorage.getItem('theo_cmd_store_key_v1') === '${EXPECTED_STORE_KEY}'`, 'derived store key to be saved');
-      const claim = t.relayRequests.filter((r) => r.path === '/pair/claim').pop();
-      assert.deepStrictEqual(claim.body, { code: GOOD_CODE }, 'claim sends the 6 digits only');
+      const claim = t.relayRequests.filter((r) => r.path === '/pair/totp-claim').pop();
+      assert.deepStrictEqual(claim.body, { app: 'planner', code: GOOD_CODE }, 'claim sends app=planner and the 6 digits only');
       const probe = t.relayRequests.find((r) => r.path === '/store');
       assert.strictEqual(probe.body.key, EXPECTED_STORE_KEY, 'store key = SHA-256("theo-edge-v1:" + edge key)');
       assert.ok(!JSON.stringify(t.relayRequests).includes(EDGE_KEY), 'the raw edge key is never sent anywhere');
