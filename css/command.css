@@ -5312,6 +5312,131 @@ html[data-theme="dark"] .arch-task-row {
   color: var(--brass-bright);
 }
 
+/* Multimodal Scan Verification Banner & 60s Evening Close Sheet (v39) */
+.capture-mic-btn.is-scanning {
+  background: var(--brass-soft);
+  border-color: var(--border-strong);
+  color: var(--brass-bright);
+  padding: 0 9px;
+  pointer-events: none;
+}
+
+.capture-scan-strip {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 7px 10px;
+  margin-bottom: 6px;
+  border-radius: 8px;
+  background: var(--brass-soft);
+  border: 1px solid var(--border-strong);
+  min-width: 0;
+}
+
+.capture-scan-strip-main {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+  flex: 1;
+}
+
+.capture-scan-thumb {
+  width: 34px;
+  height: 34px;
+  border-radius: 6px;
+  object-fit: cover;
+  border: 1px solid var(--border-mid);
+  flex-shrink: 0;
+}
+
+.capture-scan-copy {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+
+.ec-sheet-card {
+  padding: 12px;
+  border-radius: 10px;
+  background: var(--bg-subtle);
+  border: 1px solid var(--border-subtle);
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.ec-schedule-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.ec-schedule-select {
+  padding: 5px 8px;
+  border-radius: 7px;
+  background: var(--bg-card);
+  border: 1px solid var(--border-mid);
+  color: var(--text-primary);
+  font-size: 12px;
+  font-weight: 700;
+}
+
+.ec-tmrw-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 7px 9px;
+  border-radius: 8px;
+  background: var(--bg-card);
+  border: 1px solid var(--border-subtle);
+  min-width: 0;
+}
+
+.ec-tmrw-row.is-pinned {
+  border-color: var(--brass);
+  background: var(--brass-soft);
+}
+
+.ec-tmrw-title {
+  font-size: 12.5px;
+  font-weight: 600;
+  color: var(--text-primary);
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.ec-pin-btn {
+  padding: 4px 8px;
+  border-radius: 6px;
+  border: 1px solid var(--border-mid);
+  background: var(--bg-subtle);
+  color: var(--text-secondary);
+  font-size: 11px;
+  font-weight: 700;
+  cursor: pointer;
+  flex-shrink: 0;
+}
+
+.ec-pin-btn.active {
+  background: var(--brass);
+  border-color: var(--brass);
+  color: #111;
+}
+
+@media (max-width: 768px) {
+  .ec-schedule-select {
+    font-size: 16px !important;
+  }
+}
+
 /* Landscape Phone Viewport Preservation (PWA.md §3.8) */
 @media (max-height: 500px) {
   .hud-ribbon {

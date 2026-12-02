@@ -398,6 +398,19 @@ async function runCdpUiSuite() {
               transcript: 'Tell Karim check WTC filter press tomorrow after dohor, hold $2,400 supplier wire',
               wordCount: 13
             };
+          } else if (bodyObj?.op === 'scan_image') {
+            payload = {
+              ok: true,
+              planText: 'Verify $250 Whish transfer to Karim tomorrow morning',
+              notes: 'Scan: Whish receipt #WH-8841 — $250.00 to Karim',
+              extracted: {
+                kind: 'receipt',
+                amount: '$250',
+                counterparty: 'Karim',
+                dateHint: 'tomorrow morning',
+                confidence: 'high'
+              }
+            };
           }
           const origin = req.headers.Origin || req.headers.origin || base;
           await S('Fetch.fulfillRequest', {
@@ -688,7 +701,176 @@ async function runCdpUiSuite() {
     await scenario('Landscape phone 844x390: zero overflow', { width: 844, height: 390, mobile: true, seedScript: seedLedger }, async (t) => {
       const land = await t.ev(`({ scrollW: document.documentElement.scrollWidth, vw: window.innerWidth })`);
       assert.ok(land.scrollW <= land.vw, `landscape scrollWidth ${land.scrollW} > ${land.vw}`);
+
+      await t.ev(`document.querySelector('[data-open-evening-close="1"]')?.click()`);
+      await t.waitFor(`!document.getElementById('sheet-backdrop').hidden && !!document.querySelector('.ec-schedule-bar')`, 'landscape evening close open');
+      const landEc = await t.ev(`({ scrollW: document.documentElement.scrollWidth, vw: window.innerWidth })`);
+      assert.ok(landEc.scrollW <= landEc.vw, `landscape evening close scrollWidth ${landEc.scrollW} > ${landEc.vw}`);
     });
+
+    // Scenario 4: Multimodal Receipt/Screenshot Scan (v39) & Shortcut Link on Desktop 1280x800
+    await scenario(
+      'Desktop 1280x800: v39 Screenshot Scan Review Banner & Shortcut Link',
+      { width: 1280, height: 800, mobile: false, seedScript: seedLedger },
+      async (t) => {
+        const hasScanBtn = await t.ev(`Boolean(document.getElementById('btn-image-capture') && document.getElementById('capture-image-file'))`);
+        assert.ok(hasScanBtn, '#btn-image-capture and #capture-image-file missing');
+
+        const beforeCount = await t.ev(`JSON.parse(localStorage.getItem('theo_command_state_v1')).reminders.length`);
+
+        await t.ev(`(async () => {
+          const c = document.createElement('canvas');
+          c.width = 200;
+          c.height = 80;
+          const ctx = c.getContext('2d');
+          ctx.fillStyle = '#ffffff';
+          ctx.fillRect(0, 0, 200, 80);
+          ctx.fillStyle = '#111111';
+          ctx.font = 'bold 16px sans-serif';
+          ctx.fillText('WHISH $250 KARIM', 12, 46);
+          const blob = await new Promise((res) => c.toBlob(res, 'image/jpeg', 0.9));
+          const file = new File([blob], 'whish-receipt.jpg', { type: 'image/jpeg' });
+          const dt = new DataTransfer();
+          dt.items.add(file);
+          const inp = document.getElementById('capture-image-file');
+          Object.defineProperty(inp, 'files', { value: dt.files, configurable: true });
+          inp.dispatchEvent(new Event('change', { bubbles: true }));
+        })()`);
+
+        await t.waitFor(`Boolean(document.getElementById('scan-review-banner')) && document.getElementById('capture-input').value.includes('$250')`, 'scan review banner populated');
+        const scanBannerInfo = await t.ev(`({
+          bannerText: document.getElementById('scan-review-banner')?.innerText || '',
+          inputVal: document.getElementById('capture-input')?.value || '',
+          count: JSON.parse(localStorage.getItem('theo_command_state_v1')).reminders.length,
+          scrollW: document.documentElement.scrollWidth,
+          vw: window.innerWidth
+        })`);
+        assert.ok(scanBannerInfo.bannerText.includes('$250') && scanBannerInfo.bannerText.includes('Karim'), 'scan banner missing $250 / Karim preview');
+        assert.strictEqual(scanBannerInfo.count, beforeCount, 'scan_image must NOT auto-commit before human confirmation');
+        assert.ok(scanBannerInfo.scrollW <= scanBannerInfo.vw, `desktop scan banner scrollWidth ${scanBannerInfo.scrollW} > ${scanBannerInfo.vw}`);
+
+        await t.ev(`document.getElementById('capture-form').dispatchEvent(new Event('submit', { bubbles: true, cancelable: true }))`);
+        await t.waitFor(`JSON.parse(localStorage.getItem('theo_command_state_v1')).reminders.length > ${beforeCount}`, 'confirmed scan task saved');
+        const savedScan = await t.ev(`JSON.parse(localStorage.getItem('theo_command_state_v1')).reminders.find((r) => r.source === 'image_ingest')`);
+        assert.ok(savedScan && String(savedScan.notes || '').includes('Scan: Whish receipt #WH-8841'), 'saved scan item missing source=image_ingest or Scan: notes');
+
+        await t.ev(`document.getElementById('btn-open-text-setup')?.click()`);
+        await t.waitFor(`!document.getElementById('sheet-backdrop').hidden && Boolean(document.getElementById('btn-import-image-scan'))`, 'voice & scan setup sheet open');
+        await t.ev(`document.querySelector('[data-text-act="toggle-shortcut-drawer"]')?.click()`);
+        await t.waitFor(`Boolean(document.getElementById('lnk-download-screenshot-shortcut'))`, 'shortcut installers drawer open');
+        const shortcutInfo = await t.ev(`(() => {
+          const links = Array.from(document.querySelectorAll('#sheet-body a[href*="Screenshot-to-Plan.shortcut"]'));
+          return links.map((a) => ({ href: a.href, target: a.target, rel: a.rel }));
+        })()`);
+        assert.ok(
+          shortcutInfo.some(
+            (l) =>
+              l.href.includes('https://raw.githubusercontent.com/HusseinBdeir/planner/main/assets/Screenshot-to-Plan.shortcut') &&
+              l.target === '_blank' &&
+              l.rel.includes('external')
+          ),
+          'Screenshot-to-Plan.shortcut external link missing or malformed'
+        );
+      }
+    );
+
+    // Scenario 5: Unified 60s Evening Close Sheet & ?tab=score&close=1 Deep Link (Desktop 1280x800 + Mobile 390x844)
+    const runEveningCloseChecks = async (t, viewportLabel) => {
+      await t.waitFor(`!document.getElementById('sheet-backdrop').hidden && Boolean(document.querySelector('.ec-schedule-bar'))`, `${viewportLabel} evening close open`);
+
+      const initialOverflow = await t.ev(`({ scrollW: document.documentElement.scrollWidth, vw: window.innerWidth })`);
+      assert.ok(initialOverflow.scrollW <= initialOverflow.vw, `${viewportLabel} evening close scrollWidth ${initialOverflow.scrollW} > ${initialOverflow.vw}`);
+
+      await t.ev(`document.querySelector('[data-ec-mode="fixed"]')?.click()`);
+      await t.waitFor(`Boolean(document.getElementById('ec-evening-hour-sel'))`, `${viewportLabel} fixed hour select rendered`);
+      await t.ev(`(() => {
+        const sel = document.getElementById('ec-evening-hour-sel');
+        sel.value = '22';
+        sel.dispatchEvent(new Event('change', { bubbles: true }));
+      })()`);
+      let prefs = await t.ev(`JSON.parse(localStorage.getItem('theo_command_state_v1')).notifPrefs`);
+      assert.strictEqual(prefs.eveningMode, 'fixed');
+      assert.strictEqual(prefs.eveningHour, 22);
+      assert.ok(Number(prefs.updatedAt) > 0, 'notifPrefs.updatedAt not bumped');
+
+      await t.ev(`document.querySelector('[data-ec-mode="maghrib"]')?.click()`);
+      await t.waitFor(`!document.getElementById('ec-evening-hour-sel')`, `${viewportLabel} switched back to maghrib mode`);
+      prefs = await t.ev(`JSON.parse(localStorage.getItem('theo_command_state_v1')).notifPrefs`);
+      assert.strictEqual(prefs.eveningMode, 'maghrib');
+
+      await t.ev(`document.querySelector('[data-ec-habit="do:wake:full"]')?.click()`);
+      await t.ev(`document.querySelector('[data-ec-habit="dont:series:slip"]')?.click()`);
+      const ecTextAfterHabit = await t.ev(`document.getElementById('sheet-body').innerText`);
+      assert.ok(ecTextAfterHabit.includes('50%'), `${viewportLabel} live 50% score after +10% -10% not updated`);
+
+      // Pin 3 items, ensure 4th pin attempt is blocked (max 3 Tomorrow Top Outcomes), then defer one to week
+      const pinIds = await t.ev(`Array.from(document.querySelectorAll('[data-ec-pin-tmrw]')).map((b) => ({ id: b.getAttribute('data-ec-pin-tmrw'), active: b.classList.contains('active') }))`);
+      assert.ok(pinIds.length >= 4, `${viewportLabel} expected >=4 candidate rows for Top-3 cap test`);
+      for (const p of pinIds) {
+        await t.ev(`document.querySelector('[data-ec-pin-tmrw="' + ${JSON.stringify(p.id)} + '"]')?.click()`);
+      }
+      const afterPinState = await t.ev(`(() => {
+        const st = JSON.parse(localStorage.getItem('theo_command_state_v1'));
+        const d = new Date(); d.setDate(d.getDate() + 1);
+        const tmrw = d.getFullYear() + '-' + String(d.getMonth() + 1).padStart(2, '0') + '-' + String(d.getDate()).padStart(2, '0');
+        return st.reminders.filter((r) => !r.deleted && !r.completed && r.isFocusOutcome && (r.planDate === tmrw || r.horizon === 'tomorrow')).length;
+      })()`);
+      assert.strictEqual(afterPinState, 3, `${viewportLabel} Tomorrow Top Outcomes exceeded max 3`);
+
+      const deferId = pinIds[0].id;
+      await t.ev(`document.querySelector('[data-ec-defer-week="' + ${JSON.stringify(deferId)} + '"]')?.click()`);
+      const deferredItem = await t.ev(`JSON.parse(localStorage.getItem('theo_command_state_v1')).reminders.find((r) => r.id === ${JSON.stringify(deferId)})`);
+      assert.strictEqual(deferredItem.horizon, 'week');
+      assert.strictEqual(deferredItem.isFocusOutcome, false);
+
+      await t.ev(`document.querySelector('[data-ec-complete="1"]')?.click()`);
+      await t.waitFor(`document.getElementById('sheet-backdrop').hidden`, `${viewportLabel} evening close sheet closed`);
+      const closedAt = await t.ev(`(() => {
+        const st = JSON.parse(localStorage.getItem('theo_command_state_v1'));
+        const d = new Date();
+        const today = d.getFullYear() + '-' + String(d.getMonth() + 1).padStart(2, '0') + '-' + String(d.getDate()).padStart(2, '0');
+        return Number(st.dailyScores?.[today]?.closedAt || 0);
+      })()`);
+      assert.ok(closedAt > 0, `${viewportLabel} dailyScores[today].closedAt not stamped`);
+    };
+
+    const seedEveningLedger = `(() => {
+      if (localStorage.getItem('theo_command_state_v1')) return;
+      localStorage.setItem('theo_cmd_store_key_v1', '${STORE_KEY}');
+      const d = new Date();
+      const today = d.getFullYear() + '-' + String(d.getMonth() + 1).padStart(2, '0') + '-' + String(d.getDate()).padStart(2, '0');
+      const d2 = new Date(d.getTime() + 86400000);
+      const tmrw = d2.getFullYear() + '-' + String(d2.getMonth() + 1).padStart(2, '0') + '-' + String(d2.getDate()).padStart(2, '0');
+      localStorage.setItem('theo_command_state_v1', JSON.stringify({
+        reminders: [
+          { id: 'ec_1', title: 'Review WTC batch output', category: 'work', buId: 'manufacturing', planDate: tmrw, horizon: 'tomorrow', daySlot: 'morning', estMin: 30, createdAt: 10, updatedAt: 10 },
+          { id: 'ec_2', title: 'Confirm Blanca cold room service', category: 'work', buId: 'hospitality', planDate: today, horizon: 'today', daySlot: 'afternoon', estMin: 20, createdAt: 11, updatedAt: 11 },
+          { id: 'ec_3', title: 'Call auditor for VAT file', category: 'people', buId: 'holding', planDate: today, horizon: 'today', daySlot: 'morning', estMin: 20, createdAt: 12, updatedAt: 12 },
+          { id: 'ec_4', title: 'Approve Shacman parts PO', category: 'verify', buId: 'trading', planDate: '2026-11-20', daySlot: 'morning', estMin: 15, createdAt: 13, updatedAt: 13 }
+        ],
+        deletedIds: [],
+        dailyScores: {},
+        teamRoster: [],
+        updatedAt: Date.now()
+      }));
+    })()`;
+
+    await scenario(
+      'Mobile 390x844: Deep-link ?tab=score&close=1 Evening Close & zero overflow',
+      { width: 390, height: 844, mobile: true, url: '?tab=score&close=1', seedScript: seedEveningLedger },
+      async (t) => {
+        await runEveningCloseChecks(t, 'mobile');
+      }
+    );
+
+    await scenario(
+      'Desktop 1280x800: Evening Close trigger & Top-3 outcomes',
+      { width: 1280, height: 800, mobile: false, seedScript: seedEveningLedger },
+      async (t) => {
+        await t.ev(`document.querySelector('[data-open-evening-close="1"]')?.click()`);
+        await runEveningCloseChecks(t, 'desktop');
+      }
+    );
   } finally {
     try { cdp?.ws.close(); } catch {}
     proc.kill();

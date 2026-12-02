@@ -32,8 +32,11 @@
     delegations: true,
     score: true,
     morningHour: 8,
+    eveningMode: 'maghrib',
+    eveningMaghribOffsetMin: 30,
     eveningHour: 21,
-    chime: true
+    chime: true,
+    updatedAt: 0
   };
 
   const SHIA_METHODS = [
@@ -786,6 +789,8 @@
       checklistRaw: '',
       recur: 'none',
       voiceTranscript: '',
+      scanNotes: '',
+      scanMeta: null,
       excludedMultiIdx: {},
       decomposedItems: null,
       decomposedForText: ''
@@ -916,6 +921,7 @@
       date: rec.date || iso,
       dos,
       donts,
+      closedAt: Number(rec.closedAt || 0),
       updatedAt: Number(rec.updatedAt || 0)
     };
   }
@@ -1051,10 +1057,15 @@
       morningHour: Number.isFinite(Number(raw.morningHour))
         ? Math.max(5, Math.min(12, Math.round(Number(raw.morningHour))))
         : 8,
+      eveningMode: raw.eveningMode === 'fixed' ? 'fixed' : 'maghrib',
+      eveningMaghribOffsetMin: Number.isFinite(Number(raw.eveningMaghribOffsetMin))
+        ? Math.max(0, Math.min(120, Math.round(Number(raw.eveningMaghribOffsetMin))))
+        : 30,
       eveningHour: Number.isFinite(Number(raw.eveningHour))
         ? Math.max(17, Math.min(23, Math.round(Number(raw.eveningHour))))
         : 21,
-      chime: raw.chime !== false
+      chime: raw.chime !== false,
+      updatedAt: Number(raw.updatedAt || 0)
     };
   }
 
@@ -1256,6 +1267,17 @@
         const sigAfter = JSON.stringify(incP);
         if (sigBefore !== sigAfter) {
           state.prayerConfig = incP;
+          changed = true;
+        }
+      }
+    }
+
+    if (incoming.notifPrefs && typeof incoming.notifPrefs === 'object') {
+      const incN = normalizeNotifPrefs(incoming.notifPrefs);
+      const curN = normalizeNotifPrefs(state.notifPrefs);
+      if (incN.updatedAt >= curN.updatedAt && (incN.updatedAt > 0 || curN.updatedAt === 0)) {
+        if (JSON.stringify(curN) !== JSON.stringify(incN)) {
+          state.notifPrefs = incN;
           changed = true;
         }
       }
@@ -3284,64 +3306,10 @@
     return count;
   }
 
-  async function buildPlannerPushSlots(subEntry, daysAhead = 5) {
-    if (!subEntry || !subEntry.endpoint || !subEntry.keys?.p256dh || !subEntry.keys?.auth) {
-      return {};
-    }
-    if (state.notifPrefs.enabled === false || state.notifPrefs.score === false) {
-      return {};
-    }
-    const slots = {};
-    const mHour = Number(state.notifPrefs.morningHour || 8);
-    const eHour = Number(state.notifPrefs.eveningHour || 21);
-    const activeTasks = state.reminders.filter(
-      (r) => r && !r.completed && !r.deleted && r.category !== 'ideas' && r.category !== 'want_to_do'
-    );
-    const delCount = activeTasks.filter((r) => r.isDelegated || r.assigneeName).length;
-    const baseIso = todayIso();
-
-    for (let d = 0; d < daysAhead; d++) {
-      const iso = shiftIsoDate(baseIso, d);
-      const [yy, mm, dd] = iso.split('-').map(Number);
-      const pSched = computeShiaPrayerTimesForDate(iso);
-
-      // 1. Morning Executive & Prayer Brief (UTC slot key yyyy-MM-ddTHH, dispatched hourly by the Edge relay store)
-      const mLocal = new Date(yy, mm - 1, dd, mHour, 0, 0);
-      if (mLocal.getTime() > Date.now() - 3600000) {
-        const mUtcKey = mLocal.toISOString().slice(0, 13);
-        const mExp = Math.floor(mLocal.getTime() / 1000) + 18 * 3600;
-        try {
-          const vapid = await signVapid(subEntry.endpoint, mExp);
-          const bodyB64 = await encryptWebPush(subEntry.keys, {
-            title: `☀️ Morning Executive & Prayer Brief — Planner`,
-            body: `${activeTasks.length} active tasks (${delCount} delegated) · Fajr ${pSched.fajr.time24} · Dohor ${pSched.dhuhr.time24} · Maghrib ${pSched.maghrib.time24}`,
-            tag: `cmd-morning-${iso}`,
-            tab: 'planning',
-            url: './?tab=planning'
-          });
-          slots[mUtcKey] = { vapid, bodyB64 };
-        } catch {}
-      }
-
-      // 2. Evening 100% Discipline Scorecard Check-In
-      const eLocal = new Date(yy, mm - 1, dd, eHour, 0, 0);
-      if (eLocal.getTime() > Date.now() - 3600000) {
-        const eUtcKey = eLocal.toISOString().slice(0, 13);
-        const eExp = Math.floor(eLocal.getTime() / 1000) + 18 * 3600;
-        try {
-          const vapid = await signVapid(subEntry.endpoint, eExp);
-          const bodyB64 = await encryptWebPush(subEntry.keys, {
-            title: `🛡️ Evening 100% Score Check-In — Planner`,
-            body: "Log today's 5 Do's (+50%) & 5 Don'ts (50% baseline) and review tomorrow's timers.",
-            tag: `cmd-evening-${iso}`,
-            tab: 'score',
-            url: './?tab=score'
-          });
-          slots[eUtcKey] = { vapid, bodyB64 };
-        } catch {}
-      }
-    }
-    return slots;
+  async function buildPlannerPushSlots() {
+    // Planner Morning Radar & Maghrib+30m / Fixed Evening Close briefs are self-armed directly inside
+    // TheoStoreRoom._ensureStoreScoreBriefsArmed with live counts so static pre-baked slots are retired.
+    return {};
   }
 
   /* ============================================================================
@@ -3719,18 +3687,20 @@
         navigator.serviceWorker.ready
           .then((reg) => {
             const isPrayer = Boolean(payload.openPrayer || payload.tab === 'prayers');
+            const isEveningClose = Boolean(payload.openEveningClose);
             reg.showNotification(payload.title || 'Planner', {
               body: payload.body || '',
-              icon: './icon-192.png?v=38',
-              badge: './icon-192.png?v=38',
+              icon: './icon-192.png?v=39',
+              badge: './icon-192.png?v=39',
               tag: payload.tag || 'theo-cmd-notif',
               renotify: false,
               requireInteraction: Boolean(payload.requireInteraction),
               data: {
-                url: payload.url || (isPrayer ? './?tab=prayers' : './'),
-                tab: payload.tab || (isPrayer ? 'prayers' : 'planning'),
+                url: payload.url || (isPrayer ? './?tab=prayers' : isEveningClose ? './?tab=score&close=1' : './'),
+                tab: payload.tab || (isPrayer ? 'prayers' : isEveningClose ? 'score' : 'planning'),
                 taskId: payload.taskId || '',
-                openPrayer: isPrayer
+                openPrayer: isPrayer,
+                openEveningClose: isEveningClose
               }
             });
           })
@@ -3853,15 +3823,30 @@
       showLocalSwNotification(notif);
     }
 
-    // Also check daily 08:00 Morning Radar & 21:00 Evening 100% Score Check-In while app is open
-    if ((hasPairedStoreKey() || isThisDevicePushEnabled()) && state.notifPrefs.score !== false) {
+    // Also check daily Morning Radar & Evening Close while app is open (only when browser push is NOT armed)
+    if (
+      (hasPairedStoreKey() || isThisDevicePushEnabled()) &&
+      !isThisDevicePushEnabled() &&
+      state.notifPrefs.score !== false
+    ) {
       const nowLocal = new Date(nowMs);
       const iso = todayIso();
       const hr = nowLocal.getHours();
       const mn = nowLocal.getMinutes();
-      if (hr === Number(state.notifPrefs.morningHour || 8) && mn < 20) {
+      const pSchedToday = computeShiaPrayerTimesForDate(iso);
+      const mHr = Math.max(5, Math.min(12, Math.round(Number(state.notifPrefs.morningHour || 8))));
+      const eveningMode = state.notifPrefs.eveningMode === 'fixed' ? 'fixed' : 'maghrib';
+      const offsetMin = Math.max(0, Math.min(120, Math.round(Number(state.notifPrefs.eveningMaghribOffsetMin ?? 30))));
+      const eHr = Math.max(17, Math.min(23, Math.round(Number(state.notifPrefs.eveningHour || 21))));
+      const eveningTargetMs =
+        eveningMode === 'maghrib' && Number(pSchedToday?.maghrib?.epochMs || 0) > 0
+          ? Number(pSchedToday.maghrib.epochMs) + offsetMin * 60000
+          : new Date(nowLocal.getFullYear(), nowLocal.getMonth(), nowLocal.getDate(), eHr, 0, 0, 0).getTime();
+
+      if (hr === mHr && mn < 20) {
         const mKey = `score_morning_${iso}`;
-        if (!alerted.has(mKey)) {
+        const alreadyInInbox = (state.notifications || []).some((n) => n && n.tag === `cmd-morning-${iso}`);
+        if (!alerted.has(mKey) && !alreadyInInbox) {
           alerted.add(mKey);
           changed = true;
           const openTasks = state.reminders.filter(
@@ -3876,19 +3861,21 @@
             url: './?tab=planning'
           });
         }
-      } else if (hr === Number(state.notifPrefs.eveningHour || 21) && mn < 20) {
+      } else if (eveningTargetMs > 0 && nowMs >= eveningTargetMs && nowMs < eveningTargetMs + 20 * 60000) {
         const eKey = `score_evening_${iso}`;
-        if (!alerted.has(eKey)) {
+        const alreadyInInbox = (state.notifications || []).some((n) => n && n.tag === `cmd-evening-${iso}`);
+        if (!alerted.has(eKey) && !alreadyInInbox) {
           alerted.add(eKey);
           changed = true;
           const sc = computeDayScore(iso);
           playTaskChime();
           showLocalSwNotification({
-            title: `🛡️ Evening 100% Score Check-In (${sc.total}%)`,
-            body: "Tap to log today's 5 Do's & 5 Don'ts and review tomorrow's timers.",
+            title: `${eveningMode === 'maghrib' ? '🌙' : '🛡️'} Evening Close & 100% Score (${sc.total}%)`,
+            body: "Tap for 60s Evening Close: log today's Score & lock Tomorrow's Top 3.",
             tag: `cmd-evening-${iso}`,
             tab: 'score',
-            url: './?tab=score'
+            openEveningClose: true,
+            url: './?tab=score&close=1'
           });
         }
       }
@@ -4334,10 +4321,14 @@
     const btn = document.getElementById('btn-voice-capture');
     const lbl = document.getElementById('mic-rec-label');
     const cancelBtn = document.getElementById('btn-voice-cancel');
+    const scanBtn = document.getElementById('btn-image-capture');
+    if (scanBtn) {
+      scanBtn.hidden = Boolean(state.voiceRecording);
+    }
     if (!btn) return;
     btn.classList.toggle('is-recording', Boolean(state.voiceRecording));
     btn.classList.toggle('is-transcribing', Boolean(state.voiceTranscribing));
-    btn.disabled = Boolean(state.voiceTranscribing);
+    btn.disabled = Boolean(state.voiceTranscribing || state.imageScanning);
     if (state.voiceRecording) {
       btn.setAttribute('aria-label', 'Stop recording and transcribe voice note');
       if (lbl) {
@@ -4403,6 +4394,206 @@
       } catch {}
     }
     return '';
+  }
+
+  function isImageUploadFile(file) {
+    if (!file) return false;
+    const t = String(file.type || '').toLowerCase();
+    if (t.startsWith('image/')) return true;
+    return /\.(jpe?g|png|webp|heic|heif)$/i.test(String(file.name || ''));
+  }
+
+  function updateScanControlsUi() {
+    const btn = document.getElementById('btn-image-capture');
+    const lbl = document.getElementById('scan-btn-label');
+    const micBtn = document.getElementById('btn-voice-capture');
+    if (btn) {
+      btn.classList.toggle('is-scanning', Boolean(state.imageScanning));
+      btn.disabled = Boolean(state.imageScanning || state.voiceRecording || state.voiceTranscribing);
+      btn.setAttribute(
+        'aria-label',
+        state.imageScanning ? 'Scanning screenshot or receipt' : 'Scan receipt or WhatsApp screenshot to plan'
+      );
+    }
+    if (lbl) {
+      lbl.hidden = !state.imageScanning;
+    }
+    if (micBtn) {
+      micBtn.disabled = Boolean(state.voiceTranscribing || state.imageScanning);
+    }
+  }
+
+  async function downscaleImageForScan(blob) {
+    if (typeof createImageBitmap === 'undefined' && typeof Image === 'undefined') {
+      const fallbackB64 = await blobToBase64(blob);
+      return {
+        mime: String(blob.type || 'image/jpeg').split(';')[0] || 'image/jpeg',
+        imageB64: fallbackB64,
+        thumbDataUrl: ''
+      };
+    }
+    let objUrl = '';
+    try {
+      let bmp = null;
+      let width = 0;
+      let height = 0;
+      if (typeof createImageBitmap === 'function') {
+        try {
+          bmp = await createImageBitmap(blob);
+          width = bmp.width;
+          height = bmp.height;
+        } catch {
+          bmp = null;
+        }
+      }
+      let imgEl = null;
+      if (!bmp) {
+        objUrl = URL.createObjectURL(blob);
+        imgEl = await new Promise((resolve, reject) => {
+          const img = new Image();
+          img.onload = () => resolve(img);
+          img.onerror = () => reject(new Error('Image decode failed'));
+          img.src = objUrl;
+        });
+        width = imgEl.naturalWidth || imgEl.width || 0;
+        height = imgEl.naturalHeight || imgEl.height || 0;
+      }
+      if (!width || !height) {
+        if (bmp && typeof bmp.close === 'function') try { bmp.close(); } catch {}
+        const fallbackB64 = await blobToBase64(blob);
+        return {
+          mime: String(blob.type || 'image/jpeg').split(';')[0] || 'image/jpeg',
+          imageB64: fallbackB64,
+          thumbDataUrl: ''
+        };
+      }
+      const scale = Math.min(1, 1280 / Math.max(width, height));
+      const dstW = Math.max(1, Math.round(width * scale));
+      const dstH = Math.max(1, Math.round(height * scale));
+      const canvas = document.createElement('canvas');
+      canvas.width = dstW;
+      canvas.height = dstH;
+      const ctx = canvas.getContext('2d');
+      ctx.fillStyle = '#FFFFFF';
+      ctx.fillRect(0, 0, dstW, dstH);
+      ctx.drawImage(bmp || imgEl, 0, 0, dstW, dstH);
+
+      const tScale = Math.min(1, 96 / Math.max(width, height));
+      const tW = Math.max(1, Math.round(width * tScale));
+      const tH = Math.max(1, Math.round(height * tScale));
+      const tCanvas = document.createElement('canvas');
+      tCanvas.width = tW;
+      tCanvas.height = tH;
+      const tCtx = tCanvas.getContext('2d');
+      tCtx.fillStyle = '#FFFFFF';
+      tCtx.fillRect(0, 0, tW, tH);
+      tCtx.drawImage(bmp || imgEl, 0, 0, tW, tH);
+      if (bmp && typeof bmp.close === 'function') try { bmp.close(); } catch {}
+
+      const dataUrl = canvas.toDataURL('image/jpeg', 0.84);
+      const thumbDataUrl = tCanvas.toDataURL('image/jpeg', 0.72);
+      const imageB64 = dataUrl.replace(/^data:[^;]+;base64,/, '');
+      return { mime: 'image/jpeg', imageB64, thumbDataUrl };
+    } finally {
+      if (objUrl) {
+        try { URL.revokeObjectURL(objUrl); } catch {}
+      }
+    }
+  }
+
+  function clearScannedDraft(clearInput = false) {
+    state.draft.scanNotes = '';
+    state.draft.scanMeta = null;
+    if (clearInput) {
+      state.draft.text = '';
+      const capInp = document.getElementById('capture-input');
+      if (capInp) {
+        capInp.value = '';
+        capInp.style.height = 'auto';
+      }
+    }
+    renderLiveAdvisorDrawer();
+  }
+
+  async function scanImageBlob(blob) {
+    if (!blob) return false;
+    if (state.imageScanning) {
+      showToast('Already scanning an image — please wait');
+      return false;
+    }
+    if (state.voiceRecording || state.voiceTranscribing) {
+      showToast('Finish voice capture before scanning an image');
+      return false;
+    }
+    if (!hasPairedStoreKey() && !window.__PLANNER_ALLOW_PAIR_MOCK_FETCH) {
+      showToast('Pair this device first (6-digit code) to scan screenshots');
+      return false;
+    }
+    if (isHeadlessQuarantine() && !window.__PLANNER_ALLOW_PAIR_MOCK_FETCH) {
+      showToast('Image scanning disabled in headless mode');
+      return false;
+    }
+    if (blob.size < 100) {
+      showToast('Image file is too small');
+      return false;
+    }
+
+    state.imageScanning = true;
+    updateScanControlsUi();
+    let ctrl = null;
+    let timer = null;
+    try {
+      const scaled = await downscaleImageForScan(blob);
+      const capInp = document.getElementById('capture-input');
+      const hint = String((capInp ? capInp.value : state.draft.text) || '').trim().slice(0, 240);
+      ctrl = new AbortController();
+      timer = setTimeout(() => ctrl.abort(), 25000);
+      const res = await fetch(CLOUD_URL, {
+        method: 'POST',
+        headers: { 'Content-Type': 'text/plain;charset=UTF-8' },
+        body: JSON.stringify({
+          key: CLOUD_KEY,
+          op: 'scan_image',
+          mime: scaled.mime,
+          imageB64: scaled.imageB64,
+          hint
+        }),
+        signal: ctrl.signal
+      });
+      const data = await res.json().catch(() => null);
+      if (!res.ok || !data?.ok || !data?.planText) {
+        showToast(data?.error || data?.summary || 'Could not extract a plan from this image');
+        return false;
+      }
+      const nextText = String(data.planText || '').trim();
+      state.draft.text = nextText;
+      state.draft.scanNotes = String(data.notes || `Scan: ${nextText}`).trim().slice(0, 1000);
+      state.draft.scanMeta = {
+        kind: data.extracted?.kind || 'verify',
+        amount: data.extracted?.amount || '',
+        counterparty: data.extracted?.counterparty || '',
+        dateHint: data.extracted?.dateHint || '',
+        confidence: data.extracted?.confidence || 'medium',
+        thumbDataUrl: scaled.thumbDataUrl || ''
+      };
+      state.draft.decomposedItems = null;
+      state.draft.decomposedForText = '';
+      if (capInp) {
+        capInp.value = nextText;
+        capInp.style.height = 'auto';
+        capInp.style.height = `${Math.min(116, Math.max(24, capInp.scrollHeight))}px`;
+      }
+      renderLiveAdvisorDrawer();
+      showToast('Scanned — confirm $ amount & date, then tap Plan');
+      return true;
+    } catch {
+      showToast('Could not reach Vision service — check connection');
+      return false;
+    } finally {
+      if (timer) clearTimeout(timer);
+      state.imageScanning = false;
+      updateScanControlsUi();
+    }
   }
 
   function isAudioUploadFile(file) {
@@ -4781,6 +4972,7 @@
     }
 
     const rawVoiceTranscript = String(state.draft.voiceTranscript || '').trim();
+    const rawScanNotes = String(state.draft.scanNotes || '').trim();
     const extraSteps = parseChecklistStepsFromText(state.draft.checklistRaw || '');
     const createdItems = [];
     for (let i = 0; i < itemsToCreate.length; i++) {
@@ -4799,6 +4991,7 @@
           String(p.title || '').trim().toLowerCase() !== rawVoiceTranscript.toLowerCase())
           ? `Voice: ${rawVoiceTranscript}`.slice(0, 1000)
           : '';
+      const effectiveNotes = [draftNotes, rawScanNotes, autoVoiceNote].filter(Boolean).join('\n').slice(0, 1000);
       const item = materializePlannedItem(
         {
           ...p,
@@ -4807,10 +5000,12 @@
         },
         {
           customGroup: itemsToCreate.length === 1 ? state.draft.customGroup || '' : '',
-          notes: draftNotes || autoVoiceNote,
+          notes: effectiveNotes,
           keepCategory: itemsToCreate.length === 1 && Boolean(state.draft.clusterOverride)
         }
       );
+      if (rawScanNotes) item.source = 'image_ingest';
+      else if (rawVoiceTranscript) item.source = 'voice_ingest';
       item.createdAt = Date.now() + i;
       item.updatedAt = Date.now() + i;
       state.reminders.unshift(item);
@@ -5271,6 +5466,7 @@
               dailyScores: state.dailyScores,
               teamRoster: state.teamRoster,
               prayerConfig: state.prayerConfig,
+              notifPrefs: state.notifPrefs,
               learnedRouting: state.learnedRouting || { tokens: {}, updatedAt: 0 },
               updatedAt: state.updatedAt
             }
@@ -5578,6 +5774,27 @@
       return;
     }
 
+    const scanMeta = state.draft.scanMeta;
+    const scanBannerHtml = scanMeta
+      ? `
+      <div class="capture-scan-strip" id="scan-review-banner">
+        <div class="capture-scan-strip-main">
+          ${scanMeta.thumbDataUrl ? `<img class="capture-scan-thumb" src="${esc(scanMeta.thumbDataUrl)}" alt="Scanned image preview">` : ''}
+          <div class="capture-scan-copy">
+            <strong style="font-size:11.5px;color:var(--text-primary)">Scanned Draft — confirm $ amount &amp; date before tapping Plan</strong>
+            <div style="display:flex;align-items:center;gap:4px;flex-wrap:wrap">
+              ${scanMeta.amount ? `<span class="t-pill amt">${esc(scanMeta.amount)}</span>` : ''}
+              ${scanMeta.counterparty ? `<span class="t-pill">${esc(scanMeta.counterparty)}</span>` : ''}
+              ${scanMeta.dateHint ? `<span class="t-pill">${esc(scanMeta.dateHint)}</span>` : ''}
+              <span class="t-pill">${esc(scanMeta.confidence || 'medium')} conf</span>
+            </div>
+          </div>
+        </div>
+        <button type="button" class="mini-chip" data-clear-scan-draft="1" aria-label="Clear scanned draft">Clear ✕</button>
+      </div>
+    `
+      : '';
+
     if (items.length > 1) {
       const excluded = state.draft.excludedMultiIdx || {};
       const visibleEntries = items
@@ -5591,6 +5808,7 @@
       drawer.hidden = false;
       drawer.innerHTML = `
         <div class="adv-preview-col">
+          ${scanBannerHtml}
           <div class="adv-preview-head">
             <span class="adv-preview-title">Detected ${visibleEntries.length} plan${visibleEntries.length === 1 ? '' : 's'} from text</span>
             <div class="adv-chip-row">
@@ -5652,6 +5870,7 @@
     drawer.hidden = false;
     drawer.innerHTML = `
       <div class="adv-preview-col">
+        ${scanBannerHtml}
         <div class="adv-preview-head">
           <span class="adv-preview-title">${esc(it.title)}</span>
           <button type="button" class="mini-chip" id="btn-advisor-open-details">Notes &amp; Steps…</button>
@@ -6792,6 +7011,8 @@
         })
         .join('');
 
+      const todayScoreRec = getDayRecord(baseIso, false);
+      const closedToday = Number(todayScoreRec?.closedAt || 0) > 0;
       const summaryHtml = `
         <div class="day-architect-summary">
           <div class="day-summary-metrics">
@@ -6803,9 +7024,14 @@
               Fajr ${esc(pSched.fajr.time24)} · Dohor ${esc(pSched.dhuhr.time24)} · Maghrib ${esc(pSched.maghrib.time24)} · Focus budget 4h
             </div>
           </div>
-          <div style="display:flex;flex-direction:column;align-items:flex-end;gap:4px">
-            <div style="font-size:10.5px;font-weight:700;color:var(--text-secondary)" class="tabular">${loadPct}% daily load</div>
-            <div class="day-load-meter"><div class="day-load-meter-fill ${loadClass}" style="width:${loadPct}%"></div></div>
+          <div style="display:flex;align-items:center;gap:10px;flex-wrap:wrap">
+            <button type="button" class="mini-chip ${closedToday ? 'active' : ''}" data-open-evening-close="1" aria-label="Open 60-Second Evening Close">
+              ${closedToday ? '✓ Closed' : '🌙 Evening Close'}
+            </button>
+            <div style="display:flex;flex-direction:column;align-items:flex-end;gap:4px">
+              <div style="font-size:10.5px;font-weight:700;color:var(--text-secondary)" class="tabular">${loadPct}% daily load</div>
+              <div class="day-load-meter"><div class="day-load-meter-fill ${loadClass}" style="width:${loadPct}%"></div></div>
+            </div>
           </div>
         </div>
       `;
@@ -7548,7 +7774,8 @@
               Start <strong>50%</strong> · Do's <strong style="color:var(--emerald)">+${sc.doEarned}%</strong> · Don'ts <strong style="color:var(--crimson)">-${sc.dontLost}%</strong> (${sc.dontKept}% kept)
             </span>
           </div>
-          <div style="display:flex;align-items:center;gap:5px">
+          <div style="display:flex;align-items:center;gap:5px;flex-wrap:wrap">
+            <button type="button" class="mini-chip active" data-open-evening-close="1" aria-label="Open 60-Second Evening Close">🌙 Evening Close</button>
             <button type="button" class="mini-chip" id="btn-score-today">Today (${todayIso()})</button>
             <button type="button" class="mini-chip" id="btn-score-reset">Reset to 50%</button>
           </div>
@@ -9179,11 +9406,13 @@
       'https://raw.githubusercontent.com/HusseinBdeir/planner/main/assets/Voice-to-Plan.shortcut';
     const externalShortcutUrl =
       'https://raw.githubusercontent.com/HusseinBdeir/planner/main/assets/Text-to-Plan.shortcut';
+    const externalScreenshotShortcutUrl =
+      'https://raw.githubusercontent.com/HusseinBdeir/planner/main/assets/Screenshot-to-Plan.shortcut';
 
     titleWrap.innerHTML = `
       <div>
-        <strong style="font-size:15px">Voice, Text &amp; Siri Automation</strong>
-        <div style="font-size:11px;color:var(--text-muted)">Speak a voice note, send a WhatsApp forward, or trigger the iPhone Action Button directly into Planner</div>
+        <strong style="font-size:15px">Voice, Scan, Text &amp; Siri Automation</strong>
+        <div style="font-size:11px;color:var(--text-muted)">Speak a voice note, scan a Whish/WhatsApp screenshot, or trigger the iPhone Action Button directly into Planner</div>
       </div>
     `;
 
@@ -9191,7 +9420,7 @@
       <div class="text-setup-card">
         <div style="font-size:12.5px;font-weight:700;color:var(--text-primary)">1. Scoped Write-Only Capture Token</div>
         <div style="font-size:11.5px;color:var(--text-secondary)">
-          Powers <strong>Voice to Plan</strong> (Workers AI Whisper, bilingual EN + Lebanese Arabic), <strong>Text to Plan</strong>, <strong>Siri</strong>, and the <strong>Action Button</strong>. Tokens can only file plans and can be revoked anytime.
+          Powers <strong>Voice to Plan</strong> (Workers AI Whisper, EN + Lebanese Arabic), <strong>Screenshot to Plan</strong> (Workers AI Vision with 1-tap confirm), <strong>Text to Plan</strong>, <strong>Siri</strong>, and the <strong>Action Button</strong>. Tokens can only file plans and can be revoked anytime.
         </div>
         ${
           !paired
@@ -9241,15 +9470,21 @@
       </div>
 
       <div class="text-setup-card">
-        <div style="font-size:12.5px;font-weight:700;color:var(--text-primary)">2. Voice Note Upload &amp; Apple Shortcuts</div>
+        <div style="font-size:12.5px;font-weight:700;color:var(--text-primary)">2. Voice, Receipt Scan &amp; Apple Shortcuts</div>
         <div style="font-size:11.5px;color:var(--text-secondary)">
-          Tap the <strong>Mic</strong> inside the composer bar for live speech, import a recorded audio clip (including WhatsApp voice notes), or launch an iPhone Shortcut.
+          Tap the <strong>Camera</strong> or <strong>Mic</strong> inside the composer bar, paste any screenshot or voice note, or launch an iPhone Share Sheet Shortcut.
         </div>
         <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap">
+          <button type="button" class="np-btn-secondary" id="btn-import-image-scan" data-text-act="import-image-file">
+            Scan Receipt / Screenshot
+          </button>
           <button type="button" class="np-btn-secondary" id="btn-import-audio-note" data-text-act="import-audio-file">
             Import Audio Note (.m4a / .ogg)
           </button>
-          <a class="np-btn-primary" href="shortcuts://run-shortcut?name=Voice%20to%20Plan" style="text-decoration:none;display:inline-flex;align-items:center">
+          <a class="np-btn-primary" href="shortcuts://run-shortcut?name=Screenshot%20to%20Plan" style="text-decoration:none;display:inline-flex;align-items:center">
+            Run "Screenshot to Plan"
+          </a>
+          <a class="np-btn-secondary" href="shortcuts://run-shortcut?name=Voice%20to%20Plan" style="text-decoration:none;display:inline-flex;align-items:center">
             Run "Voice to Plan"
           </a>
           <a class="np-btn-secondary" href="shortcuts://run-shortcut?name=Text%20to%20Plan" style="text-decoration:none;display:inline-flex;align-items:center">
@@ -9267,6 +9502,14 @@
               Opens in Safari so iOS Shortcuts imports cleanly without disrupting the Home Screen app. Paste your token when prompted.
             </div>
             <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap">
+              <a
+                class="mini-chip active"
+                id="lnk-download-screenshot-shortcut"
+                href="${externalScreenshotShortcutUrl}"
+                target="_blank"
+                rel="noopener external"
+                style="text-decoration:none"
+              >Install Screenshot to Plan (Safari)</a>
               <a
                 class="mini-chip active"
                 id="lnk-download-voice-shortcut"
@@ -9291,6 +9534,229 @@
         }
       </div>
     `;
+  }
+
+  function getTomorrowPinnedOutcomes(tomorrowIso) {
+    return state.reminders.filter(
+      (r) =>
+        !r.deleted &&
+        !r.completed &&
+        r.isFocusOutcome &&
+        (r.planDate === tomorrowIso || r.horizon === 'tomorrow')
+    );
+  }
+
+  function renderEveningCloseSheetBody() {
+    const titleWrap = document.getElementById('sheet-title-wrap');
+    const body = document.getElementById('sheet-body');
+    if (!titleWrap || !body) return;
+
+    const now = Date.now();
+    const today = todayIso();
+    const tomorrow = shiftIsoDate(today, 1);
+    const prefs = normalizeNotifPrefs(state.notifPrefs);
+    const pCfg = normalizePrayerConfig(state.prayerConfig);
+    const pToday = computeShiaPrayerTimesForDate(today, pCfg);
+    const maghribOffset = Number(prefs.eveningMaghribOffsetMin || 30);
+    const maghribTriggerTs = Number(pToday?.maghrib?.epochMs || 0)
+      ? Number(pToday.maghrib.epochMs) + maghribOffset * 60000
+      : 0;
+    const maghribTargetTime = maghribTriggerTs
+      ? new Date(maghribTriggerTs).toTimeString().slice(0, 5)
+      : `${String(prefs.eveningHour).padStart(2, '0')}:00`;
+
+    const rec = getDayRecord(today, false);
+    const sc = computeDayScore(today);
+    const closedTimeStr = rec.closedAt
+      ? new Date(rec.closedAt).toTimeString().slice(0, 5)
+      : '';
+
+    const completedTodayCount = state.reminders.filter((r) => {
+      if (r.deleted || !r.completed) return false;
+      const doneIso = toIsoLocal(r.completedAt || r.updatedAt || 0);
+      return doneIso === today || r.planDate === today;
+    }).length;
+
+    const pinnedTomorrow = getTomorrowPinnedOutcomes(tomorrow);
+    const pinnedIds = new Set(pinnedTomorrow.map((r) => r.id));
+
+    const tmrwCandidates = state.reminders
+      .filter((r) => {
+        if (r.deleted || r.completed) return false;
+        const h = r.horizon || '';
+        return (
+          r.planDate === tomorrow ||
+          h === 'tomorrow' ||
+          r.planDate === today ||
+          h === 'today' ||
+          isCarriedOverItem(r, now) ||
+          pinnedIds.has(r.id)
+        );
+      })
+      .sort((a, b) => {
+        const aPin = pinnedIds.has(a.id) ? 1 : 0;
+        const bPin = pinnedIds.has(b.id) ? 1 : 0;
+        if (aPin !== bPin) return bPin - aPin;
+        const aTmrw = a.planDate === tomorrow || a.horizon === 'tomorrow' ? 1 : 0;
+        const bTmrw = b.planDate === tomorrow || b.horizon === 'tomorrow' ? 1 : 0;
+        if (aTmrw !== bTmrw) return bTmrw - aTmrw;
+        const aFocus = a.isFocusOutcome ? 1 : 0;
+        const bFocus = b.isFocusOutcome ? 1 : 0;
+        if (aFocus !== bFocus) return bFocus - aFocus;
+        return Number(b.updatedAt || b.createdAt || 0) - Number(a.updatedAt || a.createdAt || 0);
+      })
+      .slice(0, 10);
+
+    const scheduleHours = [17, 18, 19, 20, 21, 22, 23];
+
+    titleWrap.innerHTML = `
+      <div>
+        <strong style="font-size:15px">🌙 60-Second Evening Close (${esc(today)})</strong>
+        <div style="font-size:11px;color:var(--text-muted)">
+          Log today's 100% Discipline Score &amp; pin up to 3 Top Outcomes for tomorrow · ${completedTodayCount} completed today${
+            closedTimeStr ? ` · Closed at ${esc(closedTimeStr)}` : ''
+          }
+        </div>
+      </div>
+    `;
+
+    body.innerHTML = `
+      <div class="ec-sheet-card">
+        <div class="ec-schedule-bar">
+          <div>
+            <div style="font-size:12.5px;font-weight:800;color:var(--brass-bright)">🔔 Evening Trigger Schedule</div>
+            <div style="font-size:11px;color:var(--text-muted)">
+              ${
+                prefs.eveningMode === 'fixed'
+                  ? `Fires at fixed ${String(prefs.eveningHour).padStart(2, '0')}:00 local time`
+                  : `Fires at Maghrib + ${maghribOffset}m (${esc(pToday?.maghrib?.time24 || 'sunset')}, triggers ${esc(maghribTargetTime)})`
+              }
+            </div>
+          </div>
+          <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap">
+            <button type="button" class="mini-chip ${prefs.eveningMode !== 'fixed' ? 'active' : ''}" data-ec-mode="maghrib">🌙 Maghrib + ${maghribOffset}m</button>
+            <button type="button" class="mini-chip ${prefs.eveningMode === 'fixed' ? 'active' : ''}" data-ec-mode="fixed">🕒 Fixed</button>
+            ${
+              prefs.eveningMode === 'fixed'
+                ? `<select id="ec-evening-hour-sel" class="ec-schedule-select" aria-label="Evening Close fixed hour">
+                    ${scheduleHours
+                      .map(
+                        (hr) =>
+                          `<option value="${hr}" ${Number(prefs.eveningHour) === hr ? 'selected' : ''}>${String(hr).padStart(2, '0')}:00</option>`
+                      )
+                      .join('')}
+                  </select>`
+                : ''
+            }
+          </div>
+        </div>
+      </div>
+
+      <div class="ec-sheet-card" style="margin-top:10px">
+        <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap">
+          <div style="font-size:13px;font-weight:800">🛡️ Today's 100% Discipline Score</div>
+          <div class="tabular" style="font-size:16px;font-weight:900;color:${
+            sc.total >= 80 ? 'var(--emerald)' : sc.total >= 50 ? 'var(--brass-bright)' : 'var(--crimson)'
+          }">${sc.total}% <span style="font-size:11px;font-weight:600;color:var(--text-muted)">(50% + ${sc.doEarned}% Do - ${sc.dontLost}% Slip)</span></div>
+        </div>
+        <div class="score-two-col" style="margin-top:4px">
+          <div class="habit-col-box">
+            <div style="display:flex;justify-content:space-between;align-items:center;gap:6px;font-size:12px;font-weight:800;color:var(--emerald)">
+              <span>✅ 5 Daily Do's</span>
+              <span class="tabular">+${sc.doEarned}% / 50%</span>
+            </div>
+            ${DAILY_DOS.map((d) => {
+              const val = rec.dos?.[d.id] || 'none';
+              return `
+                <div class="habit-compact-row">
+                  <div style="font-size:12.5px;font-weight:700">${d.icon} ${esc(d.short || d.label)}</div>
+                  <div class="habit-seg-btns">
+                    <button type="button" class="h-seg-btn ${val === 'none' ? 'active-amber' : ''}" data-ec-habit="do:${d.id}:none">0%</button>
+                    <button type="button" class="h-seg-btn ${val === 'half' ? 'active-amber' : ''}" data-ec-habit="do:${d.id}:half">+5%</button>
+                    <button type="button" class="h-seg-btn ${val === 'full' ? 'active-emerald' : ''}" data-ec-habit="do:${d.id}:full">+10%</button>
+                  </div>
+                </div>
+              `;
+            }).join('')}
+          </div>
+          <div class="habit-col-box">
+            <div style="display:flex;justify-content:space-between;align-items:center;gap:6px;font-size:12px;font-weight:800;color:var(--crimson)">
+              <span>🛡️ 5 Daily Don'ts</span>
+              <span class="tabular">${sc.dontKept}% / 50%</span>
+            </div>
+            ${DAILY_DONTS.map((dn) => {
+              const val = rec.donts?.[dn.id] || 'intact';
+              return `
+                <div class="habit-compact-row">
+                  <div style="font-size:12.5px;font-weight:700">${dn.icon} ${esc(dn.short || dn.label)}</div>
+                  <div class="habit-seg-btns">
+                    <button type="button" class="h-seg-btn ${val === 'intact' ? 'active-emerald' : ''}" data-ec-habit="dont:${dn.id}:intact">Kept</button>
+                    <button type="button" class="h-seg-btn ${val === 'half' ? 'active-amber' : ''}" data-ec-habit="dont:${dn.id}:half">-5%</button>
+                    <button type="button" class="h-seg-btn ${val === 'slip' ? 'active-crimson' : ''}" data-ec-habit="dont:${dn.id}:slip">-10%</button>
+                  </div>
+                </div>
+              `;
+            }).join('')}
+          </div>
+        </div>
+      </div>
+
+      <div class="ec-sheet-card" style="margin-top:10px">
+        <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap">
+          <div>
+            <div style="font-size:13px;font-weight:800">★ Pin Tomorrow Top Outcomes (${pinnedTomorrow.length} / 3)</div>
+            <div style="font-size:11px;color:var(--text-muted)">Pick only your top 1-3 outcomes for tomorrow (${esc(tomorrow)}). Park anything non-urgent to Week — never bulk-dump carried-over tasks.</div>
+          </div>
+        </div>
+        ${
+          tmrwCandidates.length > 0
+            ? `<div style="display:flex;flex-direction:column;gap:6px;margin-top:4px">
+                ${tmrwCandidates
+                  .map((r) => {
+                    const isPinned = pinnedIds.has(r.id);
+                    const whereTag =
+                      r.planDate === tomorrow || r.horizon === 'tomorrow'
+                        ? 'Tmrw'
+                        : isCarriedOverItem(r, now)
+                        ? 'Carried'
+                        : 'Today';
+                    return `
+                      <div class="ec-tmrw-row ${isPinned ? 'is-pinned' : ''}">
+                        <div style="display:flex;align-items:center;gap:6px;min-width:0;flex:1">
+                          <span class="mini-chip">${whereTag}</span>
+                          <span class="ec-tmrw-title">${esc(r.title)}</span>
+                        </div>
+                        <div style="display:flex;align-items:center;gap:5px;flex-shrink:0">
+                          <button type="button" class="ec-pin-btn ${isPinned ? 'active' : ''}" data-ec-pin-tmrw="${esc(r.id)}">${
+                            isPinned ? '★ Top Outcome' : '☆ Pin Tmrw'
+                          }</button>
+                          <button type="button" class="ec-pin-btn" data-ec-defer-week="${esc(r.id)}">Week</button>
+                        </div>
+                      </div>
+                    `;
+                  })
+                  .join('')}
+              </div>`
+            : `<div style="font-size:11.5px;color:var(--text-muted)">No open Today or Tomorrow candidates — tomorrow is clean!</div>`
+        }
+      </div>
+
+      <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;margin-top:12px">
+        <button type="button" class="t-act-btn primary" data-ec-complete="1">✓ Complete Evening Close (${sc.total}% · ${pinnedTomorrow.length}/3 Outcomes)</button>
+        <button type="button" class="t-act-btn" data-ec-open-score="1">🛡️ Full 100% Score View</button>
+      </div>
+    `;
+  }
+
+  function openEveningCloseSheet() {
+    state.openClusterSheetId = '';
+    state.openTaskWorkbenchId = '';
+    state.openSheetKind = 'evening_close';
+    document.getElementById('sheet-dialog')?.classList.remove('is-composer-sheet');
+    const backdrop = document.getElementById('sheet-backdrop');
+    if (!backdrop) return;
+    renderEveningCloseSheetBody();
+    backdrop.hidden = false;
   }
 
   function openTextAutomationSheet() {
@@ -9438,7 +9904,11 @@
         id: 'score',
         icon: '🛡️',
         title: `Daily 100% Discipline Scorecard & Briefs`,
-        sub: `08:00 Morning Executive & Prayer Brief + 21:00 Evening 100% Score Check-In`,
+        sub: `${String(prefs.morningHour).padStart(2, '0')}:00 Morning Brief + ${
+          prefs.eveningMode === 'fixed'
+            ? `${String(prefs.eveningHour).padStart(2, '0')}:00 Evening Close`
+            : `Maghrib + ${prefs.eveningMaghribOffsetMin}m Evening Close`
+        }`,
         enabled: prefs.enabled && prefs.score
       }
     ];
@@ -9476,7 +9946,12 @@
               <div style="font-size:13px;font-weight:800">${ch.icon} ${esc(ch.title)}</div>
               <div style="font-size:11px;color:var(--text-muted)">${esc(ch.sub)}</div>
             </div>
-            <div style="display:flex;align-items:center;gap:6px;flex-shrink:0">
+            <div style="display:flex;align-items:center;gap:6px;flex-shrink:0;flex-wrap:wrap">
+              ${
+                ch.id === 'score'
+                  ? `<button type="button" class="mini-chip active" data-open-evening-close="1">🌙 Evening Close</button>`
+                  : ''
+              }
               <button type="button" class="mini-chip ${ch.enabled ? 'active' : ''}" data-notif-toggle="${ch.id}">
                 ${ch.enabled ? '🔔 ON' : '🔕 OFF'}
               </button>
@@ -10139,6 +10614,20 @@
       if (inp) inp.value = '';
     });
 
+    document.getElementById('btn-image-capture')?.addEventListener('click', () => {
+      if (state.imageScanning) return;
+      document.getElementById('capture-image-file')?.click();
+    });
+
+    document.getElementById('capture-image-file')?.addEventListener('change', async (e) => {
+      const inp = e.target;
+      const file = inp?.files?.[0];
+      if (file) {
+        await scanImageBlob(file, file.type);
+      }
+      if (inp) inp.value = '';
+    });
+
     // Capture Bar input & submit
     const capInp = document.getElementById('capture-input');
     const capShell = document.getElementById('capture-input-shell');
@@ -10202,6 +10691,12 @@
 
     capShell?.addEventListener('paste', (e) => {
       const files = Array.from(e.clipboardData?.files || []);
+      const imgFile = files.find(isImageUploadFile);
+      if (imgFile) {
+        e.preventDefault();
+        scanImageBlob(imgFile, imgFile.type);
+        return;
+      }
       const audioFile = files.find(isAudioUploadFile);
       if (audioFile) {
         e.preventDefault();
@@ -10217,6 +10712,12 @@
 
     capShell?.addEventListener('drop', (e) => {
       const files = Array.from(e.dataTransfer?.files || []);
+      const imgFile = files.find(isImageUploadFile);
+      if (imgFile) {
+        e.preventDefault();
+        scanImageBlob(imgFile, imgFile.type);
+        return;
+      }
       const audioFile = files.find(isAudioUploadFile);
       if (audioFile) {
         e.preventDefault();
@@ -10234,6 +10735,8 @@
         state.draft.excludedMultiIdx = {};
         state.draft.keepTodayOverride = false;
         state.draft.voiceTranscript = '';
+        state.draft.scanNotes = '';
+        state.draft.scanMeta = null;
       }
       syncCapHeight();
       renderLiveAdvisorDrawer();
@@ -10303,6 +10806,10 @@
       if (e.target.closest('[data-keep-today]')) {
         state.draft.keepTodayOverride = true;
         renderLiveAdvisorDrawer();
+        return;
+      }
+      if (e.target.closest('[data-clear-scan-draft]')) {
+        clearScannedDraft();
         return;
       }
       if (e.target.closest('[data-hand-to-theo]')) {
@@ -10720,6 +11227,11 @@
     // Delegated clicks inside Main Stage & Slide-Up Sheet
     const handleTaskInteraction = (e) => {
       if (handlePrayerControlClick(e)) return;
+
+      if (e.target.closest('[data-open-evening-close]')) {
+        openEveningCloseSheet();
+        return;
+      }
 
       const openPrayerTrigger = e.target.closest('[data-open-prayer]');
       if (openPrayerTrigger) {
@@ -11540,15 +12052,117 @@
         openNotificationCenterSheet(true);
         return;
       }
+      if (e.target.closest('[data-open-evening-close]')) {
+        openEveningCloseSheet();
+        return;
+      }
+      const ecModeBtn = e.target.closest('[data-ec-mode]');
+      if (ecModeBtn) {
+        const mode = ecModeBtn.getAttribute('data-ec-mode') === 'fixed' ? 'fixed' : 'maghrib';
+        state.notifPrefs = normalizeNotifPrefs({
+          ...state.notifPrefs,
+          eveningMode: mode,
+          updatedAt: Date.now()
+        });
+        saveLocalState();
+        renderEveningCloseSheetBody();
+        syncAll().catch(() => {});
+        return;
+      }
+      const ecHabitBtn = e.target.closest('[data-ec-habit]');
+      if (ecHabitBtn) {
+        const parts = String(ecHabitBtn.getAttribute('data-ec-habit') || '').split(':');
+        if (parts.length === 3) {
+          setHabitState(parts[0], parts[1], parts[2], todayIso());
+          if (state.openSheetKind === 'evening_close') {
+            renderEveningCloseSheetBody();
+          }
+        }
+        return;
+      }
+      const ecPinBtn = e.target.closest('[data-ec-pin-tmrw]');
+      if (ecPinBtn) {
+        const rId = ecPinBtn.getAttribute('data-ec-pin-tmrw') || '';
+        const item = state.reminders.find((r) => r.id === rId);
+        if (item) {
+          const tomorrow = shiftIsoDate(todayIso(), 1);
+          const alreadyPinnedTomorrow =
+            Boolean(item.isFocusOutcome) &&
+            (item.planDate === tomorrow || item.horizon === 'tomorrow');
+          if (alreadyPinnedTomorrow) {
+            item.isFocusOutcome = false;
+          } else {
+            const existingPinned = getTomorrowPinnedOutcomes(tomorrow);
+            if (existingPinned.length >= 3) {
+              showToast('Max 3 Tomorrow Top Outcomes — unpin one first or move extra items to Week.');
+              return;
+            }
+            item.planDate = tomorrow;
+            item.horizon = 'tomorrow';
+            item.isFocusOutcome = true;
+          }
+          item.updatedAt = Date.now();
+          saveLocalState();
+          renderAll();
+          renderEveningCloseSheetBody();
+          syncAll().catch(() => {});
+        }
+        return;
+      }
+      const ecWeekBtn = e.target.closest('[data-ec-defer-week]');
+      if (ecWeekBtn) {
+        const rId = ecWeekBtn.getAttribute('data-ec-defer-week') || '';
+        const item = state.reminders.find((r) => r.id === rId);
+        if (item) {
+          item.horizon = 'week';
+          item.planDate = shiftIsoDate(todayIso(), 3);
+          item.isFocusOutcome = false;
+          item.updatedAt = Date.now();
+          saveLocalState();
+          renderAll();
+          renderEveningCloseSheetBody();
+          syncAll().catch(() => {});
+        }
+        return;
+      }
+      if (e.target.closest('[data-ec-complete]')) {
+        const today = todayIso();
+        const tomorrow = shiftIsoDate(today, 1);
+        const rec = getDayRecord(today, true);
+        rec.closedAt = Date.now();
+        rec.updatedAt = Date.now();
+        state.dailyScores[today] = normalizeDayScoreRecord(rec, today);
+        const sc = computeDayScore(today);
+        const pinnedCount = getTomorrowPinnedOutcomes(tomorrow).length;
+        markNotificationsChecked(
+          (n) => n && (n.openEveningClose || String(n.tag || '').startsWith('cmd-evening-'))
+        );
+        saveLocalState();
+        closeActiveSheet();
+        renderAll();
+        syncAll().catch(() => {});
+        showToast(`✓ Evening Close saved (${sc.total}% · ${pinnedCount}/3 Tomorrow Top Outcomes)`);
+        return;
+      }
+      if (e.target.closest('[data-ec-open-score]')) {
+        closeActiveSheet();
+        state.activeTab = 'score';
+        state.scoreDate = todayIso();
+        renderAll();
+        return;
+      }
+
       const nToggle = e.target.closest('[data-notif-toggle]');
       if (nToggle) {
         const ch = nToggle.getAttribute('data-notif-toggle');
         if (ch === 'prayers') {
           const nextP = !(state.notifPrefs.prayers !== false && state.prayerConfig.enabled !== false);
           state.notifPrefs.prayers = nextP;
+          state.notifPrefs.updatedAt = Date.now();
           updatePrayerConfig({ enabled: nextP });
         } else if (ch && ch in state.notifPrefs) {
           state.notifPrefs[ch] = !state.notifPrefs[ch];
+          state.notifPrefs.updatedAt = Date.now();
           if (ch === 'chime') {
             state.prayerConfig.chime = state.notifPrefs.chime;
             if (state.notifPrefs.chime) playTaskChime();
@@ -11591,6 +12205,11 @@
         if (tAct === 'import-audio-file') {
           closeActiveSheet();
           document.getElementById('capture-audio-file')?.click();
+          return;
+        }
+        if (tAct === 'import-image-file') {
+          closeActiveSheet();
+          document.getElementById('capture-image-file')?.click();
           return;
         }
         if (tAct === 'toggle-shortcut-drawer') {
@@ -11769,6 +12388,21 @@
       }
 
       handleTaskInteraction(e);
+    });
+
+    document.getElementById('sheet-body')?.addEventListener('change', (e) => {
+      const sel = e.target?.closest?.('#ec-evening-hour-sel');
+      if (!sel) return;
+      const hr = Math.max(17, Math.min(23, Math.round(Number(sel.value || 21))));
+      state.notifPrefs = normalizeNotifPrefs({
+        ...state.notifPrefs,
+        eveningMode: 'fixed',
+        eveningHour: hr,
+        updatedAt: Date.now()
+      });
+      saveLocalState();
+      renderEveningCloseSheetBody();
+      syncAll().catch(() => {});
     });
 
     // Dedicated New Plan Composer interactions inside #sheet-body
@@ -12087,7 +12721,16 @@
     const data = raw && typeof raw.data === 'object' ? raw.data : raw;
     if (!data || typeof data !== 'object') return false;
     const checkedTag = String(raw?.checkedTag || data.checkedTag || data.tag || data.id || '').trim();
-    if (data.openPrayer || data.tab === 'prayers' || data.tab === 'prayer') {
+    const shouldOpenEveningClose = Boolean(
+      data.openEveningClose || checkedTag.startsWith('cmd-evening-')
+    );
+    if (shouldOpenEveningClose) {
+      state.activeTab = 'score';
+      state.scoreDate = todayIso();
+      markNotificationsChecked(
+        (n) => n && (n.openEveningClose || String(n.tag || '').startsWith('cmd-evening-') || (checkedTag && (n.tag === checkedTag || n.id === checkedTag)))
+      );
+    } else if (data.openPrayer || data.tab === 'prayers' || data.tab === 'prayer') {
       state.activeTab = 'prayers';
       markNotificationsChecked((n) => n && (n.openPrayer || n.tab === 'prayers' || (checkedTag && (n.tag === checkedTag || n.id === checkedTag))));
     } else if (data.tab) {
@@ -12102,6 +12745,9 @@
       markNotificationsChecked((n) => n && (n.tag === checkedTag || n.id === checkedTag));
     }
     renderAll();
+    if (shouldOpenEveningClose) {
+      openEveningCloseSheet();
+    }
     if (data.taskId) {
       setTimeout(() => {
         const el = document.querySelector(`[data-row-id="${CSS.escape(String(data.taskId))}"]`);
@@ -12163,7 +12809,7 @@
         }
       });
       navigator.serviceWorker
-        .register('./sw.js?v=38', { updateViaCache: 'none' })
+        .register('./sw.js?v=39', { updateViaCache: 'none' })
         .then(async (reg) => {
           reg.update().catch(() => {});
           if (reg.waiting) reg.waiting.postMessage({ type: 'SKIP_WAITING' });
@@ -12211,6 +12857,7 @@
     seedUncheckedDueNotifications();
 
     const initTab = params.get('tab');
+    const closeParam = params.get('close');
     const navTaskId = params.get('taskId') || params.get('rem');
     const prayerParam = params.get('prayer');
     const ingestParam = params.get('ingest') || params.get('text') || '';
@@ -12225,6 +12872,12 @@
     if (prayerParam === '1') {
       state.activeTab = 'prayers';
       markNotificationsChecked((n) => n && (n.openPrayer || n.tab === 'prayers'));
+    } else if (closeParam === '1') {
+      state.activeTab = 'score';
+      state.scoreDate = todayIso();
+      markNotificationsChecked(
+        (n) => n && (n.openEveningClose || String(n.tag || '').startsWith('cmd-evening-'))
+      );
     } else if (pendingIngestText) {
       state.activeTab = 'planning';
     } else if (initTab) {
@@ -12236,7 +12889,7 @@
       state.expandedRowId = navTaskId;
       markNotificationsChecked((n) => n && n.taskId === navTaskId);
     }
-    if (initTab || navTaskId || prayerParam || ingestParam || shareTitle || shareUrl) {
+    if (initTab || closeParam || navTaskId || prayerParam || ingestParam || shareTitle || shareUrl) {
       try {
         history.replaceState(null, '', window.location.pathname + (window.location.hash || ''));
       } catch {}
@@ -12305,6 +12958,9 @@
       await addTaskFromDraft(false);
     } else {
       renderAll();
+      if (closeParam === '1') {
+        openEveningCloseSheet();
+      }
     }
 
     await syncNotificationsWithSwCache();

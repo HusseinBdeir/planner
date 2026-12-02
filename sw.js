@@ -1,20 +1,20 @@
-/* Planner: Standalone Executive & Personal PWA for Planning, Tasks, Delegation, 100% Score & Shia Prayer Times (Service Worker v38) */
-const CACHE_NAME = 'bhf-planner-v38';
+/* Planner: Standalone Executive & Personal PWA for Planning, Tasks, Delegation, 100% Score & Shia Prayer Times (Service Worker v39) */
+const CACHE_NAME = 'bhf-planner-v39';
 const NAV_CACHE = 'theo-cmd-nav-handoff-v1';
 const PENDING_NAV_URL = './__theo_cmd_pending_nav.json';
 const UNREAD_NOTIFS_URL = './__theo_cmd_unread_notifs.json';
 const APP_SHELL = [
   './',
   './index.html',
-  './css/command.css?v=38',
-  './js/endpoints.js?v=38',
-  './js/planner_engine.js?v=38',
-  './js/app.js?v=38',
-  './manifest.json?v=38',
-  './icon.svg?v=38',
-  './icon-180.png?v=38',
-  './icon-192.png?v=38',
-  './icon-512.png?v=38'
+  './css/command.css?v=39',
+  './js/endpoints.js?v=39',
+  './js/planner_engine.js?v=39',
+  './js/app.js?v=39',
+  './manifest.json?v=39',
+  './icon.svg?v=39',
+  './icon-180.png?v=39',
+  './icon-192.png?v=39',
+  './icon-512.png?v=39'
 ];
 
 self.addEventListener('install', (event) => {
@@ -56,15 +56,24 @@ function buildCmdDeepLink(d) {
       d.tab === 'prayer' ||
       (d.tag && String(d.tag).includes('prayer'))
   );
+  const openEveningClose = Boolean(
+    d.openEveningClose ||
+      (d.url && String(d.url).includes('close=1')) ||
+      (d.tag && String(d.tag).startsWith('cmd-evening-'))
+  );
   const taskId = String(d.taskId || d.reminderId || '').trim();
   const normalizedTab = openPrayer
     ? 'prayers'
-    : normalizeCmdTab(d.tab) || (taskId ? 'tasks' : 'planning');
+    : openEveningClose
+      ? 'score'
+      : normalizeCmdTab(d.tab) || (taskId ? 'tasks' : 'planning');
 
   let url = d.url && d.url !== './' ? String(d.url) : '';
   if (!url || url.includes('?prayer=1') || url.includes('tab=discipline')) {
     if (openPrayer) {
       url = './?tab=prayers';
+    } else if (openEveningClose) {
+      url = './?tab=score&close=1';
     } else if (taskId) {
       url = `./?tab=${encodeURIComponent(normalizedTab)}&taskId=${encodeURIComponent(taskId)}`;
     } else {
@@ -76,6 +85,7 @@ function buildCmdDeepLink(d) {
     tab: normalizedTab,
     taskId,
     openPrayer,
+    openEveningClose,
     ts: Date.now()
   };
 }
@@ -84,8 +94,8 @@ function buildNotifOptions(d, isRepeat = false) {
   const nav = buildCmdDeepLink(d);
   return {
     body: d.body || 'Tap to open Planner.',
-    icon: './icon-192.png?v=38',
-    badge: './icon-192.png?v=38',
+    icon: './icon-192.png?v=39',
+    badge: './icon-192.png?v=39',
     tag: d.tag || 'theo-cmd-notif',
     renotify: !isRepeat,
     silent: Boolean(isRepeat),
@@ -151,6 +161,7 @@ async function upsertSwUnreadNotif(d, nav) {
     tab: nav.tab || 'planning',
     taskId: nav.taskId || '',
     openPrayer: Boolean(nav.openPrayer),
+    openEveningClose: Boolean(nav.openEveningClose || d.openEveningClose),
     url: nav.url || './',
     ts: Number(d.ts || Date.now()),
     checked: false
@@ -343,7 +354,8 @@ self.addEventListener('notificationclick', (event) => {
           if (
             (clickedTag && (it.tag === clickedTag || it.id === clickedTag)) ||
             (data.taskId && it.taskId === data.taskId) ||
-            (data.openPrayer && it.openPrayer)
+            (data.openPrayer && it.openPrayer) ||
+            (data.openEveningClose && it.openEveningClose)
           ) {
             it.checked = true;
           }

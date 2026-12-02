@@ -10,6 +10,7 @@ REPO_ROOT = os.path.dirname(SCRIPTS_DIR)
 ASSETS_DIR = os.path.join(REPO_ROOT, "assets")
 TEXT_SHORTCUT_OUT = os.path.join(ASSETS_DIR, "Text-to-Plan.shortcut")
 VOICE_SHORTCUT_OUT = os.path.join(ASSETS_DIR, "Voice-to-Plan.shortcut")
+SCREENSHOT_SHORTCUT_OUT = os.path.join(ASSETS_DIR, "Screenshot-to-Plan.shortcut")
 STORE_URL = "https://theo-edge-relay.husseinbdeir.workers.dev/store"
 
 
@@ -360,9 +361,292 @@ def build_voice_shortcut():
     sign_and_save(wf, "Voice to Plan", VOICE_SHORTCUT_OUT)
 
 
+def build_screenshot_shortcut():
+    u_token_txt = "E10A2B3C-4D5E-4F6A-8B7C-9D0E1F2A3B5D"  # secret-scan: allow
+    u_resize = "E20B3C4D-5E6F-4A7B-9C8D-0E1F2A3B5D6E"
+    u_convert = "E30C4D5E-6F7A-4B8C-AD9E-1F2A3B5D6E7F"
+    u_b64 = "E40D5E6F-7A8B-4C9D-BE0F-2A3B5D6E7F8A"
+    u_scan = "E50E6F7A-8B9C-4D0E-9F1A-3B5D6E7F8A9B"
+    u_plan_txt = "E60F7A8B-9C0D-4E1F-8A2B-5D6E7F8A9B0C"
+    u_notes = "E70A8B9C-0D1E-4F2A-9B3C-6E7F8A9B0C1D"
+    u_confirm = "E80B9C0D-1E2F-4A3B-8C4D-7F8A9B0C1D2E"
+    u_commit = "E90C0D1E-2F3A-4B4C-9D5E-8A9B0C1D2E3F"
+    u_sum = "EA0D1E2F-3A4B-4C5D-AE6F-9B0C1D2E3F4A"
+    u_notif = "EB0E2F3A-4B5C-4D6E-BF7A-0C1D2E3F4A5B"
+    ph = "\ufffc"
+
+    wf = {
+        "WFWorkflowClientVersion": "2700.0.4",
+        "WFWorkflowMinimumClientVersion": 900,
+        "WFWorkflowMinimumClientVersionString": "900",
+        "WFWorkflowHasOutputFallback": False,
+        "WFWorkflowIcon": {
+            "WFWorkflowIconStartColor": 4282601983,
+            "WFWorkflowIconGlyphNumber": 59819,
+        },
+        "WFWorkflowImportQuestions": [
+            {
+                "ActionIndex": 1,
+                "Category": "Parameter",
+                "DefaultValue": "",
+                "ParameterKey": "WFTextActionText",
+                "Text": "Paste your scoped Planner capture token from Planner -> Voice / Scan Setup:",
+            }
+        ],
+        "WFWorkflowInputContentItemClasses": [
+            "WFImageContentItem",
+            "WFPhotoMediaContentItem",
+            "WFGenericFileContentItem",
+        ],
+        "WFWorkflowTypes": ["ActionExtension", "NCWidget"],
+        "WFWorkflowActions": [
+            {
+                "WFWorkflowActionIdentifier": "is.workflow.actions.comment",
+                "WFWorkflowActionParameters": {
+                    "WFCommentActionText": "Screenshot to Plan: scans a shared Whish/OMT/wire receipt or WhatsApp screenshot via Workers AI Vision (op: scan_image), prompts you to confirm $ amount & date, then files into Planner (op: ingest_text, source: image_ingest)."
+                },
+            },
+            {
+                "WFWorkflowActionIdentifier": "is.workflow.actions.gettext",
+                "WFWorkflowActionParameters": {
+                    "UUID": u_token_txt,
+                    "WFTextActionText": "",
+                },
+            },
+            {
+                "WFWorkflowActionIdentifier": "is.workflow.actions.image.resize",
+                "WFWorkflowActionParameters": {
+                    "UUID": u_resize,
+                    "WFImageResizeWidth": 1280,
+                    "WFImage": {
+                        "Value": {"Type": "ExtensionInput"},
+                        "WFSerializationType": "WFTextTokenAttachment",
+                    },
+                },
+            },
+            {
+                "WFWorkflowActionIdentifier": "is.workflow.actions.image.convert",
+                "WFWorkflowActionParameters": {
+                    "UUID": u_convert,
+                    "WFImageFormat": "JPEG",
+                    "WFImageCompressionQuality": 0.82,
+                    "WFImagePreserveMetadata": False,
+                    "WFInput": {
+                        "Value": {
+                            "OutputUUID": u_resize,
+                            "OutputName": "Resized Image",
+                            "Type": "ActionOutput",
+                        },
+                        "WFSerializationType": "WFTextTokenAttachment",
+                    },
+                },
+            },
+            {
+                "WFWorkflowActionIdentifier": "is.workflow.actions.base64encode",
+                "WFWorkflowActionParameters": {
+                    "UUID": u_b64,
+                    "WFEncodeMode": "Encode",
+                    "WFBase64LineBreakMode": "None",
+                    "WFInput": {
+                        "Value": {
+                            "OutputUUID": u_convert,
+                            "OutputName": "Converted Image",
+                            "Type": "ActionOutput",
+                        },
+                        "WFSerializationType": "WFTextTokenAttachment",
+                    },
+                },
+            },
+            {
+                "WFWorkflowActionIdentifier": "is.workflow.actions.downloadurl",
+                "WFWorkflowActionParameters": {
+                    "UUID": u_scan,
+                    "WFURL": STORE_URL,
+                    "WFHTTPMethod": "POST",
+                    "WFHTTPBodyType": "Json",
+                    "WFJSONValues": {
+                        "Value": {
+                            "WFDictionaryFieldValueItems": [
+                                json_kv_str("op", plain_str("scan_image")),
+                                json_kv_str(
+                                    "ingestToken",
+                                    token_str(
+                                        ph,
+                                        [
+                                            {
+                                                "OutputUUID": u_token_txt,
+                                                "OutputName": "Text",
+                                                "Type": "ActionOutput",
+                                            }
+                                        ],
+                                    ),
+                                ),
+                                json_kv_str("mime", plain_str("image/jpeg")),
+                                json_kv_str(
+                                    "imageB64",
+                                    token_str(
+                                        ph,
+                                        [
+                                            {
+                                                "OutputUUID": u_b64,
+                                                "OutputName": "Base64 Encoded",
+                                                "Type": "ActionOutput",
+                                            }
+                                        ],
+                                    ),
+                                ),
+                            ]
+                        },
+                        "WFSerializationType": "WFDictionaryFieldValue",
+                    },
+                },
+            },
+            {
+                "WFWorkflowActionIdentifier": "is.workflow.actions.getvalueforkey",
+                "WFWorkflowActionParameters": {
+                    "UUID": u_plan_txt,
+                    "WFDictionaryKey": "planText",
+                    "WFInput": {
+                        "Value": {
+                            "OutputUUID": u_scan,
+                            "OutputName": "Contents of URL",
+                            "Type": "ActionOutput",
+                        },
+                        "WFSerializationType": "WFTextTokenAttachment",
+                    },
+                },
+            },
+            {
+                "WFWorkflowActionIdentifier": "is.workflow.actions.getvalueforkey",
+                "WFWorkflowActionParameters": {
+                    "UUID": u_notes,
+                    "WFDictionaryKey": "notes",
+                    "WFInput": {
+                        "Value": {
+                            "OutputUUID": u_scan,
+                            "OutputName": "Contents of URL",
+                            "Type": "ActionOutput",
+                        },
+                        "WFSerializationType": "WFTextTokenAttachment",
+                    },
+                },
+            },
+            {
+                "WFWorkflowActionIdentifier": "is.workflow.actions.ask",
+                "WFWorkflowActionParameters": {
+                    "UUID": u_confirm,
+                    "WFAskActionPrompt": "Confirm scanned plan ($ amount & date):",
+                    "WFInputType": "Text",
+                    "WFAskActionDefaultAnswer": token_str(
+                        ph,
+                        [
+                            {
+                                "OutputUUID": u_plan_txt,
+                                "OutputName": "Dictionary Value",
+                                "Type": "ActionOutput",
+                            }
+                        ],
+                    ),
+                },
+            },
+            {
+                "WFWorkflowActionIdentifier": "is.workflow.actions.downloadurl",
+                "WFWorkflowActionParameters": {
+                    "UUID": u_commit,
+                    "WFURL": STORE_URL,
+                    "WFHTTPMethod": "POST",
+                    "WFHTTPBodyType": "Json",
+                    "WFJSONValues": {
+                        "Value": {
+                            "WFDictionaryFieldValueItems": [
+                                json_kv_str("op", plain_str("ingest_text")),
+                                json_kv_str(
+                                    "ingestToken",
+                                    token_str(
+                                        ph,
+                                        [
+                                            {
+                                                "OutputUUID": u_token_txt,
+                                                "OutputName": "Text",
+                                                "Type": "ActionOutput",
+                                            }
+                                        ],
+                                    ),
+                                ),
+                                json_kv_str("source", plain_str("image_ingest")),
+                                json_kv_str(
+                                    "text",
+                                    token_str(
+                                        ph,
+                                        [
+                                            {
+                                                "OutputUUID": u_confirm,
+                                                "OutputName": "Provided Input",
+                                                "Type": "ActionOutput",
+                                            }
+                                        ],
+                                    ),
+                                ),
+                                json_kv_str(
+                                    "notes",
+                                    token_str(
+                                        ph,
+                                        [
+                                            {
+                                                "OutputUUID": u_notes,
+                                                "OutputName": "Dictionary Value",
+                                                "Type": "ActionOutput",
+                                            }
+                                        ],
+                                    ),
+                                ),
+                            ]
+                        },
+                        "WFSerializationType": "WFDictionaryFieldValue",
+                    },
+                },
+            },
+            {
+                "WFWorkflowActionIdentifier": "is.workflow.actions.getvalueforkey",
+                "WFWorkflowActionParameters": {
+                    "UUID": u_sum,
+                    "WFDictionaryKey": "summary",
+                    "WFInput": {
+                        "Value": {
+                            "OutputUUID": u_commit,
+                            "OutputName": "Contents of URL",
+                            "Type": "ActionOutput",
+                        },
+                        "WFSerializationType": "WFTextTokenAttachment",
+                    },
+                },
+            },
+            {
+                "WFWorkflowActionIdentifier": "is.workflow.actions.notification",
+                "WFWorkflowActionParameters": {
+                    "UUID": u_notif,
+                    "WFNotificationActionTitle": "Scanned Plan Saved",
+                    "WFNotificationActionBody": token_str(
+                        ph,
+                        [
+                            {
+                                "OutputUUID": u_sum,
+                                "OutputName": "Dictionary Value",
+                                "Type": "ActionOutput",
+                            }
+                        ],
+                    ),
+                },
+            },
+        ],
+    }
+    sign_and_save(wf, "Screenshot to Plan", SCREENSHOT_SHORTCUT_OUT)
+
+
 def main():
     build_text_shortcut()
     build_voice_shortcut()
+    build_screenshot_shortcut()
 
 
 if __name__ == "__main__":
