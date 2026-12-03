@@ -430,33 +430,145 @@
         showToast(data?.error || 'Invalid or expired 6-digit code');
         return false;
       }
-      const derived = isStoreKeyShape(data.storeKey)
-        ? String(data.storeKey).trim()
-        : deriveStoreKeyFromEdgeKey(decodePairBundleEdgeKey(data.bundle));
-      if (!isStoreKeyShape(derived)) {
-        showToast('That code carried no Planner key. Re-enroll Authenticator in THEO.');
-        return false;
-      }
-      // Keep the key only once the store has accepted it.
-      const probe = await fetch(CLOUD_URL, {
-        method: 'POST',
-        headers: { 'Content-Type': 'text/plain;charset=UTF-8' },
-        body: JSON.stringify({ key: derived, op: 'patch', ackOnly: true, patch: {} }),
-        signal: ctrl.signal
-      });
-      if (!probe.ok) {
-        showToast('The store did not accept this pairing. Generate a new code.');
-        return false;
-      }
-      localStorage.setItem(PAIR_STORE_KEY, derived);
-      CLOUD_KEY = derived;
-      return true;
+      return await finishPlannerPairPayload(data, ctrl.signal);
     } catch {
       showToast('Could not reach the THEO relay. Check your connection.');
       return false;
     } finally {
       if (timer) clearTimeout(timer);
       pairClaimInFlight = false;
+    }
+  }
+
+  async function finishPlannerPairPayload(data, signal = undefined) {
+    const derived = isStoreKeyShape(data?.storeKey)
+      ? String(data.storeKey).trim()
+      : deriveStoreKeyFromEdgeKey(decodePairBundleEdgeKey(data?.bundle));
+    if (!isStoreKeyShape(derived)) {
+      showToast('That code carried no Planner key. Re-enroll Authenticator in THEO.');
+      return false;
+    }
+    const probe = await fetch(CLOUD_URL, {
+      method: 'POST',
+      headers: { 'Content-Type': 'text/plain;charset=UTF-8' },
+      body: JSON.stringify({ key: derived, op: 'patch', ackOnly: true, patch: {} }),
+      signal
+    });
+    if (!probe.ok) {
+      showToast('The store did not accept this pairing. Generate a new code.');
+      return false;
+    }
+    stopPlannerPushPair();
+    localStorage.setItem(PAIR_STORE_KEY, derived);
+    CLOUD_KEY = derived;
+    return true;
+  }
+
+  let activePlannerPushPair = null;
+
+  function renderPlannerPushPairBox() {
+    const box = document.getElementById('planner-pair-push-box');
+    if (!box) return;
+    if (!activePlannerPushPair) {
+      box.hidden = true;
+      box.innerHTML = '';
+      return;
+    }
+    const remSec = Math.max(0, Math.ceil((activePlannerPushPair.expiresAt - Date.now()) / 1000));
+    box.hidden = false;
+    box.innerHTML = `
+      <span class="planner-pair-push-num tabular">${escHtml(activePlannerPushPair.matchNumber)}</span>
+      <span class="planner-pair-push-meta">Tap <strong>${escHtml(activePlannerPushPair.matchNumber)}</strong> in Authenticator · ${remSec}s</span>
+      <button type="button" class="planner-pair-paste-btn" id="btn-pair-push-cancel">Cancel</button>
+    `;
+    document.getElementById('btn-pair-push-cancel')?.addEventListener('click', () => stopPlannerPushPair());
+  }
+
+  function stopPlannerPushPair() {
+    if (activePlannerPushPair) {
+      if (activePlannerPushPair.pollTimer) clearTimeout(activePlannerPushPair.pollTimer);
+      if (activePlannerPushPair.tickTimer) clearInterval(activePlannerPushPair.tickTimer);
+    }
+    activePlannerPushPair = null;
+    renderPlannerPushPairBox();
+  }
+
+  async function startPlannerPushPair() {
+    if (isHeadlessQuarantine() && !window.__PLANNER_ALLOW_PAIR_MOCK_FETCH) return false;
+    stopPlannerPushPair();
+    const btn = document.getElementById('btn-pair-push');
+    if (btn) btn.disabled = true;
+    try {
+      const res = await fetch(`${EDGE_HTTP_BASE}/pair/push-start`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ app: 'planner' })
+      });
+      const data = await res.json().catch(() => ({}));
+      if (res.status === 404 || data?.noPushDevice) {
+        if (btn) btn.hidden = true;
+        showToast(data?.error || 'Enable Push in Authenticator Settings or enter a 6-digit code.');
+        return false;
+      }
+      if (!res.ok || !data?.ok || !data?.challengeId) {
+        showToast(data?.error || 'Could not start phone approval');
+        return false;
+      }
+      const sess = {
+        challengeId: String(data.challengeId),
+        claimSecret: String(data.claimSecret || ''),
+        matchNumber: String(data.matchNumber || ''),
+        expiresAt: Number(data.expiresAt || Date.now() + 60000),
+        pollTimer: null,
+        tickTimer: null
+      };
+      activePlannerPushPair = sess;
+      renderPlannerPushPairBox();
+      sess.tickTimer = setInterval(() => {
+        if (activePlannerPushPair !== sess) return;
+        renderPlannerPushPairBox();
+        if (Date.now() >= sess.expiresAt) {
+          stopPlannerPushPair();
+          showToast('Phone approval timed out');
+        }
+      }, 1000);
+      const pollOnce = async () => {
+        if (activePlannerPushPair !== sess) return;
+        try {
+          const pr = await fetch(`${EDGE_HTTP_BASE}/pair/push-poll`, {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ app: 'planner', challengeId: sess.challengeId, claimSecret: sess.claimSecret })
+          });
+          const pj = await pr.json().catch(() => ({}));
+          if (activePlannerPushPair !== sess) return;
+          if (pj?.status === 'approved' && (pj?.storeKey || pj?.bundle)) {
+            stopPlannerPushPair();
+            const paired = await finishPlannerPairPayload(pj);
+            if (paired) {
+              updatePairBannerState();
+              showToast('Device paired');
+              setTimeout(() => location.reload(), 700);
+            }
+            return;
+          }
+          if (pj?.status === 'denied' || pj?.status === 'expired' || pj?.status === 'claimed') {
+            stopPlannerPushPair();
+            showToast(pj.status === 'denied' ? 'Approval denied on phone' : 'Phone approval expired');
+            return;
+          }
+        } catch {}
+        if (activePlannerPushPair === sess && Date.now() < sess.expiresAt) {
+          sess.pollTimer = setTimeout(pollOnce, 1500);
+        }
+      };
+      sess.pollTimer = setTimeout(pollOnce, 1500);
+      return true;
+    } catch {
+      showToast('Could not reach the THEO relay.');
+      return false;
+    } finally {
+      if (btn) btn.disabled = false;
     }
   }
 
@@ -3690,8 +3802,8 @@
             const isEveningClose = Boolean(payload.openEveningClose);
             reg.showNotification(payload.title || 'Planner', {
               body: payload.body || '',
-              icon: './icon-192.png?v=40',
-              badge: './icon-192.png?v=40',
+              icon: './icon-192.png?v=41',
+              badge: './icon-192.png?v=41',
               tag: payload.tag || 'theo-cmd-notif',
               renotify: false,
               requireInteraction: Boolean(payload.requireInteraction),
@@ -10596,6 +10708,10 @@
       }
     });
 
+    document.getElementById('btn-pair-push')?.addEventListener('click', () => {
+      startPlannerPushPair().catch(() => {});
+    });
+
     document.getElementById('planner-pair-form')?.addEventListener('submit', async (ev) => {
       ev.preventDefault();
       const input = document.getElementById('planner-pair-code');
@@ -12856,7 +12972,7 @@
         }
       });
       navigator.serviceWorker
-        .register('./sw.js?v=40', { updateViaCache: 'none' })
+        .register('./sw.js?v=41', { updateViaCache: 'none' })
         .then(async (reg) => {
           reg.update().catch(() => {});
           if (reg.waiting) reg.waiting.postMessage({ type: 'SKIP_WAITING' });
