@@ -147,22 +147,44 @@ async function main() {
   assert.equal(rPost.status, 405);
   console.log('[PASS] Planner static & Cloudflare worker quarantine');
 
-  // 3. CDP migration scenarios
-  const browserExe = findBrowser();
-  const cdpPort = await freePort();
-  const userDataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'planner-mig-verify-'));
-  const { srv, port } = await startStatic(ROOT);
-  const base = `http://127.0.0.1:${port}`;
-  const proc = spawn(
-    browserExe,
-    ['--headless=new', `--remote-debugging-port=${cdpPort}`, `--user-data-dir=${userDataDir}`, '--no-first-run', '--no-default-browser-check', '--disable-gpu', '--mute-audio', 'about:blank'],
-    { stdio: 'ignore', windowsHide: true }
-  );
-  let cdp;
+  let lightSeat = null;
+  let userDataDir = '';
+  let srv = null;
+  let proc = null;
+  let cdp = null;
   const KEY_A = crypto.createHash('sha256').update('a'.repeat(32)).digest('hex');
   const KEY_B = crypto.createHash('sha256').update('b'.repeat(32)).digest('hex');
 
   try {
+    lightSeat = await (async () => {
+      try {
+        const { pathToFileURL } = require('node:url');
+        const candidates = [
+          process.env.ISABI_APP_SRC ? path.join(process.env.ISABI_APP_SRC, 'build', '_browser_slot.mjs') : '',
+          path.join(__dirname, '..', '..', 'isabi-app', 'build', '_browser_slot.mjs'),
+          path.join(os.homedir(), 'bhfirms', 'isabi-app', 'build', '_browser_slot.mjs')
+        ].filter(Boolean);
+        const slotPath = candidates.find((p) => fs.existsSync(p));
+        if (!slotPath) return { entered: false, leaveSync() {} };
+        const mod = await import(pathToFileURL(slotPath).href);
+        return typeof mod.enterLightSuiteSync === 'function'
+          ? mod.enterLightSuiteSync({ label: 'planner-migration', priority: false })
+          : { entered: false, leaveSync() {} };
+      } catch {
+        return { entered: false, leaveSync() {} };
+      }
+    })();
+    const browserExe = findBrowser();
+    const cdpPort = await freePort();
+    userDataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'planner-mig-verify-'));
+    let port;
+    ({ srv, port } = await startStatic(ROOT));
+    const base = `http://127.0.0.1:${port}`;
+    proc = spawn(
+      browserExe,
+      ['--headless=new', `--remote-debugging-port=${cdpPort}`, `--user-data-dir=${userDataDir}`, '--no-first-run', '--no-default-browser-check', '--disable-gpu', '--mute-audio', 'about:blank'],
+      { stdio: 'ignore', windowsHide: true }
+    );
     let version = null;
     for (let i = 0; i < 60 && !version; i++) {
       await sleep(250);
@@ -463,10 +485,11 @@ async function main() {
     console.log('verify_planner_migration: ALL CDP & WORKER CHECKS PASS');
   } finally {
     try { cdp?.ws.close(); } catch {}
-    proc.kill();
-    srv.close();
+    try { proc?.kill(); } catch {}
+    try { srv?.close(); } catch {}
     await sleep(400);
-    fs.rmSync(userDataDir, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 });
+    if (userDataDir) fs.rmSync(userDataDir, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 });
+    try { lightSeat?.leaveSync(); } catch {}
   }
 }
 

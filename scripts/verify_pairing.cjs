@@ -94,19 +94,45 @@ class Cdp {
 
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
-async function main() {
-  const browserExe = findBrowser();
-  const cdpPort = await freePort();
-  const userDataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'planner-pair-verify-'));
-  const { srv, port } = await startStatic(REPO_ROOT);
-  const base = `http://127.0.0.1:${port}`;
-  const proc = spawn(
-    browserExe,
-    ['--headless=new', `--remote-debugging-port=${cdpPort}`, `--user-data-dir=${userDataDir}`, '--no-first-run', '--no-default-browser-check', '--disable-gpu', '--mute-audio', 'about:blank'],
-    { stdio: 'ignore', windowsHide: true }
-  );
-  let cdp;
+async function acquireSharedLightSeat(label) {
   try {
+    const { pathToFileURL } = require('node:url');
+    const candidates = [
+      process.env.ISABI_APP_SRC ? path.join(process.env.ISABI_APP_SRC, 'build', '_browser_slot.mjs') : '',
+      path.join(__dirname, '..', '..', 'isabi-app', 'build', '_browser_slot.mjs'),
+      path.join(os.homedir(), 'bhfirms', 'isabi-app', 'build', '_browser_slot.mjs')
+    ].filter(Boolean);
+    const slotPath = candidates.find((p) => fs.existsSync(p));
+    if (!slotPath) return { entered: false, leaveSync() {} };
+    const mod = await import(pathToFileURL(slotPath).href);
+    return typeof mod.enterLightSuiteSync === 'function'
+      ? mod.enterLightSuiteSync({ label, priority: false })
+      : { entered: false, leaveSync() {} };
+  } catch {
+    return { entered: false, leaveSync() {} };
+  }
+}
+
+async function main() {
+  let lightSeat = null;
+  let browserExe = '';
+  let userDataDir = '';
+  let srv = null;
+  let proc = null;
+  let cdp = null;
+  try {
+    lightSeat = await acquireSharedLightSeat('planner-pairing');
+    browserExe = findBrowser();
+    const cdpPort = await freePort();
+    userDataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'planner-pair-verify-'));
+    let port;
+    ({ srv, port } = await startStatic(REPO_ROOT));
+    const base = `http://127.0.0.1:${port}`;
+    proc = spawn(
+      browserExe,
+      ['--headless=new', `--remote-debugging-port=${cdpPort}`, `--user-data-dir=${userDataDir}`, '--no-first-run', '--no-default-browser-check', '--disable-gpu', '--mute-audio', 'about:blank'],
+      { stdio: 'ignore', windowsHide: true }
+    );
     let version = null;
     for (let i = 0; i < 60 && !version; i++) {
       await sleep(250);
@@ -385,10 +411,11 @@ async function main() {
     try {
       cdp?.ws.close();
     } catch {}
-    proc.kill();
-    srv.close();
+    try { proc?.kill(); } catch {}
+    try { srv?.close(); } catch {}
     await sleep(400);
-    fs.rmSync(userDataDir, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 });
+    if (userDataDir) fs.rmSync(userDataDir, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 });
+    try { lightSeat?.leaveSync(); } catch {}
   }
 }
 

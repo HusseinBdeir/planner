@@ -290,28 +290,53 @@ async function runEngineUnitSuite() {
   console.log('[PASS] Suite A: PlannerEngine parity + 14 NLP/Speech/Prayer/Capacity/Learning assertions passed');
 }
 
-async function runCdpUiSuite() {
-  const browserExe = findBrowser();
-  const cdpPort = await freePort();
-  const userDataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'planner-arch-verify-'));
-  const { srv, port } = await startStatic(REPO_ROOT);
-  const base = `http://127.0.0.1:${port}`;
-  const proc = spawn(
-    browserExe,
-    [
-      '--headless=new',
-      `--remote-debugging-port=${cdpPort}`,
-      `--user-data-dir=${userDataDir}`,
-      '--no-first-run',
-      '--no-default-browser-check',
-      '--disable-gpu',
-      '--mute-audio',
-      'about:blank'
-    ],
-    { stdio: 'ignore', windowsHide: true }
-  );
-  let cdp;
+async function acquireSharedLightSeat(label) {
   try {
+    const { pathToFileURL } = require('node:url');
+    const candidates = [
+      process.env.ISABI_APP_SRC ? path.join(process.env.ISABI_APP_SRC, 'build', '_browser_slot.mjs') : '',
+      path.join(__dirname, '..', '..', 'isabi-app', 'build', '_browser_slot.mjs'),
+      path.join(os.homedir(), 'bhfirms', 'isabi-app', 'build', '_browser_slot.mjs')
+    ].filter(Boolean);
+    const slotPath = candidates.find((p) => fs.existsSync(p));
+    if (!slotPath) return { entered: false, leaveSync() {} };
+    const mod = await import(pathToFileURL(slotPath).href);
+    return typeof mod.enterLightSuiteSync === 'function'
+      ? mod.enterLightSuiteSync({ label, priority: false })
+      : { entered: false, leaveSync() {} };
+  } catch {
+    return { entered: false, leaveSync() {} };
+  }
+}
+
+async function runCdpUiSuite() {
+  let lightSeat = null;
+  let userDataDir = '';
+  let srv = null;
+  let proc = null;
+  let cdp = null;
+  try {
+    lightSeat = await acquireSharedLightSeat('planner-architect');
+    const browserExe = findBrowser();
+    const cdpPort = await freePort();
+    userDataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'planner-arch-verify-'));
+    let port;
+    ({ srv, port } = await startStatic(REPO_ROOT));
+    const base = `http://127.0.0.1:${port}`;
+    proc = spawn(
+      browserExe,
+      [
+        '--headless=new',
+        `--remote-debugging-port=${cdpPort}`,
+        `--user-data-dir=${userDataDir}`,
+        '--no-first-run',
+        '--no-default-browser-check',
+        '--disable-gpu',
+        '--mute-audio',
+        'about:blank'
+      ],
+      { stdio: 'ignore', windowsHide: true }
+    );
     let version = null;
     for (let i = 0; i < 60 && !version; i++) {
       await sleep(250);
@@ -935,10 +960,11 @@ async function runCdpUiSuite() {
     );
   } finally {
     try { cdp?.ws.close(); } catch {}
-    proc.kill();
-    srv.close();
+    try { proc?.kill(); } catch {}
+    try { srv?.close(); } catch {}
     await sleep(300);
-    fs.rmSync(userDataDir, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 });
+    if (userDataDir) fs.rmSync(userDataDir, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 });
+    try { lightSeat?.leaveSync(); } catch {}
   }
 }
 
