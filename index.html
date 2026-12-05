@@ -9,13 +9,13 @@
   <meta name="apple-mobile-web-app-title" content="Planner">
   <meta name="description" content="Planner for Executive Planning, Delegation, Tasks, Score, and Shia Prayer Times.">
   <title>Planner</title>
-  <link rel="manifest" href="manifest.json?v=41">
-  <link rel="icon" type="image/svg+xml" href="icon.svg?v=41">
-  <link rel="apple-touch-icon" href="icon-180.png?v=41">
+  <link rel="manifest" href="manifest.json?v=42">
+  <link rel="icon" type="image/svg+xml" href="icon.svg?v=42">
+  <link rel="apple-touch-icon" href="icon-180.png?v=42">
   <link rel="preconnect" href="https://fonts.googleapis.com">
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
   <link href="https://fonts.googleapis.com/css2?family=Archivo:wght@600;700;800&family=Instrument+Sans:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500;600;700&display=swap" rel="stylesheet">
-  <link rel="stylesheet" href="css/command.css?v=41">
+  <link rel="stylesheet" href="css/command.css?v=42">
   <script id="pre">
     (() => {
       try {
@@ -27,12 +27,42 @@
         if ((window.navigator && window.navigator.standalone) || (window.matchMedia && window.matchMedia('(display-mode: standalone)').matches)) {
           d.classList.add('ios-standalone');
         }
+        const sp = new URLSearchParams(location.search || '');
+        const isStaff = Boolean(sp.get('task') && sp.get('token'));
+        const isMig = /^#migrate=/.test(location.hash || '');
+        const paired = /^[0-9a-f]{64}$/i.test(localStorage.getItem('theo_cmd_store_key_v1') || '');
+        if (!isStaff && !isMig && !paired) {
+          d.classList.add('auth-unpaired-boot');
+        }
       } catch (e) {}
     })();
   </script>
 </head>
 <body>
   <div class="pwa-status-bar-surface" aria-hidden="true"></div>
+  <!-- FIRST-TIME AUTHENTICATOR GATE (blocks Owner Planner until Authenticator verifies this browser) -->
+  <div class="auth-gate" id="planner-auth-gate" role="dialog" aria-modal="true" aria-labelledby="planner-auth-gate-title" hidden>
+    <div class="auth-gate-card">
+      <div class="auth-gate-brand">
+        <img src="icon.svg?v=42" alt="Planner" class="auth-gate-logo">
+        <div>
+          <h1 class="auth-gate-title" id="planner-auth-gate-title">Pair Planner</h1>
+          <div class="auth-gate-sub">BHFIRMS Executive Workspace</div>
+        </div>
+      </div>
+      <p class="auth-gate-desc">Open <strong>Authenticator</strong> to enter your 6-digit <strong>Planner</strong> code or tap <strong>Approve on Phone</strong> before first use.</p>
+      <div class="auth-gate-error" id="planner-gate-error" hidden></div>
+      <form class="auth-gate-form" id="planner-gate-form" autocomplete="off">
+        <div class="auth-gate-code-row">
+          <input type="text" inputmode="numeric" maxlength="7" class="planner-pair-input tabular auth-gate-input" id="planner-gate-code-input" placeholder="000 000" aria-label="6-digit Authenticator code for Planner" autocomplete="one-time-code">
+          <button type="button" class="planner-pair-paste-btn" id="planner-gate-paste-btn">Paste</button>
+          <button type="submit" class="planner-push-activate-btn" id="planner-gate-submit-btn">Connect</button>
+        </div>
+        <button type="button" class="planner-pair-paste-btn auth-gate-push-btn" id="planner-gate-push-btn">Approve on Phone</button>
+      </form>
+      <div class="planner-pair-push-box" id="planner-gate-push-box" hidden></div>
+    </div>
+  </div>
   <!-- ISOLATED STAFF DELEGATION PORTAL (Only shown when opened with ?task=...&token=...) -->
   <div id="staff-portal-root" class="staff-portal-root" hidden></div>
 
@@ -41,7 +71,7 @@
     <!-- Architectural Rev 10 Top HUD Ribbon -->
     <header class="hud-ribbon" id="hud-ribbon">
       <div class="hud-left">
-        <img src="icon.svg?v=41" alt="Planner" class="hud-logo">
+        <img src="icon.svg?v=42" alt="Planner" class="hud-logo">
         <div class="hud-brand-copy">
           <div class="hud-brand-row">
             <span class="hud-brand-name">PLANNER</span>
@@ -274,8 +304,8 @@
   <!-- Toast Stack -->
   <div class="toast-stack" id="toast-stack" aria-live="polite"></div>
 
-  <script src="js/endpoints.js?v=41"></script>
-  <script src="js/planner_engine.js?v=41"></script>
-  <script src="js/app.js?v=41"></script>
+  <script src="js/endpoints.js?v=42"></script>
+  <script src="js/planner_engine.js?v=42"></script>
+  <script src="js/app.js?v=42"></script>
 </body>
 </html>

@@ -5555,4 +5555,128 @@ html[data-theme="dark"] .arch-task-row {
   html.ios-standalone .sheet-dialog {
     max-height: calc(100vh - var(--ios-pwa-top-clear) - 8px);
   }
+  html.ios-standalone .auth-gate {
+    height: 100vh !important;
+    min-height: 100vh !important;
+    bottom: auto !important;
+    padding-top: var(--ios-pwa-top-clear);
+    backdrop-filter: none !important;
+    -webkit-backdrop-filter: none !important;
+  }
+}
+
+/* First-Time Authenticator Gate */
+html.auth-unpaired-boot #owner-app-shell,
+html.auth-unpaired-boot #cmd-bottom-dock {
+  display: none !important;
+}
+
+html.auth-unpaired-boot #planner-auth-gate {
+  display: flex !important;
+}
+
+.auth-gate {
+  position: fixed;
+  inset: 0;
+  z-index: 9500;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: calc(env(safe-area-inset-top, 0px) + 18px) max(16px, env(safe-area-inset-right, 16px)) calc(env(safe-area-inset-bottom, 0px) + 18px) max(16px, env(safe-area-inset-left, 16px));
+  background: var(--bg-ink);
+  overflow-y: auto;
+  -webkit-overflow-scrolling: touch;
+}
+
+.auth-gate[hidden] {
+  display: none !important;
+}
+
+.auth-gate-card {
+  width: min(100%, 420px);
+  background: var(--bg-card);
+  border: 1px solid var(--border-strong);
+  border-radius: 16px;
+  padding: 24px 20px;
+  box-shadow: var(--shadow-lg);
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+}
+
+.auth-gate-brand {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+}
+
+.auth-gate-logo {
+  width: 44px;
+  height: 44px;
+  border-radius: 11px;
+  flex: 0 0 auto;
+}
+
+.auth-gate-title {
+  margin: 0;
+  font-family: 'Archivo', sans-serif;
+  font-size: 20px;
+  font-weight: 800;
+  color: var(--text-primary);
+}
+
+.auth-gate-sub {
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--brass);
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+}
+
+.auth-gate-desc {
+  margin: 0;
+  font-size: 13.5px;
+  line-height: 1.5;
+  color: var(--text-secondary);
+}
+
+.auth-gate-error {
+  padding: 9px 11px;
+  border-radius: 9px;
+  background: var(--crimson-soft);
+  color: var(--crimson);
+  font-size: 12.5px;
+  font-weight: 600;
+}
+
+.auth-gate-error[hidden] {
+  display: none !important;
+}
+
+.auth-gate-form {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.auth-gate-code-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.auth-gate-input {
+  flex: 1 1 130px;
+  min-width: 0;
+  font-size: 16px !important;
+  height: 42px;
+  text-align: center;
+  letter-spacing: 0.2em;
+  font-weight: 700;
+}
+
+.auth-gate-push-btn {
+  width: 100%;
+  height: 40px;
 }

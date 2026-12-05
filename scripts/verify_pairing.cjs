@@ -277,13 +277,14 @@ async function main() {
     }
 
     const GEOM = `(() => {
-      const b = document.getElementById('planner-pair-banner');
+      const b = document.getElementById('planner-auth-gate');
       const r = b.getBoundingClientRect();
-      const inp = document.getElementById('planner-pair-code');
-      const btn = document.getElementById('btn-pair-device');
+      const inp = document.getElementById('planner-gate-code-input');
+      const btn = document.getElementById('planner-gate-submit-btn');
+      const shell = document.getElementById('owner-app-shell');
       const ir = inp.getBoundingClientRect(), br = btn.getBoundingClientRect();
       return {
-        hidden: b.hidden, left: r.left, right: r.right, height: r.height, vw: window.innerWidth,
+        hidden: b.hidden, shellHidden: getComputedStyle(shell).display === 'none', left: r.left, right: r.right, height: r.height, vw: window.innerWidth,
         scrollW: document.documentElement.scrollWidth,
         inputFont: parseFloat(getComputedStyle(inp).fontSize), inputRight: ir.right, inputW: ir.width, btnRight: br.right, btnH: br.height,
         titleAttrs: b.querySelectorAll('[title]').length,
@@ -292,14 +293,15 @@ async function main() {
     })()`;
     const shotDir = process.env.PLANNER_SHOT_DIR || '';
 
-    // 1. Unpaired phone: banner visible, laid out inside 390 px, wrong code refused, right code pairs and survives the reload.
-    await scenario('Unpaired phone 390x844: banner layout, wrong code refused, 6-digit pairing stores the derived key', { width: 390, height: 844, mobile: true }, async (t) => {
+    // 1. Unpaired phone: first-time gate blocks owner shell, laid out inside 390 px, wrong code refused, right code pairs and survives the reload.
+    await scenario('Unpaired phone 390x844: auth-gate layout, wrong code refused, 6-digit strictTotp pairing stores the derived key', { width: 390, height: 844, mobile: true }, async (t) => {
       let g = await t.ev(GEOM);
-      assert.strictEqual(g.hidden, false, 'pair banner must show on an unpaired device');
+      assert.strictEqual(g.hidden, false, 'auth gate must show on an unpaired device');
+      assert.strictEqual(g.shellHidden, true, 'owner app shell must stay hidden before Authenticator gate passes');
       assert.strictEqual(g.storedKey, null);
       assert.ok(g.scrollW <= 390, `no horizontal overflow (scrollWidth ${g.scrollW})`);
-      assert.ok(g.left >= 0 && g.right <= 390.5, `banner inside the viewport (${g.left}..${g.right})`);
-      assert.ok(g.btnRight <= g.right + 0.5 && g.inputRight < g.btnRight, 'code field and Pair button stay inside the banner');
+      assert.ok(g.left >= 0 && g.right <= 390.5, `gate inside the viewport (${g.left}..${g.right})`);
+      assert.ok(g.btnRight <= g.right + 0.5 && g.inputRight < g.btnRight, 'code field and Connect button stay inside the gate');
       assert.ok(g.inputFont >= 16, `16px input stops iOS focus zoom (got ${g.inputFont})`);
       assert.ok(g.inputW >= 96, `code field wide enough for 6 digits (got ${g.inputW})`);
       assert.strictEqual(g.titleAttrs, 0, 'no native title tooltips');
@@ -307,13 +309,13 @@ async function main() {
       assert.strictEqual(t.relayRequests.filter((r) => r.host === new URL(RELAY).hostname).length, 0, 'an unpaired device sends nothing to the relay');
 
       // short code: no request at all
-      await t.ev(`(() => { const i = document.getElementById('planner-pair-code'); i.value = '123'; document.getElementById('planner-pair-form').requestSubmit(); })()`);
+      await t.ev(`(() => { const i = document.getElementById('planner-gate-code-input'); i.value = '123'; document.getElementById('planner-gate-form').requestSubmit(); })()`);
       await sleep(400);
       assert.strictEqual(t.relayRequests.filter((r) => r.path === '/pair/totp-claim').length, 0, 'a short code is rejected locally');
 
       // wrong code
-      await t.ev(`(() => { const i = document.getElementById('planner-pair-code'); i.value = '000000'; document.getElementById('planner-pair-form').requestSubmit(); })()`);
-      await t.waitFor(`!document.getElementById('btn-pair-device').disabled`, 'claim to settle');
+      await t.ev(`(() => { const i = document.getElementById('planner-gate-code-input'); i.value = '000000'; document.getElementById('planner-gate-form').requestSubmit(); })()`);
+      await t.waitFor(`!document.getElementById('planner-gate-submit-btn').disabled`, 'claim to settle');
       await sleep(300);
       g = await t.ev(GEOM);
       assert.strictEqual(g.storedKey, null, 'a refused code stores nothing');
@@ -321,43 +323,58 @@ async function main() {
       assert.strictEqual(t.relayRequests.filter((r) => r.path === '/store').length, 0, 'the store is not contacted after a refused code');
 
       // right code (typed with a dash, dispatching input auto-submit)
-      await t.ev(`(() => { const i = document.getElementById('planner-pair-code'); i.value = '482-913'; i.dispatchEvent(new Event('input', { bubbles: true })); })()`);
+      await t.ev(`(() => { const i = document.getElementById('planner-gate-code-input'); i.value = '482-913'; i.dispatchEvent(new Event('input', { bubbles: true })); })()`);
       await t.waitFor(`localStorage.getItem('theo_cmd_store_key_v1') === '${EXPECTED_STORE_KEY}'`, 'derived store key to be saved');
       const claim = t.relayRequests.filter((r) => r.path === '/pair/totp-claim').pop();
-      assert.deepStrictEqual(claim.body, { app: 'planner', code: GOOD_CODE }, 'claim sends app=planner and the 6 digits only');
+      assert.deepStrictEqual(claim.body, { app: 'planner', code: GOOD_CODE, strictTotp: true }, 'claim sends app=planner, strictTotp=true and the 6 digits only');
       const probe = t.relayRequests.find((r) => r.path === '/store');
       assert.strictEqual(probe.body.key, EXPECTED_STORE_KEY, 'store key = SHA-256("theo-edge-v1:" + edge key)');
       assert.ok(!JSON.stringify(t.relayRequests).includes(EDGE_KEY), 'the raw edge key is never sent anywhere');
       await sleep(1600); // reload after pairing
-      await t.waitFor('document.readyState === "complete" && !!document.getElementById("planner-pair-banner")', 'reload');
+      await t.waitFor('document.readyState === "complete" && !!document.getElementById("planner-auth-gate")', 'reload');
       g = await t.ev(GEOM);
-      assert.strictEqual(g.hidden, true, 'banner is gone once paired');
+      assert.strictEqual(g.hidden, true, 'auth gate is gone once paired');
+      assert.strictEqual(g.shellHidden, false, 'owner shell is visible once paired');
       assert.strictEqual(g.storedKey, EXPECTED_STORE_KEY, 'pairing survives a reload');
       assert.ok(!(await t.ev(`JSON.stringify(Object.assign({}, localStorage))`)).includes(EDGE_KEY), 'the raw edge key is not kept in Planner storage');
     });
 
-    // 2. Desktop: layout, and a browser that already runs a paired THEO Remote pairs with no code.
-    await scenario('Unpaired desktop 1280x800: banner layout', { width: 1280, height: 800 }, async (t) => {
+    // 2. Desktop layout, #auth_code= auto-launch, and blocking silent THEO Remote localStorage bypass.
+    await scenario('Unpaired desktop 1280x800: auth-gate layout', { width: 1280, height: 800 }, async (t) => {
       const g = await t.ev(GEOM);
       assert.strictEqual(g.hidden, false);
+      assert.strictEqual(g.shellHidden, true);
       assert.ok(g.scrollW <= 1280 && g.right <= 1280.5, 'no overflow on desktop');
       if (shotDir) await t.screenshot(path.join(shotDir, 'planner-unpaired-1280.png'));
     });
     await scenario(
-      'Same browser as a paired THEO Remote: paired automatically, no banner',
+      'Shared THEO Remote prefs must NOT bypass Planner Authenticator gate',
       { width: 1280, height: 800, preScript: `try { localStorage.setItem('theo_remote_prefs_v1', JSON.stringify({ edgeAccessKey: '${EDGE_KEY}' })); } catch (e) {}` },
       async (t) => {
         const g = await t.ev(GEOM);
-        assert.strictEqual(g.hidden, true);
-        assert.strictEqual(g.storedKey, EXPECTED_STORE_KEY);
+        assert.strictEqual(g.hidden, false);
+        assert.strictEqual(g.shellHidden, true);
+        assert.strictEqual(g.storedKey, null);
       }
     );
     await scenario(
-      'Malformed stored key is ignored (banner shows)',
+      'Authenticator #auth_code= launch unlocks Planner & scrubs fragment',
+      { width: 390, height: 844, mobile: true, url: `?nosse=1#auth_code=${GOOD_CODE}` },
+      async (t) => {
+        await t.waitFor(`localStorage.getItem('theo_cmd_store_key_v1') === '${EXPECTED_STORE_KEY}'`, '#auth_code= auto unlock');
+        const g = await t.ev(GEOM);
+        assert.strictEqual(g.hidden, true);
+        assert.strictEqual(g.shellHidden, false);
+        assert.strictEqual(await t.ev('location.hash'), '');
+      }
+    );
+    await scenario(
+      'Malformed stored key is ignored (auth gate stays closed)',
       { width: 390, height: 844, mobile: true, preScript: `try { localStorage.setItem('theo_cmd_store_key_v1', 'not-a-key<script>'); } catch (e) {}` },
       async (t) => {
         const g = await t.ev(GEOM);
         assert.strictEqual(g.hidden, false);
+        assert.strictEqual(g.shellHidden, true);
       }
     );
 

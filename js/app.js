@@ -369,15 +369,6 @@
       const saved = localStorage.getItem(PAIR_STORE_KEY) || '';
       if (isStoreKeyShape(saved)) return saved;
     } catch {}
-    // Same browser profile as a paired THEO Remote (desktop, Android): reuse its edge pairing, no code needed.
-    try {
-      const theoPrefs = JSON.parse(localStorage.getItem(THEO_REMOTE_PREFS_KEY) || 'null');
-      const derived = deriveStoreKeyFromEdgeKey(theoPrefs?.edgeAccessKey);
-      if (isStoreKeyShape(derived)) {
-        localStorage.setItem(PAIR_STORE_KEY, derived);
-        return derived;
-      }
-    } catch {}
     return '';
   }
 
@@ -405,16 +396,60 @@
     }
   }
 
+  function setPlannerGateError(msg = '') {
+    const errEl = document.getElementById('planner-gate-error');
+    if (!errEl) return;
+    if (msg) {
+      errEl.textContent = msg;
+      errEl.hidden = false;
+    } else {
+      errEl.textContent = '';
+      errEl.hidden = true;
+    }
+  }
+
+  function consumePlannerAuthLaunchCode(triggerClaim = false) {
+    try {
+      const hash = String(location.hash || '');
+      const m = hash.match(/(?:^#|&)auth_code=(\d{6})(?:&|$)/i);
+      if (!m) return '';
+      const stripped = hash
+        .replace(/^#/, '')
+        .split('&')
+        .filter((part) => part && !/^auth_code=/i.test(part) && !/^auth_email=/i.test(part))
+        .join('&');
+      history.replaceState(null, '', location.pathname + (location.search || '') + (stripped ? `#${stripped}` : ''));
+      const code = m[1];
+      if (triggerClaim && !isStoreKeyShape(CLOUD_KEY)) {
+        const inp = document.getElementById('planner-gate-code-input');
+        if (inp) inp.value = code;
+        claimPlannerPairCode(code).then((ok) => {
+          if (!ok) return;
+          updatePairBannerState();
+          showToast('✓ Device paired');
+          syncAll().catch(() => {});
+          renderAll();
+        }).catch(() => {});
+      }
+      return code;
+    } catch {
+      return '';
+    }
+  }
+
   let pairClaimInFlight = false;
   async function claimPlannerPairCode(rawCode) {
     if (pairClaimInFlight) return false;
     const digits = String(rawCode || '').replace(/\D+/g, '');
     if (digits.length !== 6) {
-      showToast('Enter your 6-digit Authenticator code for Planner (or a 10m PC code)');
+      const msg = 'Enter your 6-digit Authenticator code for Planner.';
+      setPlannerGateError(msg);
+      showToast(msg);
       return false;
     }
     if (isHeadlessQuarantine() && !window.__PLANNER_ALLOW_PAIR_MOCK_FETCH) return false;
     pairClaimInFlight = true;
+    setPlannerGateError('');
     let timer = null;
     try {
       const ctrl = new AbortController();
@@ -422,17 +457,23 @@
       const res = await fetch(`${EDGE_HTTP_BASE}/pair/totp-claim`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ app: 'planner', code: digits }),
+        body: JSON.stringify({ app: 'planner', code: digits, strictTotp: true }),
         signal: ctrl.signal
       });
       const data = await res.json().catch(() => ({}));
       if (!res.ok || !data?.ok || (!data?.storeKey && !data?.bundle)) {
-        showToast(data?.error || 'Invalid or expired 6-digit code');
+        const msg = data?.error || 'Invalid or expired 6-digit code';
+        setPlannerGateError(msg);
+        showToast(msg);
         return false;
       }
-      return await finishPlannerPairPayload(data, ctrl.signal);
+      const ok = await finishPlannerPairPayload(data, ctrl.signal);
+      if (ok) setPlannerGateError('');
+      return ok;
     } catch {
-      showToast('Could not reach the THEO relay. Check your connection.');
+      const msg = 'Could not reach the THEO relay. Check your connection.';
+      setPlannerGateError(msg);
+      showToast(msg);
       return false;
     } finally {
       if (timer) clearTimeout(timer);
@@ -445,7 +486,9 @@
       ? String(data.storeKey).trim()
       : deriveStoreKeyFromEdgeKey(decodePairBundleEdgeKey(data?.bundle));
     if (!isStoreKeyShape(derived)) {
-      showToast('That code carried no Planner key. Re-enroll Authenticator in THEO.');
+      const msg = 'That code carried no Planner key. Re-enroll Authenticator in THEO.';
+      setPlannerGateError(msg);
+      showToast(msg);
       return false;
     }
     const probe = await fetch(CLOUD_URL, {
@@ -455,33 +498,38 @@
       signal
     });
     if (!probe.ok) {
-      showToast('The store did not accept this pairing. Generate a new code.');
+      const msg = 'The store did not accept this pairing. Generate a new code.';
+      setPlannerGateError(msg);
+      showToast(msg);
       return false;
     }
     stopPlannerPushPair();
     localStorage.setItem(PAIR_STORE_KEY, derived);
     CLOUD_KEY = derived;
+    updatePairBannerState();
     return true;
   }
 
   let activePlannerPushPair = null;
 
   function renderPlannerPushPairBox() {
-    const box = document.getElementById('planner-pair-push-box');
-    if (!box) return;
-    if (!activePlannerPushPair) {
-      box.hidden = true;
-      box.innerHTML = '';
-      return;
+    for (const boxId of ['planner-pair-push-box', 'planner-gate-push-box']) {
+      const box = document.getElementById(boxId);
+      if (!box) continue;
+      if (!activePlannerPushPair) {
+        box.hidden = true;
+        box.innerHTML = '';
+        continue;
+      }
+      const remSec = Math.max(0, Math.ceil((activePlannerPushPair.expiresAt - Date.now()) / 1000));
+      box.hidden = false;
+      box.innerHTML = `
+        <span class="planner-pair-push-num tabular">${escHtml(activePlannerPushPair.matchNumber)}</span>
+        <span class="planner-pair-push-meta">Tap <strong>${escHtml(activePlannerPushPair.matchNumber)}</strong> in Authenticator · ${remSec}s</span>
+        <button type="button" class="planner-pair-paste-btn" data-planner-push-cancel="1">Cancel</button>
+      `;
+      box.querySelector('[data-planner-push-cancel]')?.addEventListener('click', () => stopPlannerPushPair());
     }
-    const remSec = Math.max(0, Math.ceil((activePlannerPushPair.expiresAt - Date.now()) / 1000));
-    box.hidden = false;
-    box.innerHTML = `
-      <span class="planner-pair-push-num tabular">${escHtml(activePlannerPushPair.matchNumber)}</span>
-      <span class="planner-pair-push-meta">Tap <strong>${escHtml(activePlannerPushPair.matchNumber)}</strong> in Authenticator · ${remSec}s</span>
-      <button type="button" class="planner-pair-paste-btn" id="btn-pair-push-cancel">Cancel</button>
-    `;
-    document.getElementById('btn-pair-push-cancel')?.addEventListener('click', () => stopPlannerPushPair());
   }
 
   function stopPlannerPushPair() {
@@ -496,8 +544,11 @@
   async function startPlannerPushPair() {
     if (isHeadlessQuarantine() && !window.__PLANNER_ALLOW_PAIR_MOCK_FETCH) return false;
     stopPlannerPushPair();
-    const btn = document.getElementById('btn-pair-push');
-    if (btn) btn.disabled = true;
+    setPlannerGateError('');
+    const btns = ['btn-pair-push', 'planner-gate-push-btn']
+      .map((id) => document.getElementById(id))
+      .filter(Boolean);
+    for (const b of btns) b.disabled = true;
     try {
       const res = await fetch(`${EDGE_HTTP_BASE}/pair/push-start`, {
         method: 'POST',
@@ -506,12 +557,16 @@
       });
       const data = await res.json().catch(() => ({}));
       if (res.status === 404 || data?.noPushDevice) {
-        if (btn) btn.hidden = true;
-        showToast(data?.error || 'Enable Push in Authenticator Settings or enter a 6-digit code.');
+        for (const b of btns) b.hidden = true;
+        const msg = data?.error || 'Enable Push in Authenticator Settings or enter a 6-digit code.';
+        setPlannerGateError(msg);
+        showToast(msg);
         return false;
       }
       if (!res.ok || !data?.ok || !data?.challengeId) {
-        showToast(data?.error || 'Could not start phone approval');
+        const msg = data?.error || 'Could not start phone approval';
+        setPlannerGateError(msg);
+        showToast(msg);
         return false;
       }
       const sess = {
@@ -529,6 +584,7 @@
         renderPlannerPushPairBox();
         if (Date.now() >= sess.expiresAt) {
           stopPlannerPushPair();
+          setPlannerGateError('Phone approval timed out.');
           showToast('Phone approval timed out');
         }
       }, 1000);
@@ -554,7 +610,9 @@
           }
           if (pj?.status === 'denied' || pj?.status === 'expired' || pj?.status === 'claimed') {
             stopPlannerPushPair();
-            showToast(pj.status === 'denied' ? 'Approval denied on phone' : 'Phone approval expired');
+            const msg = pj.status === 'denied' ? 'Approval denied on phone.' : 'Phone approval expired.';
+            setPlannerGateError(msg);
+            showToast(msg);
             return;
           }
         } catch {}
@@ -565,16 +623,24 @@
       sess.pollTimer = setTimeout(pollOnce, 1500);
       return true;
     } catch {
-      showToast('Could not reach the THEO relay.');
+      const msg = 'Could not reach the THEO relay.';
+      setPlannerGateError(msg);
+      showToast(msg);
       return false;
     } finally {
-      if (btn) btn.disabled = false;
+      for (const b of btns) b.disabled = false;
     }
   }
 
   function updatePairBannerState() {
+    const sp = new URLSearchParams(location.search || '');
+    const isStaff = Boolean(sp.get('task') && sp.get('token'));
+    const paired = isStoreKeyShape(CLOUD_KEY);
+    const gate = document.getElementById('planner-auth-gate');
     const banner = document.getElementById('planner-pair-banner');
-    if (banner) banner.hidden = Boolean(CLOUD_KEY);
+    document.documentElement.classList.toggle('auth-unpaired-boot', !isStaff && !paired);
+    if (gate) gate.hidden = isStaff || paired;
+    if (banner) banner.hidden = paired;
   }
 
   function isPlannerOldGithubOrigin() {
@@ -3802,8 +3868,8 @@
             const isEveningClose = Boolean(payload.openEveningClose);
             reg.showNotification(payload.title || 'Planner', {
               body: payload.body || '',
-              icon: './icon-192.png?v=41',
-              badge: './icon-192.png?v=41',
+              icon: './icon-192.png?v=42',
+              badge: './icon-192.png?v=42',
               tag: payload.tag || 'theo-cmd-notif',
               renotify: false,
               requireInteraction: Boolean(payload.requireInteraction),
@@ -10727,6 +10793,50 @@
       setTimeout(() => location.reload(), 700);
     });
 
+    document.getElementById('planner-gate-code-input')?.addEventListener('input', (ev) => {
+      const val = String(ev.target.value || '').trim();
+      const digits = val.replace(/\D+/g, '');
+      if (digits.length === 6 && /^[\d\s-]+$/.test(val)) {
+        document.getElementById('planner-gate-form')?.requestSubmit();
+      }
+    });
+
+    document.getElementById('planner-gate-paste-btn')?.addEventListener('click', async () => {
+      let clipText = '';
+      try {
+        if (navigator.clipboard && typeof navigator.clipboard.readText === 'function') {
+          clipText = String((await navigator.clipboard.readText()) || '').trim();
+        }
+      } catch {}
+      const input = document.getElementById('planner-gate-code-input');
+      const digits = clipText.replace(/\D+/g, '');
+      if (digits.length === 6 && /^[\d\s-]+$/.test(clipText)) {
+        if (input) input.value = digits;
+        document.getElementById('planner-gate-form')?.requestSubmit();
+      } else {
+        input?.focus();
+        setPlannerGateError(clipText ? 'Clipboard does not contain a 6-digit code.' : 'Paste your 6-digit Authenticator code.');
+      }
+    });
+
+    document.getElementById('planner-gate-push-btn')?.addEventListener('click', () => {
+      startPlannerPushPair().catch(() => {});
+    });
+
+    document.getElementById('planner-gate-form')?.addEventListener('submit', async (ev) => {
+      ev.preventDefault();
+      const input = document.getElementById('planner-gate-code-input');
+      const btn = document.getElementById('planner-gate-submit-btn');
+      if (btn) btn.disabled = true;
+      const paired = await claimPlannerPairCode(input ? input.value : '');
+      if (btn) btn.disabled = false;
+      if (!paired) return;
+      if (input) input.value = '';
+      updatePairBannerState();
+      showToast('✓ Device paired');
+      setTimeout(() => location.reload(), 700);
+    });
+
     document.getElementById('btn-banner-enable-push')?.addEventListener('click', async () => {
       await subscribeCurrentBrowserPush();
       renderAll();
@@ -12972,7 +13082,7 @@
         }
       });
       navigator.serviceWorker
-        .register('./sw.js?v=41', { updateViaCache: 'none' })
+        .register('./sw.js?v=42', { updateViaCache: 'none' })
         .then(async (reg) => {
           reg.update().catch(() => {});
           if (reg.waiting) reg.waiting.postMessage({ type: 'SKIP_WAITING' });
@@ -13002,10 +13112,12 @@
     const taskId = params.get('task');
     const token = params.get('token');
     if (taskId && token) {
+      updatePairBannerState();
       await bootStaffPortalMode(taskId, token);
       return;
     }
 
+    const launchAuthCode = consumePlannerAuthLaunchCode(false);
     loadLocalState();
     if (migRes) {
       const applyRes = migRes.ok ? applyPlannerHashMigration(migRes) : migRes;
@@ -13017,6 +13129,19 @@
         );
       }
     }
+    updatePairBannerState();
+    if (launchAuthCode && !isStoreKeyShape(CLOUD_KEY)) {
+      const gateInp = document.getElementById('planner-gate-code-input');
+      if (gateInp) gateInp.value = launchAuthCode;
+      const paired = await claimPlannerPairCode(launchAuthCode);
+      if (paired) {
+        if (gateInp) gateInp.value = '';
+        updatePairBannerState();
+      }
+    }
+    window.addEventListener('hashchange', () => {
+      consumePlannerAuthLaunchCode(true);
+    });
     seedUncheckedDueNotifications();
 
     const initTab = params.get('tab');
