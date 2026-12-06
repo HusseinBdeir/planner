@@ -942,12 +942,12 @@ async function runCdpUiSuite() {
           const notifs = JSON.parse(localStorage.getItem('theo_cmd_notif_inbox_v1') || '[]');
           const m = notifs.find((n) => n && n.tag === 'cmd-morning-2026-12-03');
           return {
-            hasV43Script: Boolean(document.querySelector('script[src*="js/app.js?v=43"]')),
+            hasV45Script: Boolean(document.querySelector('script[src*="js/app.js?v=45"]')),
             sheetHidden: Boolean(document.getElementById('sheet-backdrop')?.hidden),
             notif: m || null
           };
         })()`);
-        assert.strictEqual(mCheck.hasV43Script, true, 'index.html must reference js/app.js?v=43');
+        assert.strictEqual(mCheck.hasV45Script, true, 'index.html must reference js/app.js?v=45');
         assert.strictEqual(mCheck.sheetHidden, true, 'Morning brief must NOT open a ?morning=1 modal sheet');
         assert.ok(mCheck.notif, 'Morning brief notification missing');
         assert.strictEqual(mCheck.notif.url, './?tab=planning', 'Morning brief must deep-link to ./?tab=planning');

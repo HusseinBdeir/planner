@@ -82,6 +82,7 @@ html[data-theme="dark"] {
   box-sizing: border-box;
   margin: 0;
   padding: 0;
+  touch-action: manipulation;
   -webkit-tap-highlight-color: transparent;
 }
 
