@@ -356,12 +356,44 @@
   const CLOUD_URL = `${EDGE_HTTP_BASE}/store`;
 
   function isStoreKeyShape(v) {
-    return typeof v === 'string' && /^[a-f0-9]{64}$/.test(v);
+    return (
+      typeof v === 'string' &&
+      (/^[a-f0-9]{64}$/.test(v) || /^bt1\.(?:planner|theo)\.\d+\.\d+\.\d+\.[a-f0-9]{64}$/i.test(v))
+    );
   }
 
   function deriveStoreKeyFromEdgeKey(edgeKey) {
     const clean = String(edgeKey || '').trim();
+    if (/^bt1\.(?:planner|theo)\.\d+\.\d+\.\d+\.[a-f0-9]{64}$/i.test(clean)) return clean;
     return clean.length >= 32 ? sha256HexSync(`theo-edge-v1:${clean}`) : '';
+  }
+
+  let lastPlannerRevokeToastAt = 0;
+  function handlePlannerAuthRevoked(reason = '') {
+    const hadKey = isStoreKeyShape(CLOUD_KEY);
+    try {
+      localStorage.removeItem(PAIR_STORE_KEY);
+    } catch {}
+    CLOUD_KEY = '';
+    updatePairBannerState();
+    if (typeof renderAll === 'function') renderAll();
+    const now = Date.now();
+    if (hadKey || now - lastPlannerRevokeToastAt > 3000) {
+      lastPlannerRevokeToastAt = now;
+      if (typeof showToast === 'function') {
+        showToast(reason || 'Browser session revoked — verify with Authenticator to reconnect.');
+      }
+    }
+  }
+
+  async function maybeHandlePlannerHttp401(res) {
+    if (!res || res.status !== 401) return false;
+    const d = await res.clone().json().catch(() => ({}));
+    if (d?.code === 'browser_trust_revoked' || String(CLOUD_KEY || '').startsWith('bt1.')) {
+      handlePlannerAuthRevoked('Browser session revoked — verify with Authenticator to reconnect.');
+      return true;
+    }
+    return false;
   }
 
   function loadPairedStoreKey() {
@@ -3364,7 +3396,10 @@
         headers: { 'Content-Type': 'text/plain;charset=UTF-8' },
         body: JSON.stringify({ key: CLOUD_KEY, op: 'get_control' })
       });
-      if (!r.ok) return null;
+      if (!r.ok) {
+        if (r.status === 401) await maybeHandlePlannerHttp401(r);
+        return null;
+      }
       const store = await r.json();
       return store?.docs || store || null;
     } catch {
@@ -3913,8 +3948,8 @@
             const isEveningClose = Boolean(payload.openEveningClose);
             reg.showNotification(payload.title || 'Planner', {
               body: payload.body || '',
-              icon: './icon-192.png?v=43',
-              badge: './icon-192.png?v=43',
+              icon: './icon-192.png?v=44',
+              badge: './icon-192.png?v=44',
               tag: payload.tag || 'theo-cmd-notif',
               renotify: false,
               requireInteraction: Boolean(payload.requireInteraction),
@@ -5768,6 +5803,9 @@
         headers: { 'Content-Type': 'text/plain;charset=UTF-8' },
         body: JSON.stringify({ key: CLOUD_KEY, op: 'get_control' })
       });
+      if (!getRes.ok && getRes.status === 401) {
+        await maybeHandlePlannerHttp401(getRes);
+      }
       if (getRes.ok) {
         const store = await getRes.json();
         const docs = store?.docs || store || {};
@@ -5920,6 +5958,9 @@
           })
         });
 
+        if (patchRes && patchRes.status === 401) {
+          await maybeHandlePlannerHttp401(patchRes);
+        }
         if (patchRes && patchRes.ok) {
           if (retiredOldDeviceNow) {
             const latestMeta = getPlannerMigrationMeta();
@@ -13191,7 +13232,7 @@
         }
       });
       navigator.serviceWorker
-        .register('./sw.js?v=43', { updateViaCache: 'none' })
+        .register('./sw.js?v=44', { updateViaCache: 'none' })
         .then(async (reg) => {
           reg.update().catch(() => {});
           if (reg.waiting) reg.waiting.postMessage({ type: 'SKIP_WAITING' });

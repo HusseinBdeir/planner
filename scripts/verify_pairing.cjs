@@ -441,7 +441,11 @@ async function main() {
       const found = [...src.matchAll(/\?v=(\d+)/g)].map((m) => m[1]);
       assert.ok(found.length > 0 && found.every((v) => v === ver), `${label}: every ?v= must be ${ver} (found ${[...new Set(found)].join(',')})`);
     }
-    console.log(`[PASS] Static: no secret in js/endpoints.js, no Microsoft endpoint, ?v=${ver} lockstep`);
+    assert.ok(
+      appJs.includes('function handlePlannerAuthRevoked(') && appJs.includes('maybeHandlePlannerHttp401('),
+      'Planner js/app.js must revoke local bt1 key on HTTP 401 browser_trust_revoked'
+    );
+    console.log(`[PASS] Static: no secret in js/endpoints.js, no Microsoft endpoint, ?v=${ver} lockstep & bt1 revocation`);
     console.log('ALL_PLANNER_PAIRING_CHECKS_PASSED');
   } finally {
     try {
