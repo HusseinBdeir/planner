@@ -632,6 +632,47 @@
     }
   }
 
+  function applyPlannerGateTouchMode(gate) {
+    const inp = gate?.querySelector?.('#planner-gate-code-input');
+    if (!inp) return;
+    const isAuto = isHeadlessQuarantine();
+    const isTouch = !isAuto && (
+      window.matchMedia?.('(pointer: coarse)')?.matches ||
+      (Number(navigator.maxTouchPoints || 0) > 0 && window.innerWidth <= 1024)
+    );
+    if (isTouch) {
+      inp.inputMode = 'none';
+      inp.setAttribute('inputmode', 'none');
+      inp.readOnly = true;
+    } else {
+      inp.inputMode = 'numeric';
+      inp.setAttribute('inputmode', 'numeric');
+      inp.readOnly = false;
+    }
+  }
+
+  function syncPlannerAuthViewport() {
+    const root = document.documentElement;
+    const gate = document.getElementById('planner-auth-gate');
+    const gateOpen = Boolean(gate && !gate.hidden && root.classList.contains('auth-unpaired-boot'));
+    const vv = window.visualViewport;
+    if (!gateOpen || !vv) {
+      root.classList.remove('auth-kb-open');
+      root.style.removeProperty('--auth-vv-h');
+      root.style.removeProperty('--auth-vv-top');
+      return;
+    }
+    const kbOpen = (window.innerHeight - vv.height) > 100;
+    root.classList.toggle('auth-kb-open', kbOpen);
+    if (kbOpen) {
+      root.style.setProperty('--auth-vv-h', `${Math.max(240, Math.round(vv.height))}px`);
+      root.style.setProperty('--auth-vv-top', `${Math.max(0, Math.round(vv.offsetTop || 0))}px`);
+    } else {
+      root.style.removeProperty('--auth-vv-h');
+      root.style.removeProperty('--auth-vv-top');
+    }
+  }
+
   function updatePairBannerState() {
     const sp = new URLSearchParams(location.search || '');
     const isStaff = Boolean(sp.get('task') && sp.get('token'));
@@ -639,7 +680,11 @@
     const gate = document.getElementById('planner-auth-gate');
     const banner = document.getElementById('planner-pair-banner');
     document.documentElement.classList.toggle('auth-unpaired-boot', !isStaff && !paired);
-    if (gate) gate.hidden = isStaff || paired;
+    if (gate) {
+      gate.hidden = isStaff || paired;
+      applyPlannerGateTouchMode(gate);
+    }
+    syncPlannerAuthViewport();
     if (banner) banner.hidden = paired;
   }
 
@@ -3868,8 +3913,8 @@
             const isEveningClose = Boolean(payload.openEveningClose);
             reg.showNotification(payload.title || 'Planner', {
               body: payload.body || '',
-              icon: './icon-192.png?v=42',
-              badge: './icon-192.png?v=42',
+              icon: './icon-192.png?v=43',
+              badge: './icon-192.png?v=43',
               tag: payload.tag || 'theo-cmd-notif',
               renotify: false,
               requireInteraction: Boolean(payload.requireInteraction),
@@ -10793,6 +10838,70 @@
       setTimeout(() => location.reload(), 700);
     });
 
+    const formatGateDisplay = (raw) => {
+      const d = String(raw || '').replace(/\D+/g, '').slice(0, 6);
+      return d.length > 3 ? `${d.slice(0, 3)} ${d.slice(3)}` : d;
+    };
+    const mutatePlannerGateDigits = (mutateFn) => {
+      const input = document.getElementById('planner-gate-code-input');
+      if (!input) return;
+      const cur = String(input.value || '').replace(/\D+/g, '').slice(0, 6);
+      const next = mutateFn(cur);
+      input.value = formatGateDisplay(next);
+      input.dispatchEvent(new Event('input', { bubbles: true }));
+    };
+    const gateNumpad = document.getElementById('planner-gate-numpad');
+    gateNumpad?.addEventListener('pointerdown', (ev) => {
+      if (ev.target?.closest?.('button')) ev.preventDefault();
+    });
+    gateNumpad?.addEventListener('click', (ev) => {
+      const dBtn = ev.target?.closest?.('[data-numpad-digit]');
+      if (dBtn) {
+        const d = String(dBtn.getAttribute('data-numpad-digit') || '').replace(/\D+/g, '');
+        if (d) mutatePlannerGateDigits((cur) => (cur.length >= 6 ? cur : `${cur}${d}`).slice(0, 6));
+        return;
+      }
+      if (ev.target?.closest?.('[data-numpad-back]')) {
+        mutatePlannerGateDigits((cur) => cur.slice(0, -1));
+      }
+    });
+    document.addEventListener('keydown', (ev) => {
+      const gate = document.getElementById('planner-auth-gate');
+      if (!gate || gate.hidden) return;
+      const input = document.getElementById('planner-gate-code-input');
+      if (!input || !input.readOnly) return;
+      const ae = document.activeElement;
+      if (ae && ae !== input && (/^(INPUT|TEXTAREA|SELECT)$/.test(ae.tagName) || ae.isContentEditable)) return;
+      if (/^\d$/.test(ev.key) && !ev.ctrlKey && !ev.metaKey && !ev.altKey) {
+        ev.preventDefault();
+        mutatePlannerGateDigits((cur) => (cur.length >= 6 ? cur : `${cur}${ev.key}`).slice(0, 6));
+      } else if (ev.key === 'Backspace') {
+        ev.preventDefault();
+        mutatePlannerGateDigits((cur) => cur.slice(0, -1));
+      } else if (ev.key === 'Enter') {
+        ev.preventDefault();
+        document.getElementById('planner-gate-form')?.requestSubmit();
+      }
+    });
+    document.addEventListener('paste', (ev) => {
+      const gate = document.getElementById('planner-auth-gate');
+      if (!gate || gate.hidden) return;
+      const input = document.getElementById('planner-gate-code-input');
+      const ae = document.activeElement;
+      if (ae && ae !== input && (/^(INPUT|TEXTAREA|SELECT)$/.test(ae.tagName) || ae.isContentEditable)) return;
+      const txt = ev.clipboardData?.getData('text') || '';
+      const digits = txt.replace(/\D+/g, '');
+      if (digits.length === 6 && /^[\d\s-]+$/.test(txt.trim())) {
+        ev.preventDefault();
+        mutatePlannerGateDigits(() => digits);
+      }
+    });
+    if (window.visualViewport) {
+      window.visualViewport.addEventListener('resize', syncPlannerAuthViewport);
+      window.visualViewport.addEventListener('scroll', syncPlannerAuthViewport);
+    }
+    window.addEventListener('resize', syncPlannerAuthViewport);
+
     document.getElementById('planner-gate-code-input')?.addEventListener('input', (ev) => {
       const val = String(ev.target.value || '').trim();
       const digits = val.replace(/\D+/g, '');
@@ -10811,10 +10920,10 @@
       const input = document.getElementById('planner-gate-code-input');
       const digits = clipText.replace(/\D+/g, '');
       if (digits.length === 6 && /^[\d\s-]+$/.test(clipText)) {
-        if (input) input.value = digits;
+        if (input) input.value = formatGateDisplay(digits);
         document.getElementById('planner-gate-form')?.requestSubmit();
       } else {
-        input?.focus();
+        if (input && !input.readOnly) input.focus({ preventScroll: true });
         setPlannerGateError(clipText ? 'Clipboard does not contain a 6-digit code.' : 'Paste your 6-digit Authenticator code.');
       }
     });
@@ -13082,7 +13191,7 @@
         }
       });
       navigator.serviceWorker
-        .register('./sw.js?v=42', { updateViaCache: 'none' })
+        .register('./sw.js?v=43', { updateViaCache: 'none' })
         .then(async (reg) => {
           reg.update().catch(() => {});
           if (reg.waiting) reg.waiting.postMessage({ type: 'SKIP_WAITING' });

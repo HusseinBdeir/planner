@@ -305,6 +305,25 @@ async function main() {
       assert.ok(g.inputFont >= 16, `16px input stops iOS focus zoom (got ${g.inputFont})`);
       assert.ok(g.inputW >= 96, `code field wide enough for 6 digits (got ${g.inputW})`);
       assert.strictEqual(g.titleAttrs, 0, 'no native title tooltips');
+      // Numpad & dir="ltr" interactive check (digits append 000 000 format, backspace deletes)
+      const padCheck = await t.ev(`(() => {
+        const inp = document.getElementById('planner-gate-code-input');
+        const pad = document.getElementById('planner-gate-numpad');
+        const d4 = pad?.querySelector('[data-numpad-digit="4"]');
+        const d8 = pad?.querySelector('[data-numpad-digit="8"]');
+        const bk = pad?.querySelector('[data-numpad-back]');
+        d4?.click(); d8?.click();
+        const afterTwo = inp?.value || '';
+        bk?.click();
+        const afterBack = inp?.value || '';
+        bk?.click();
+        return { inpDir: inp?.dir, padDir: pad?.dir, afterTwo, afterBack, cleared: inp?.value || '' };
+      })()`);
+      assert.strictEqual(padCheck.inpDir, 'ltr');
+      assert.strictEqual(padCheck.padDir, 'ltr');
+      assert.strictEqual(padCheck.afterTwo, '48');
+      assert.strictEqual(padCheck.afterBack, '4');
+      assert.strictEqual(padCheck.cleared, '');
       if (shotDir) await t.screenshot(path.join(shotDir, 'planner-unpaired-390.png'));
       assert.strictEqual(t.relayRequests.filter((r) => r.host === new URL(RELAY).hostname).length, 0, 'an unpaired device sends nothing to the relay');
 
