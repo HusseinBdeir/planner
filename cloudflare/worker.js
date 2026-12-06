@@ -26,9 +26,15 @@ function applySecurityHeaders(headers, pathname) {
     pathname === '/index.html' ||
     pathname === '/reset.html' ||
     pathname === '/sw.js' ||
-    pathname === '/manifest.json'
+    pathname === '/manifest.json' ||
+    pathname.endsWith('.shortcut')
   ) {
     headers.set('Cache-Control', 'no-cache');
+  }
+  if (pathname.startsWith('/assets/') && pathname.endsWith('.shortcut')) {
+    const fname = pathname.slice('/assets/'.length);
+    headers.set('Content-Type', 'application/octet-stream');
+    headers.set('Content-Disposition', `attachment; filename="${fname}"`);
   }
 }
 

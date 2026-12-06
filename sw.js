@@ -1,20 +1,20 @@
-/* Planner: Standalone Executive & Personal PWA for Planning, Tasks, Delegation, 100% Score & Shia Prayer Times (Service Worker v45.0.1) */
-const CACHE_NAME = 'bhf-planner-v45.0.1';
+/* Planner: Standalone Executive & Personal PWA for Planning, Tasks, Delegation, 100% Score & Shia Prayer Times (Service Worker v45.0.2) */
+const CACHE_NAME = 'bhf-planner-v45.0.2';
 const NAV_CACHE = 'theo-cmd-nav-handoff-v1';
 const PENDING_NAV_URL = './__theo_cmd_pending_nav.json';
 const UNREAD_NOTIFS_URL = './__theo_cmd_unread_notifs.json';
 const APP_SHELL = [
   './',
   './index.html',
-  './css/command.css?v=45.0.1',
-  './js/endpoints.js?v=45.0.1',
-  './js/planner_engine.js?v=45.0.1',
-  './js/app.js?v=45.0.1',
-  './manifest.json?v=45.0.1',
-  './icon.svg?v=45.0.1',
-  './icon-180.png?v=45.0.1',
-  './icon-192.png?v=45.0.1',
-  './icon-512.png?v=45.0.1'
+  './css/command.css?v=45.0.2',
+  './js/endpoints.js?v=45.0.2',
+  './js/planner_engine.js?v=45.0.2',
+  './js/app.js?v=45.0.2',
+  './manifest.json?v=45.0.2',
+  './icon.svg?v=45.0.2',
+  './icon-180.png?v=45.0.2',
+  './icon-192.png?v=45.0.2',
+  './icon-512.png?v=45.0.2'
 ];
 
 self.addEventListener('install', (event) => {
@@ -94,8 +94,8 @@ function buildNotifOptions(d, isRepeat = false) {
   const nav = buildCmdDeepLink(d);
   return {
     body: d.body || 'Tap to open Planner.',
-    icon: './icon-192.png?v=45.0.1',
-    badge: './icon-192.png?v=45.0.1',
+    icon: './icon-192.png?v=45.0.2',
+    badge: './icon-192.png?v=45.0.2',
     tag: d.tag || 'theo-cmd-notif',
     renotify: !isRepeat,
     silent: Boolean(isRepeat),
@@ -415,6 +415,7 @@ self.addEventListener('fetch', (event) => {
   const url = new URL(req.url);
   if (url.origin !== self.location.origin) return;
   if (url.pathname.startsWith('/api/')) return;
+  if (url.pathname.endsWith('.shortcut')) return;
 
   const isCodeOrHtml =
     req.mode === 'navigate' ||

@@ -118,6 +118,7 @@ async function main() {
   assert.ok(scoreShortcut && scoreShortcut.short_name === 'Score', 'manifest.json score shortcut short_name must be Score');
   assert.ok(sw.includes("u.hostname === 'planner.husseinbdeir.workers.dev'"), 'isCommandClientUrl must match Cloudflare root host');
   assert.ok(!appJs.includes('https://husseinbdeir.github.io/planner/'), 'delegation URL must point to planner.husseinbdeir.workers.dev');
+  assert.ok(!appJs.includes('raw.githubusercontent.com'), 'Planner app.js must have zero raw.githubusercontent.com URLs');
   assert.ok(appJs.includes("const base = 'https://planner.husseinbdeir.workers.dev/';"), 'getDelegationMagicUrl must use Cloudflare URL');
   assert.ok(html.includes('id="planner-migrate-banner"'), 'index.html must include #planner-migrate-banner');
 
@@ -139,6 +140,12 @@ async function main() {
   const rReset = await workerMod.default.fetch(new Request('https://planner.husseinbdeir.workers.dev/reset.html'), env);
   assert.equal(rReset.status, 200);
   assert.equal(rReset.headers.get('cache-control'), 'no-cache');
+
+  const rShortcut = await workerMod.default.fetch(new Request('https://planner.husseinbdeir.workers.dev/assets/Text-to-Plan.shortcut'), env);
+  assert.equal(rShortcut.status, 200);
+  assert.equal(rShortcut.headers.get('cache-control'), 'no-cache');
+  assert.equal(rShortcut.headers.get('content-type'), 'application/octet-stream');
+  assert.equal(rShortcut.headers.get('content-disposition'), 'attachment; filename="Text-to-Plan.shortcut"');
 
   for (const blocked of ['/scripts/verify_pairing.cjs', '/scripts/deploy_cf.mjs', '/cloudflare/worker.js', '/wrangler.toml', '/.git/HEAD', '/css/../wrangler.toml', '/css/%2e%2e/wrangler.toml']) {
     const rb = await workerMod.default.fetch(new Request(`https://planner.husseinbdeir.workers.dev${blocked}`), env);

@@ -3948,8 +3948,8 @@
             const isEveningClose = Boolean(payload.openEveningClose);
             reg.showNotification(payload.title || 'Planner', {
               body: payload.body || '',
-              icon: './icon-192.png?v=45.0.1',
-              badge: './icon-192.png?v=45.0.1',
+              icon: './icon-192.png?v=45.0.2',
+              badge: './icon-192.png?v=45.0.2',
               tag: payload.tag || 'theo-cmd-notif',
               renotify: false,
               requireInteraction: Boolean(payload.requireInteraction),
@@ -9714,11 +9714,11 @@
     const tokens = Array.isArray(state.ingestTokens) ? state.ingestTokens : [];
     const minted = state.mintedIngestToken || '';
     const externalVoiceShortcutUrl =
-      'https://raw.githubusercontent.com/HusseinBdeir/planner/main/assets/Voice-to-Plan.shortcut';
+      'https://theo.husseinbdeir.workers.dev/assets/Voice-to-Plan.shortcut';
     const externalShortcutUrl =
-      'https://raw.githubusercontent.com/HusseinBdeir/planner/main/assets/Text-to-Plan.shortcut';
+      'https://theo.husseinbdeir.workers.dev/assets/Text-to-Plan.shortcut';
     const externalScreenshotShortcutUrl =
-      'https://raw.githubusercontent.com/HusseinBdeir/planner/main/assets/Screenshot-to-Plan.shortcut';
+      'https://theo.husseinbdeir.workers.dev/assets/Screenshot-to-Plan.shortcut';
 
     titleWrap.innerHTML = `
       <div>
@@ -13232,7 +13232,7 @@
         }
       });
       navigator.serviceWorker
-        .register('./sw.js?v=45.0.1', { updateViaCache: 'none' })
+        .register('./sw.js?v=45.0.2', { updateViaCache: 'none' })
         .then(async (reg) => {
           reg.update().catch(() => {});
           if (reg.waiting) reg.waiting.postMessage({ type: 'SKIP_WAITING' });

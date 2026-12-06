@@ -649,7 +649,7 @@ async function runCdpUiSuite() {
       const shortcutMeta = await t.ev(`(() => {
         const lnk = document.getElementById('lnk-download-text-shortcut');
         const vLnk = document.getElementById('lnk-download-voice-shortcut');
-        const sameOrigLinks = Array.from(document.querySelectorAll('a[href$=".shortcut"]')).filter(a => !a.href.includes('raw.githubusercontent.com'));
+        const sameOrigLinks = Array.from(document.querySelectorAll('a[href$=".shortcut"]')).filter(a => !a.href.startsWith('https://theo.husseinbdeir.workers.dev/assets/'));
         return {
           href: lnk?.getAttribute('href'),
           vHref: vLnk?.getAttribute('href'),
@@ -661,8 +661,8 @@ async function runCdpUiSuite() {
         };
       })()`);
       assert.ok(shortcutMeta.hasMicBtn, 'composer mic button present');
-      assert.ok(shortcutMeta.href.startsWith('https://raw.githubusercontent.com/'), 'text installer link must point to external origin');
-      assert.ok(shortcutMeta.vHref.startsWith('https://raw.githubusercontent.com/') && shortcutMeta.vHref.includes('Voice-to-Plan.shortcut'), 'voice installer link must point to external origin');
+      assert.strictEqual(shortcutMeta.href, 'https://theo.husseinbdeir.workers.dev/assets/Text-to-Plan.shortcut', 'text installer link must point to Cloudflare external origin');
+      assert.strictEqual(shortcutMeta.vHref, 'https://theo.husseinbdeir.workers.dev/assets/Voice-to-Plan.shortcut', 'voice installer link must point to Cloudflare external origin');
       assert.strictEqual(shortcutMeta.sameOrigCount, 0, 'zero foreground same-origin .shortcut links');
       await t.ev(`document.querySelector('[data-text-act="close-shortcut-drawer"]').click()`);
       await t.ev(`document.getElementById('sheet-close-btn').click()`);
@@ -792,7 +792,7 @@ async function runCdpUiSuite() {
         assert.ok(
           shortcutInfo.some(
             (l) =>
-              l.href.includes('https://raw.githubusercontent.com/HusseinBdeir/planner/main/assets/Screenshot-to-Plan.shortcut') &&
+              l.href === 'https://theo.husseinbdeir.workers.dev/assets/Screenshot-to-Plan.shortcut' &&
               l.target === '_blank' &&
               l.rel.includes('external')
           ),

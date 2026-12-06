@@ -66,6 +66,12 @@ def sign_and_save(wf, shortcut_name, out_path):
     with open(out_path, "wb") as f:
         f.write(signed)
     print(f"Signed {shortcut_name} ({len(signed)} bytes, AEA1) -> {out_path}")
+    theo_assets = os.path.join(os.path.dirname(REPO_ROOT), "theo", "assets")
+    if os.path.isdir(theo_assets):
+        theo_out = os.path.join(theo_assets, os.path.basename(out_path))
+        with open(theo_out, "wb") as f:
+            f.write(signed)
+        print(f"Mirrored {shortcut_name} -> {theo_out}")
 
 
 def build_text_shortcut():
