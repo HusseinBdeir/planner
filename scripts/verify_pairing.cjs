@@ -436,9 +436,9 @@ async function main() {
     const appJs = fs.readFileSync(path.join(REPO_ROOT, 'js', 'app.js'), 'utf8');
     assert.ok(!/logic\.azure\.com|powerplatform\.com|dynamics\.com/i.test(appJs + endpoints), 'no Microsoft endpoint left in the shipped JavaScript');
     const sw = fs.readFileSync(path.join(REPO_ROOT, 'sw.js'), 'utf8');
-    const ver = sw.match(/CACHE_NAME\s*=\s*'bhf-planner-v(\d+)'/)[1];
+    const ver = sw.match(/CACHE_NAME\s*=\s*'bhf-planner-v(\d+(?:\.\d+)*)'/)[1];
     for (const [label, src] of [['index.html', fs.readFileSync(path.join(REPO_ROOT, 'index.html'), 'utf8')], ['sw.js', sw], ['manifest.json', fs.readFileSync(path.join(REPO_ROOT, 'manifest.json'), 'utf8')], ['js/app.js', appJs]]) {
-      const found = [...src.matchAll(/\?v=(\d+)/g)].map((m) => m[1]);
+      const found = [...src.matchAll(/\?v=(\d+(?:\.\d+)*)/g)].map((m) => m[1]);
       assert.ok(found.length > 0 && found.every((v) => v === ver), `${label}: every ?v= must be ${ver} (found ${[...new Set(found)].join(',')})`);
     }
     assert.ok(

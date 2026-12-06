@@ -67,6 +67,36 @@ if (IS_DRY) {
   console.log('[deploy_cf:planner] --dry mode: skipping wrangler deploy.');
   process.exit(0);
 }
+// A release lands above what is live: a version number never repeats or goes back
+// (rules: python ~/bhfirms/memory/Admin/pwa-version.py rules). --redeploy allows the same number again.
+{
+  const localVer = (fs.readFileSync(path.join(REPO_ROOT, 'sw.js'), 'utf8').match(/CACHE_NAME\s*=\s*'bhf-planner-v(\d+(?:\.\d+)*)'/) || [])[1] || '';
+  if (!/^\d+\.\d+\.\d+$/.test(localVer)) {
+    console.error(`[deploy_cf:planner] sw.js version ${localVer || '(missing)'} is not MAJOR.MINOR.PATCH; bump with memory/Admin/pwa-version.py`);
+    process.exit(1);
+  }
+  const parts = (v) => { const p = String(v).split('.').map(Number); while (p.length < 3) p.push(0); return p; };
+  const cmp = (a, b) => { const x = parts(a); const y = parts(b); for (let k = 0; k < 3; k += 1) if (x[k] !== y[k]) return x[k] - y[k]; return 0; };
+  if (!process.argv.includes('--skip-live-version-check')) {
+    let liveVer = '';
+    try {
+      const res = await fetch('https://planner.husseinbdeir.workers.dev/sw.js', { cache: 'no-store', signal: AbortSignal.timeout(20000) });
+      liveVer = ((await res.text()).match(/CACHE_NAME\s*=\s*'bhf-planner-v(\d+(?:\.\d+)*)'/) || [])[1] || '';
+    } catch {
+      liveVer = '';
+    }
+    if (!liveVer) {
+      console.error('[deploy_cf:planner] Cannot read the live version; not deploying blind (--skip-live-version-check only for a first deploy).');
+      process.exit(1);
+    }
+    const c = cmp(localVer, liveVer);
+    if (c < 0 || (c === 0 && !process.argv.includes('--redeploy'))) {
+      console.error(`[deploy_cf:planner] v${localVer} is not above live v${liveVer}: another release went out first. Rebase onto origin/main and bump with memory/Admin/pwa-version.py.`);
+      process.exit(1);
+    }
+    console.log(`[deploy_cf:planner] Version check: v${localVer} is above live v${liveVer}.`);
+  }
+}
 
 const UNDICI_INIT_JS =
   'fetch("http://127.0.0.1:1",{signal:AbortSignal.abort()}).catch(()=>{});' +

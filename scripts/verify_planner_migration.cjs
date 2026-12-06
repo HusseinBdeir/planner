@@ -106,9 +106,10 @@ async function main() {
 
   assert.equal(manifest.id, './', 'manifest.id must be ./');
   assert.equal(manifest.name, 'Planner', 'manifest.name must be Planner');
-  const verMatch = sw.match(/CACHE_NAME\s*=\s*'bhf-planner-v(\d+)'/);
-  assert.ok(verMatch && Number(verMatch[1]) >= 36, 'sw.js must be v36+');
+  const verMatch = sw.match(/CACHE_NAME\s*=\s*'bhf-planner-v(\d+(?:\.\d+)*)'/);
+  assert.ok(verMatch && Number(verMatch[1].split('.')[0]) >= 36, 'sw.js must be v36+');
   const ver = verMatch[1];
+  assert.match(ver, /^\d+\.\d+\.\d+$/, `sw.js version ${ver} must be MAJOR.MINOR.PATCH (bump with memory/Admin/pwa-version.py)`);
   assert.ok(html.includes('<title>Planner</title>'), 'index.html title must be Planner');
   assert.ok(!html.includes('<title>Planner —'), 'index.html title must not have subtitle');
   const scoreShortcut = (manifest.shortcuts || []).find((s) => s && s.url === './?tab=score');
@@ -474,8 +475,8 @@ async function main() {
     const cmdSw = fs.readFileSync(path.join(ROOT, 'sw.js'), 'utf8');
     const cmdMan = fs.readFileSync(path.join(ROOT, 'manifest.json'), 'utf8');
     const cmdApp = fs.readFileSync(path.join(ROOT, 'js', 'app.js'), 'utf8');
-    const verM = cmdSw.match(/const CACHE_NAME = 'bhf-planner-v(\d+)';/);
-    assert.ok(verM && Number(verM[1]) >= 36, 'sw.js must be bumped to bhf-planner-v36+');
+    const verM = cmdSw.match(/const CACHE_NAME = 'bhf-planner-v(\d+(?:\.\d+)*)';/);
+    assert.ok(verM && Number(verM[1].split('.')[0]) >= 36, 'sw.js must be bumped to bhf-planner-v36+');
     const cmdVer = verM[1];
     assert.ok(cmdIdx.includes(`manifest.json?v=${cmdVer}`) && cmdIdx.includes(`css/command.css?v=${cmdVer}`) && cmdIdx.includes('class="pwa-status-bar-surface"'), `index.html v${cmdVer} & status-bar surface mismatch`);
     assert.ok(cmdApp.includes(`sw.js?v=${cmdVer}'`), `js/app.js must register sw.js?v=${cmdVer}`);
