@@ -95,6 +95,7 @@ html, body {
   height: 100vh;
   min-height: 100vh;
   overflow: hidden;
+  overscroll-behavior: none;
   background: var(--bg-ink);
   color: var(--text-primary);
   font-family: 'Instrument Sans', -apple-system, BlinkMacSystemFont, sans-serif;
@@ -1062,6 +1063,7 @@ html[data-theme="dark"] .capture-submit-btn {
   align-items: center;
   gap: 5px;
   overflow-x: auto;
+  overscroll-behavior-x: contain;
   scrollbar-width: none;
   padding-bottom: 1px;
 }
@@ -1171,6 +1173,7 @@ html[data-theme="dark"] .mini-chip.wa-btn {
   border: 1px solid var(--border-subtle);
   box-shadow: var(--shadow-xs);
   overflow-x: auto;
+  overscroll-behavior-x: contain;
   max-width: 100%;
   scrollbar-width: none;
 }
@@ -1266,6 +1269,7 @@ html[data-theme="dark"] .planning-mode-btn.active {
   .horizon-week-strip {
     display: flex;
     overflow-x: auto;
+    overscroll-behavior-x: contain;
     scrollbar-width: none;
     -webkit-overflow-scrolling: touch;
     scroll-snap-type: x proximity;
@@ -2142,6 +2146,7 @@ html[data-theme="dark"] .bento-micro-row {
   align-items: center;
   gap: 6px;
   overflow-x: auto;
+  overscroll-behavior-x: contain;
   scrollbar-width: none;
   padding-bottom: 2px;
 }
@@ -2340,6 +2345,7 @@ html[data-theme="dark"] .bento-micro-row {
   align-items: center;
   gap: 6px;
   overflow-x: auto;
+  overscroll-behavior-x: contain;
   scrollbar-width: none;
   padding: 2px 0;
   width: 100%;

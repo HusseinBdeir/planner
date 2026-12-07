@@ -112,6 +112,7 @@ async function main() {
   assert.match(ver, /^\d+\.\d+\.\d+$/, `sw.js version ${ver} must be MAJOR.MINOR.PATCH (bump with memory/Admin/pwa-version.py)`);
   // iOS double-tap zoom guard (PWA.md § 3.14): on every element, so quick repeated keypad taps never zoom.
   assert.match(fs.readFileSync(path.join(ROOT, 'css', 'command.css'), 'utf8'), /^\*(?:\s*,\s*\*::(?:before|after))*\s*\{[^}]*\btouch-action:\s*manipulation\s*;/m, 'css/command.css must carry the iOS double-tap zoom guard');
+  assert.match(fs.readFileSync(path.join(ROOT, 'css', 'command.css'), 'utf8'), /html,\s*body\s*\{[^}]*\boverscroll-behavior:\s*none\s*;/s, 'css/command.css must set overscroll-behavior: none on html, body');
   assert.ok(html.includes('<title>Planner</title>'), 'index.html title must be Planner');
   assert.ok(!html.includes('<title>Planner —'), 'index.html title must not have subtitle');
   const scoreShortcut = (manifest.shortcuts || []).find((s) => s && s.url === './?tab=score');
