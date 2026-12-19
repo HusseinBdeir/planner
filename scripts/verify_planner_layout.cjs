@@ -397,11 +397,19 @@ function pageSetup(o) {
   // two edits are never stamped with the same time and time-based tap guards behave as they do live.
   const RealDate = Date;
   let t0 = Number(sessionStorage.getItem('__planner_test_t0'));
+  let start = Number(sessionStorage.getItem('__planner_test_start')) || o.now;
   if (!t0) {
     t0 = RealDate.now();
     sessionStorage.setItem('__planner_test_t0', String(t0));
   }
-  const testNow = () => o.now + (RealDate.now() - t0);
+  const testNow = () => start + (RealDate.now() - t0);
+  // Moves the clock to another instant (kept across reloads), e.g. to cross midnight.
+  const jumpTo = (ms) => {
+    start = ms;
+    t0 = RealDate.now();
+    sessionStorage.setItem('__planner_test_start', String(start));
+    sessionStorage.setItem('__planner_test_t0', String(t0));
+  };
   class FixedDate extends RealDate {
     constructor(...a) { super(...(a.length ? a : [testNow()])); }
     static now() { return testNow(); }
@@ -484,7 +492,7 @@ function pageSetup(o) {
     }
   };
   window.__t = {
-    out, perm, txt, shown, all, num, rect, reminders,
+    out, perm, txt, shown, all, num, rect, reminders, jumpTo,
     text: (sel, sheetSel) => { const el = all(sel, sheetSel)[0]; return el ? label(el) : null; },
     texts: (sel) => all(sel).map(label),
     attrs: (sel, names) => all(sel).map((el) => names.map((n) => el.getAttribute(n)).find((v) => v !== null) || ''),
@@ -652,15 +660,51 @@ async function acquireSharedLightSeat(label) {
   }
 }
 
+// Static server for the app under test plus one headless browser with a throwaway profile.
+// Returns the CDP connection, the base URL and a close() that removes everything again.
+async function launch(label) {
+  const seat = await acquireSharedLightSeat(label);
+  const userDataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'planner-layout-verify-'));
+  let srv = null;
+  let proc = null;
+  let cdp = null;
+  const close = async () => {
+    try { cdp?.ws.close(); } catch {}
+    try { proc?.kill(); } catch {}
+    try { srv?.close(); } catch {}
+    await sleep(300);
+    fs.rmSync(userDataDir, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 });
+    try { seat?.leaveSync(); } catch {}
+  };
+  try {
+    const cdpPort = await freePort();
+    let port;
+    ({ srv, port } = await startStatic(APP_ROOT));
+    proc = spawn(findBrowser(), ['--headless=new', `--remote-debugging-port=${cdpPort}`, `--user-data-dir=${userDataDir}`, '--no-first-run', '--no-default-browser-check', '--disable-gpu', '--mute-audio', '--hide-scrollbars', 'about:blank'], { stdio: 'ignore', windowsHide: true });
+    let version = null;
+    for (let i = 0; i < 60 && !version; i++) {
+      await sleep(250);
+      try { version = await (await fetch(`http://127.0.0.1:${cdpPort}/json/version`)).json(); } catch {}
+    }
+    assert.ok(version, 'browser CDP endpoint did not start');
+    cdp = new Cdp(version.webSocketDebuggerUrl);
+    await cdp.ready;
+    return { cdp, base: `http://127.0.0.1:${port}`, close };
+  } catch (err) {
+    await close();
+    throw err;
+  }
+}
+
 const VK = { Enter: 13, Escape: 27, Tab: 9, ' ': 32 };
 
 // One fresh browser context per page: seeded storage, fixed clock and time zone, network fenced in.
-async function openPage(cdp, base, { viewport, theme = 'light', fixtureState, url = '', permission = 'default', permissionResult = 'denied' }) {
+async function openPage(cdp, base, { viewport, theme = 'light', fixtureState, url = '', permission = 'default', permissionResult = 'denied', now = NOW }) {
   const { browserContextId } = await cdp.send('Target.createBrowserContext');
   const { targetId } = await cdp.send('Target.createTarget', { url: 'about:blank', browserContextId });
   const { sessionId } = await cdp.send('Target.attachToTarget', { targetId, flatten: true });
   const S = (m, p) => cdp.send(m, p, sessionId);
-  const log = { errors: [], relayOps: [], blockedHosts: new Set(), fileChoosers: 0 };
+  const log = { errors: [], relayOps: [], blockedHosts: new Set(), fileChoosers: 0, dialogs: [] };
   const t = { S, log, actions: 0, relay: null };
   cdp.handlers.push((msg) => {
     if (msg.sessionId !== sessionId) return;
@@ -670,6 +714,10 @@ async function openPage(cdp, base, { viewport, theme = 'light', fixtureState, ur
       log.errors.push(`uncaught: ${msg.params.exceptionDetails.exception?.description || msg.params.exceptionDetails.text}`);
     } else if (msg.method === 'Page.fileChooserOpened') {
       log.fileChoosers += 1;
+    } else if (msg.method === 'Page.javascriptDialogOpening') {
+      // Native confirm / alert: recorded and answered (dismissed unless the flow set t.acceptDialogs).
+      log.dialogs.push(`${msg.params.type}: ${msg.params.message}`);
+      S('Page.handleJavaScriptDialog', { accept: Boolean(t.acceptDialogs) }).catch(() => {});
     } else if (msg.method === 'Fetch.requestPaused') {
       const { requestId, request } = msg.params;
       const host = new URL(request.url).hostname;
@@ -712,7 +760,7 @@ async function openPage(cdp, base, { viewport, theme = 'light', fixtureState, ur
     S('Emulation.setDeviceMetricsOverride', { width: viewport.width, height, deviceScaleFactor: viewport.mobile ? 2 : 1, mobile: viewport.mobile });
   await t.setViewport();
   await S('Page.addScriptToEvaluateOnNewDocument', {
-    source: `(${pageSetup})(${J({ now: NOW, storeKey: STORE_KEY, theme, state: J(fixtureState), permission, permissionResult })})`
+    source: `(${pageSetup})(${J({ now, storeKey: STORE_KEY, theme, state: J(fixtureState), permission, permissionResult })})`
   });
 
   const ev = async (expression) => {
@@ -2157,27 +2205,9 @@ async function main() {
   const keyboard = [];
   let fontNote = '';
 
-  let seat = null;
-  let userDataDir = '';
-  let srv = null;
-  let proc = null;
-  let cdp = null;
+  const browser = await launch('planner-layout');
   try {
-    seat = await acquireSharedLightSeat('planner-layout');
-    const cdpPort = await freePort();
-    userDataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'planner-layout-verify-'));
-    let port;
-    ({ srv, port } = await startStatic(APP_ROOT));
-    const base = `http://127.0.0.1:${port}`;
-    proc = spawn(findBrowser(), ['--headless=new', `--remote-debugging-port=${cdpPort}`, `--user-data-dir=${userDataDir}`, '--no-first-run', '--no-default-browser-check', '--disable-gpu', '--mute-audio', '--hide-scrollbars', 'about:blank'], { stdio: 'ignore', windowsHide: true });
-    let version = null;
-    for (let i = 0; i < 60 && !version; i++) {
-      await sleep(250);
-      try { version = await (await fetch(`http://127.0.0.1:${cdpPort}/json/version`)).json(); } catch {}
-    }
-    assert.ok(version, 'browser CDP endpoint did not start');
-    cdp = new Cdp(version.webSocketDebuggerUrl);
-    await cdp.ready;
+    const { cdp, base } = browser;
 
     // Checks the page only read from the (mocked) relay, apart from the calls a flow declares.
     const finish = (t, name, allow = []) => {
@@ -2347,12 +2377,7 @@ async function main() {
       }
     }
   } finally {
-    try { cdp?.ws.close(); } catch {}
-    try { proc?.kill(); } catch {}
-    try { srv?.close(); } catch {}
-    await sleep(300);
-    if (userDataDir) fs.rmSync(userDataDir, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 });
-    try { seat?.leaveSync(); } catch {}
+    await browser.close();
   }
 
   const src = staticInventory();
@@ -2402,7 +2427,13 @@ async function main() {
   console.log(`verify_planner_layout: ${SMOKE ? 'SMOKE FIXTURE PASSED' : `DONE (${runs.length} views, ${flows.length} flow runs${STRICT ? ', strict' : ''})`}`);
 }
 
-main().catch((err) => {
-  console.error(err);
-  process.exit(1);
-});
+// Run as a script: the layout and flow suite. Required from another verifier (verify_planner_daily.cjs):
+// only the harness is exported and nothing runs.
+if (require.main === module) {
+  main().catch((err) => {
+    console.error(err);
+    process.exit(1);
+  });
+} else {
+  module.exports = { APP_ROOT, STRICT, ONLY, wanted, flag, arg, NOW, TIMEZONE, HOUR, TODAY, TOMORROW, day, VIEWPORTS, SEL, q, ROSTER, plan, hold, launch, openPage, pageErrors, sleep, J, Pending };
+}
