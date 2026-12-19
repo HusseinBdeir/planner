@@ -14470,8 +14470,29 @@
       true
     );
     if (sheetBackdropEl && typeof MutationObserver === 'function') {
+      // One temporary history entry per open sheet lets phone Back dismiss it.
+      // Use the same URL and never put draft text or task details into history.
+      let returningFromSheet = false;
+      const enterSheet = () => {
+        if (returningFromSheet || history.state?.plannerSheet || location.search || location.hash) return;
+        try {
+          history.pushState({ plannerSheet: true }, '');
+        } catch {
+          // Embedded browsers may restrict history. The close button and Escape still work.
+        }
+      };
+      window.addEventListener('popstate', () => {
+        if (returningFromSheet) {
+          returningFromSheet = false;
+          // The next sheet may have opened while the browser was traversing history.
+          if (!sheetBackdropEl.hidden) enterSheet();
+        } else if (!sheetBackdropEl.hidden && !history.state?.plannerSheet) {
+          closeActiveSheet();
+        }
+      });
       new MutationObserver(() => {
         if (!sheetBackdropEl.hidden) {
+          enterSheet();
           // A toast from the previous action must not sit over the sheet's buttons; Undo stays in the header chip.
           const stack = document.getElementById('toast-stack');
           if (stack) stack.innerHTML = '';
@@ -14495,6 +14516,14 @@
             target?.focus({ preventScroll: true });
           }, 60);
         } else {
+          if (history.state?.plannerSheet && !returningFromSheet) {
+            returningFromSheet = true;
+            try {
+              history.back();
+            } catch {
+              returningFromSheet = false;
+            }
+          }
           const suppress = sheetFocusSuppressRestore;
           const keep = sheetFocusKeepOpener;
           sheetFocusSuppressRestore = false;

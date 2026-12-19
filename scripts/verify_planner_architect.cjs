@@ -709,6 +709,89 @@ async function runCdpUiSuite() {
         assert.deepStrictEqual(await ids(), before, 'inline forms must reject impossible dates');
       });
 
+    // Synthetic staff links only. Stub clipboard and external handoffs before the app boots.
+    const seedHandoff = seedLedger + `;(() => {
+      const key = 'theo_command_state_v1';
+      const ledger = JSON.parse(localStorage.getItem(key));
+      const r = ledger.reminders.find(r => r.id === 't_1');
+      Object.assign(r, {
+        isDelegated: true, assigneeName: 'Karim', assigneeId: 'tm_1',
+        staffNote: 'Note for the first owner', delegationStatus: 'blocked', taskToken: 'previous-test-link'
+      });
+      ledger.teamRoster.push({id:'tm_2',name:'Rita',role:'Coordinator',bu:'holding',phone:''});
+      localStorage.setItem(key,JSON.stringify(ledger));
+      window.handoffs = [];
+      window.open = () => { window.handoffs.push('opened'); return null; };
+      Object.defineProperty(navigator, 'clipboard', {value: {writeText: async value => {
+        if (!window.canCopy) throw new DOMException('Clipboard denied in test', 'NotAllowedError');
+        window.handoffs.push(value);
+      }}});
+    })()`;
+
+    await scenario('Reassigning a task resets the staff link and preserves explicit confirmation on copy',
+      {width: 320, height: 680, mobile: true, seedScript: seedHandoff}, async ({ ev, waitFor }) => {
+        const item = () => ev("JSON.parse(localStorage.getItem('theo_command_state_v1')).reminders.find(r=>r.id==='t_1')");
+        const click = async (sel) => {
+          const el = `[...document.querySelectorAll(${JSON.stringify(sel)})].find(n => n.offsetWidth && !n.disabled)`;
+          await waitFor(`!!${el}`, sel, 2500);
+          await ev(`${el}.click()`);
+          await sleep(180);
+        };
+        const edit = async (person) => {
+          await click('[data-tab=tasks]');
+          await click('#view-tasks [data-act=open-workbench][data-id=t_1]');
+          await ev(`document.querySelector('#wb-assignee').value = ${JSON.stringify(person)}`);
+          await click('[data-wb-submit=save]');
+        };
+        await edit('Rita');
+        const fresh = await item();
+        assert.equal(fresh.assigneeName, 'Rita');
+        assert.notEqual(fresh.assigneeId, 'tm_1');
+        assert.ok(!fresh.staffNote && fresh.delegationStatus === 'assigned');
+        assert.ok(!fresh.taskToken, 'internal assignment should have no live staff link');
+        await click('[data-tab=delegated]');
+        await click('#view-delegated [data-act=dl-share][data-id=t_1]');
+        await click('#sheet-body [data-act=copy-link]');
+        assert.deepStrictEqual(await ev('window.handoffs'), []);
+        assert.ok(!(await item()).taskToken, 'denied copy should not activate a staff link');
+        const msg = await ev("document.getElementById('sheet-body').innerText");
+        assert.match(msg, /unable|couldn.t|failed|denied|not copied|not copy|unavailable|blocked/i, 'report a failed clipboard attempt');
+        await ev('window.canCopy = true');
+        await click('#sheet-body [data-act=copy-link]');
+        const links = await ev('window.handoffs');
+        assert.equal(links.length, 1);
+        const copy = await item();
+        assert.equal(copy.delegationStatus, 'assigned', 'copying a link is not proof of sending');
+        assert.ok(copy.taskToken && copy.taskToken !== 'previous-test-link');
+        assert.equal(new URL(links[0]).searchParams.get('token'), copy.taskToken);
+        await sleep(1600);
+        await click('#sheet-body [data-act=share-sent]');
+        assert.equal((await item()).delegationStatus, 'sent');
+        await edit('');
+        const cleared = await item();
+        assert.ok(!cleared.assigneeName && !cleared.assigneeId && !cleared.isDelegated && !cleared.taskToken);
+        assert.equal(await ev('window.handoffs.length'), 1);
+      });
+
+    await scenario('Phone Back closes a task sheet without saving edits or losing focus',
+      {width: 390, height: 844, mobile: true, seedScript: seedLedger}, async ({ ev, waitFor, S }) => {
+        const before = await S('Page.getNavigationHistory');
+        const launch = `document.querySelector('#view-planning [data-act="open-workbench"][data-id=t_1]')`;
+        await ev(`${launch}.focus(); ${launch}.click()`);
+        await waitFor("!!document.getElementById('wb-assignee') && !document.getElementById('sheet-backdrop').hidden", 'editor');
+        await ev("document.getElementById('wb-assignee').value = 'Uncommitted draft'");
+        const opened = await S('Page.getNavigationHistory');
+        assert.equal(opened.currentIndex, before.currentIndex + 1);
+        await S('Page.navigateToHistoryEntry', {entryId: before.entries[before.currentIndex].id});
+        await waitFor(`document.getElementById('sheet-backdrop').hidden && document.activeElement === ${launch}`, 'Back returns focus to the task');
+        assert.ok(!await ev("JSON.parse(localStorage.getItem('theo_command_state_v1')).reminders.find(r=>r.id==='t_1').assigneeName"));
+        await ev(`${launch}.click()`);
+        await waitFor("!document.getElementById('sheet-backdrop').hidden", 'reopened editor');
+        await ev("document.getElementById('sheet-close-btn').click()");
+        await waitFor("document.getElementById('sheet-backdrop').hidden && !history.state?.plannerSheet", 'close consumes only the sheet entry');
+        assert.equal((await S('Page.getNavigationHistory')).currentIndex, before.currentIndex);
+      });
+
     // Scenario 2: Mobile 390x844 + ?ingest= URL share capture
     await scenario(
       'Mobile 390x844: ?ingest= URL auto-plan & responsive geometry',
