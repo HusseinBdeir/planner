@@ -18,6 +18,7 @@
 //                   day,week,domains,done for Wave 2 (other views are still reported)
 //   --only <text>   run only ids containing one of these comma-separated texts (layout ids look like
 //                   populated-phone-light, flow ids like flow:row-move@phone, plus "routes")
+//   --views <list>  render only these views in the layout matrix, e.g. tasks,delegation
 //   --sel <file>    JSON object of selector overrides, merged over SEL
 //   --list          print the selector contract and the flow list, then exit
 //   --smoke         one isolated fixture (22 plans, phone, light, Day) to confirm the harness works
@@ -43,6 +44,7 @@ const SMOKE = flag('--smoke');
 const STRICT = flag('--strict');
 const FONTS = flag('--fonts');
 const STRICT_VIEWS = arg('--strict-views').split(',').map((s) => s.trim()).filter(Boolean);
+const VIEW_FILTER = arg('--views').split(',').map((s) => s.trim()).filter(Boolean);
 const APP_ROOT = path.resolve(arg('--app') || REPO_ROOT);
 const ONLY = arg('--only').split(',').map((s) => s.trim()).filter(Boolean);
 const wanted = (id) => !ONLY.length || ONLY.some((o) => id.includes(o));
@@ -57,7 +59,8 @@ const FONT_HOSTS = ['fonts.googleapis.com', 'fonts.gstatic.com'];
 const STORE_KEY = crypto.createHash('sha256').update('layout-baseline-test-key', 'utf8').digest('hex');
 const MIME = { '.html': 'text/html; charset=utf-8', '.css': 'text/css; charset=utf-8', '.js': 'application/javascript; charset=utf-8', '.json': 'application/json; charset=utf-8', '.png': 'image/png', '.svg': 'image/svg+xml' };
 
-// Fixed clock: Saturday 19 Dec 2026, 10:00 in Beirut (the day in the plan's screenshot).
+// Test clock: every page starts at Saturday 19 Dec 2026, 10:00 in Beirut (the day in the plan's
+// screenshot) and runs in real time from there, so a whole run stays within a few minutes of 10:00.
 const TIMEZONE = 'Asia/Beirut';
 const NOW = Date.parse('2026-12-19T10:00:00+02:00');
 const day = (offset) => new Date(Date.UTC(2026, 11, 19 + offset)).toISOString().slice(0, 10);
@@ -137,6 +140,7 @@ const SEL = {
   // Day body
   readyCard: '#pl-ready, .day-outcomes-card:has([data-goto-tasks-filter="ready"])',
   verify: '.pl-verify-btn[data-id="{id}"]',
+  verifyConfirm: '[data-act="verify-complete"]',
   earlierCard: '#pl-earlier, .carried-triage-card',
   reviewEarlier: '#pl-earlier [data-act="open-earlier-review"], [data-act="open-earlier-review"], [data-act="toggle-carried-list"]',
   leaveEarlier: '[data-act="defer-earlier"]',
@@ -172,7 +176,34 @@ const SEL = {
   drawer: '[data-drawer]',
   domainCard: '[data-domain], .bu-plan-card',
   domainOpen: '[data-domain="{bu}"] > summary',
-  domainAdd: '[data-inline-bu-form="{bu}"] input'
+  domainAdd: '[data-inline-bu-form="{bu}"] input',
+  // Wave 3, Tasks and Delegation (read from A's work in progress on 20 Dec, then 45.1.0). A key that
+  // is missing here is found by its visible label instead (see t.tap / t.fill).
+  openRow: '.cmd-view:not([hidden]) [data-row-id="{id}"]:not(.is-done)',
+  taskSearch: '#tk-search',
+  taskFilters: '[data-act="tk-open-filters"]',
+  filterClear: '[data-act="tk-clear-filters"]',
+  taskDone: '[data-act="tk-open-done"], [data-task-filter="done"]',
+  detailPanel: '#sheet-dialog',
+  delRow: '.cmd-view:not([hidden]) [data-row-id="{id}"], [data-del-card-id="{id}"]',
+  delRowControls: '.cmd-view:not([hidden]) [data-row-id="{id}"] button, [data-del-card-id="{id}"] button',
+  delMenu: '[data-act="open-dl-menu"][data-id="{id}"]',
+  delBu: '[data-del-bu="{bu}"]', // 45.1.0 pills; A uses the #dl-bu-filter select, chosen by option label
+  delPeople: '[data-del-view-mode="people"]',
+  delRegister: '[data-del-view-mode="list"]',
+  delHistory: '[data-del-view-mode="completed"]',
+  digest: '[data-act="person-digest"]',
+  roster: '#btn-manage-roster',
+  assignOpen: '[data-act="dl-assign"]',
+  assignPerson: '#del-studio-person',
+  assignTitle: '#del-studio-title',
+  assignSummary: '#dl-assign-summary',
+  assignSubmit: '[data-studio-submit="assign"]',
+  shareOpen: '[data-act="dl-share"][data-id="{id}"], [data-act="dl-nudge"][data-id="{id}"], [data-act="whatsapp"][data-id="{id}"]',
+  shareConfirm: '[data-act="share-confirm"], [data-act="digest-confirm"]',
+  shareSent: '[data-act="share-sent"]', // "I sent it": the only thing that marks a share as sent
+  digestSent: '[data-act="digest-sent"]',
+  delVerify: '.dl-next.is-verify[data-id="{id}"], .pl-verify-btn[data-id="{id}"]'
 };
 // Also read when present: data-count-today, data-count-earlier, data-count-total and data-count-done
 // (A sets them on #view-planning), with the visible counts of 45.0.6 as the fallback.
@@ -193,6 +224,8 @@ const ROSTER = [
   { id: 'tm_2', name: 'Jad', role: 'Sales Lead', bu: 'trading', phone: '' }
 ];
 const BUS = ['manufacturing', 'hospitality', 'trading', 'realestate_ins', 'holding', 'tech'];
+const LONG_NAME = 'Abdel-Rahman Al-Khatib-Mansour';
+const LONG_TITLE = 'Coordinate the quarterly reconciliation of intercompany balances between Holding and the three operating companies before the auditors arrive';
 const EARLIER_TITLES = [
   'Review WTC filter press quote', 'Confirm Blanca cold room service', 'Check Korri customs file', 'Renew 4235 lease annex',
   'Sign Holding audit letter', 'Update ISABI release notes', 'Order WTC mixer belts', 'Approve La Una menu costing',
@@ -288,8 +321,42 @@ function buildFixtures() {
     plan('o_tue_1', 'Site visit with contractor', TUESDAY, { buId: 'realestate_ins', estMin: 45 }),
     plan('o_tue_2', 'Review Shacman price list', TUESDAY, { buId: 'trading', estMin: 30 })
   ];
-  const state = (reminders, dailyScores = {}) => ({ reminders, deletedIds: [], dailyScores, teamRoster: ROSTER, updatedAt: NOW });
+  // D. A team (Wave 3): every delegation stage, a follow-up that is overdue, one blocked, one staff
+  // reported done, one with nobody assigned, a long name, plus own work, a waiting and a matured hold.
+  // Karim has a (made-up) phone number; Jad and the long-named colleague have none.
+  const teamRoster = [{ ...ROSTER[0], phone: '+961 70 000 001' }, ROSTER[1], { id: 'tm_3', name: LONG_NAME, role: 'Regional Operations Coordinator', bu: 'hospitality', phone: '' }];
+  const team = [
+    plan('d_done', 'Confirm cement delivery', day(-1), { buId: 'manufacturing', staffNote: 'Delivered, invoice attached', ...delegated('Karim', 'done') }),
+    plan('d_blocked', 'Collect Korri customs papers', TODAY, { buId: 'trading', staffNote: 'Waiting for the broker', ...delegated('Jad', 'blocked') }),
+    plan('d_overdue', 'Send Shacman VIN list', day(-3), { buId: 'trading', hasAlarm: true, dueAt: NOW - 30 * HOUR, ...delegated('Jad', 'sent') }),
+    plan('d_assigned', 'Check mixer 4 bearings', TOMORROW, { buId: 'manufacturing', ...delegated('Karim', 'assigned') }),
+    plan('d_working', 'Prepare Blanca winter rota', day(2), { buId: 'hospitality', ...delegated('Karim', 'working') }),
+    plan('d_seen', 'Update Shacman price list', day(2), { buId: 'trading', ...delegated('Jad', 'seen') }),
+    plan('d_unassigned', 'Call auditor for VAT file', TODAY, { category: 'people' }),
+    plan('d_long', LONG_TITLE, day(4), { buId: 'hospitality', ...delegated(LONG_NAME, 'assigned') }),
+    done('d_verified', 'Approve payroll run', 26, delegated('Karim', 'verified')),
+    plan('t_own', 'Review WTC production sheet', TODAY, { buId: 'manufacturing', priority: 'p1', estMin: 30 }),
+    plan('t_wait', 'Track filter press shipment', day(2), { category: 'shipping', buId: 'manufacturing', ...hold(50) }),
+    plan('t_ready', 'Verify Whish transfer', day(-2), { category: 'verify', estMin: 15, amount: 250, ...hold(-1) })
+  ];
+  // E. One hundred active plans: long and mixed-script titles, ten expired holds, ten waiting holds,
+  // ten assigned (some to a long name), ten follow-ups with nobody assigned, four ideas.
+  const stress = Array.from({ length: 100 }, (_, i) => {
+    const base = { buId: BUS[i % BUS.length], priority: ['p1', 'p2', 'p3'][i % 3], estMin: 10 + (i % 5) * 10, daySlot: ['morning', 'afternoon', 'evening'][i % 3] };
+    const title = i % 5 === 0 ? `${LONG_TITLE} (${i + 1})` : i % 11 === 0 ? `متابعة المورد Supplier follow-up ${i + 1}` : `${EARLIER_TITLES[i % 19]} ${i + 1}`;
+    const id = `s_${String(i).padStart(2, '0')}`;
+    if (i % 10 === 1) return plan(id, title, day(-1 - (i % 4)), { ...base, category: 'verify', ...hold(-2 - i) });
+    if (i % 10 === 2) return plan(id, title, day(1 + (i % 5)), { ...base, category: i % 20 === 2 ? 'shipping' : 'payments', ...hold(20 + i, i % 20 === 2 ? {} : { kind: 'payment' }) });
+    if (i % 10 === 3) return plan(id, title, day((i % 7) - 3), { ...base, ...delegated(i % 20 === 3 ? LONG_NAME : ROSTER[i % 2].name, ['assigned', 'sent', 'seen', 'working', 'done'][Math.floor(i / 10) % 5]) });
+    if (i % 10 === 4) return plan(id, title, day((i % 7) - 3), { ...base, category: 'people' });
+    if (i % 25 === 5) return plan(id, title, '', { ...base, category: 'ideas', kind: 'parked', horizon: 'backlog' });
+    return plan(id, title, day((i % 9) - 3), base);
+  });
+  const expectOf = (list) => { const c = tally(list); return { day: c.today, earlier: c.earlier, tuesday: c.tuesday, active: c.total, done: c.done }; };
+  const state = (reminders, dailyScores = {}, roster = ROSTER) => ({ reminders, deletedIds: [], dailyScores, teamRoster: roster, updatedAt: NOW });
   const fixtures = {
+    team: { state: state(team, {}, teamRoster), holds: ['t_wait', 't_ready'], expect: { day: 5, earlier: 1, tuesday: 0, active: 11, done: 1 } },
+    stress100: { state: state(stress, {}, teamRoster), holds: [], expect: expectOf(stress), expired: stress.filter((r) => r.category === 'verify').map((r) => r.id) },
     backlog22: { state: state(backlog), holds: [], expect: { day: 0, earlier: 20, tuesday: 2, active: 22, done: 0, delegated: 3 } },
     holds22: { state: state([...backlog, ...holds]), holds: holds.map((h) => h.id), expect: { day: 1, earlier: 20, tuesday: 2, active: 25, done: 0 } },
     populated: {
@@ -317,6 +384,8 @@ function buildFixtures() {
   );
   assert.strictEqual(new Date(`${TUESDAY}T12:00:00Z`).getUTCDay(), 2, 'the two future plans must fall on a Tuesday');
   assert.ok(tally(overload).todayMin > BUDGET_MIN, 'overload fixture must exceed the 4h budget');
+  assert.strictEqual(fixtures.stress100.expect.active, 100, 'stress fixture must have 100 active plans');
+  assert.strictEqual(fixtures.stress100.expired.length, 10, 'stress fixture must have 10 expired holds');
   return fixtures;
 }
 
@@ -324,10 +393,18 @@ function buildFixtures() {
 // Fixed clock, seeded storage, recorded stand-ins for everything that would leave the page, and
 // window.__t, the small query library the checks use.
 function pageSetup(o) {
+  // The clock starts at the fixed instant and then runs in real time (also across reloads), so
+  // two edits are never stamped with the same time and time-based tap guards behave as they do live.
   const RealDate = Date;
+  let t0 = Number(sessionStorage.getItem('__planner_test_t0'));
+  if (!t0) {
+    t0 = RealDate.now();
+    sessionStorage.setItem('__planner_test_t0', String(t0));
+  }
+  const testNow = () => o.now + (RealDate.now() - t0);
   class FixedDate extends RealDate {
-    constructor(...a) { super(...(a.length ? a : [o.now])); }
-    static now() { return o.now; }
+    constructor(...a) { super(...(a.length ? a : [testNow()])); }
+    static now() { return testNow(); }
   }
   window.Date = FixedDate;
   window.__PLANNER_HEADLESS_TEST = true;
@@ -372,6 +449,40 @@ function pageSetup(o) {
   const rect = (el) => { const r = el.getBoundingClientRect(); return { x: Math.round(r.left), y: Math.round(r.top), w: Math.round(r.width), h: Math.round(r.height) }; };
   const reminders = () => (JSON.parse(localStorage.getItem('theo_command_state_v1') || '{}').reminders || []);
   const label = (el) => txt(el) || el.getAttribute('aria-label') || el.getAttribute('placeholder') || '';
+  // Lookups by visible label, for controls that have no agreed hook yet. They search the open sheet
+  // if there is one, otherwise the active view and then the rest of the app shell.
+  const scopes = (sheetSel) => {
+    const sheet = [...document.querySelectorAll(sheetSel)].filter(shown).pop();
+    return sheet ? [sheet] : [document.querySelector('.cmd-view:not([hidden])'), document.body].filter(Boolean);
+  };
+  const CLICKABLE = 'button, a[href], [role="button"], [role="tab"], [role="menuitem"], [role="option"], [role="checkbox"], [role="radio"], summary, label';
+  const byText = (re, sheetSel) => {
+    for (const root of scopes(sheetSel)) {
+      const el = [...root.querySelectorAll(CLICKABLE)].filter(shown).find((c) => re.test(txt(c)) || re.test(c.getAttribute('aria-label') || ''));
+      if (el) return { el };
+      for (const select of [...root.querySelectorAll('select')].filter(shown)) {
+        const option = [...select.options].find((o) => re.test(o.textContent));
+        if (option) return { select, option };
+      }
+    }
+    return null;
+  };
+  const fieldBy = (re, sheetSel) => {
+    for (const root of scopes(sheetSel)) {
+      const el = [...root.querySelectorAll('input:not([type="hidden"]):not([type="checkbox"]):not([type="radio"]):not([type="file"]), textarea')]
+        .filter(shown)
+        .find((f) => re.test([f.getAttribute('placeholder'), f.getAttribute('aria-label'), [...(f.labels || [])].map(txt).join(' '), f.name, f.id, f.type].join(' ')));
+      if (el) return el;
+    }
+    return null;
+  };
+  const clear = (el) => {
+    el.focus();
+    if ('value' in el) {
+      Object.getOwnPropertyDescriptor(Object.getPrototypeOf(el), 'value').set.call(el, '');
+      el.dispatchEvent(new Event('input', { bubbles: true }));
+    }
+  };
   window.__t = {
     out, perm, txt, shown, all, num, rect, reminders,
     text: (sel, sheetSel) => { const el = all(sel, sheetSel)[0]; return el ? label(el) : null; },
@@ -390,6 +501,34 @@ function pageSetup(o) {
       return true;
     },
     value: (sel, sheetSel) => { const el = all(sel, sheetSel)[0]; return el ? el.value : null; },
+    hasText: (source, flags, sheetSel) => Boolean(byText(new RegExp(source, flags), sheetSel)),
+    tapText: (source, flags, sheetSel) => {
+      const hit = byText(new RegExp(source, flags), sheetSel);
+      if (!hit) return false;
+      if (hit.el) hit.el.click();
+      else {
+        hit.select.value = hit.option.value;
+        hit.select.dispatchEvent(new Event('change', { bubbles: true }));
+      }
+      return true;
+    },
+    // The same, limited to one row (or any other container).
+    tapTextIn: (sel, source, flags) => {
+      const re = new RegExp(source, flags);
+      const el = all(sel).flatMap((root) => [...root.querySelectorAll(CLICKABLE)]).filter(shown).find((c) => re.test(txt(c)) || re.test(c.getAttribute('aria-label') || ''));
+      if (el) el.click();
+      return Boolean(el);
+    },
+    // Centre of a control (scrolled into view) for real pointer taps.
+    point: (sel, source, flags, sheetSel) => {
+      const hit = sel ? { el: all(sel, sheetSel)[0] } : byText(new RegExp(source, flags), sheetSel);
+      if (!hit || !hit.el) return null;
+      hit.el.scrollIntoView({ block: 'center', inline: 'center' });
+      const r = hit.el.getBoundingClientRect();
+      return { x: r.left + r.width / 2, y: r.top + r.height / 2 };
+    },
+    field: (source, flags, sheetSel) => { const el = fieldBy(new RegExp(source, flags), sheetSel); if (el) clear(el); return Boolean(el); },
+    fieldValue: (source, flags, sheetSel) => { const el = fieldBy(new RegExp(source, flags), sheetSel); return el ? el.value : null; },
     // What matters about each plan, as one comparable string per plan.
     proj: () => JSON.stringify(reminders().map((r) => [r.id, r.title, r.planDate || '', r.horizon || '', r.daySlot || '', r.kind || 'task', r.category || '', r.priority || 'p3', Boolean(r.completed), Boolean(r.deleted), Boolean(r.hasAlarm), Number(r.dueAt) || 0, Number(r.matureAt) || 0, Boolean(r.isFocusOutcome), r.assigneeName || '', r.delegationStatus || '', r.notes || '', Number(r.estMin) || 20, r.buId || ''].join('\u241f')).sort()),
     // Counts as the screen states them; null when a count is not shown.
@@ -654,6 +793,55 @@ async function openPage(cdp, base, { viewport, theme = 'light', fixtureState, ur
       if (text) await S('Input.insertText', { text });
       await sleep(300);
     },
+    // Label-based versions: use the contract selector when it is on screen, else a control or field
+    // whose visible label matches. Pending names both so P can see what to add to SEL.
+    sees: async (key, text, vars) => (SEL[key] && (await t.has(key, vars))) || ev(`__t.hasText(${J(text.source)}, ${J(text.flags)}, ${SHEET})`),
+    tap: async (key, text, vars) => {
+      if (SEL[key] && (await t.appear(key, vars, 250))) return t.click(key, vars);
+      if (!(await t.until(() => ev(`__t.tapText(${J(text.source)}, ${J(text.flags)}, ${SHEET})`), 1200))) throw new Pending(`${key} (or a control labelled ${text})`);
+      t.actions += 1;
+      await sleep(160);
+    },
+    // Two real pointer taps 70 ms apart on the same spot, as an impatient thumb would do.
+    doubleTap: async (key, text, vars) => {
+      const useSel = SEL[key] && (await t.appear(key, vars, 250));
+      const at = () => ev(`__t.point(${useSel ? J(q(key, vars)) : 'null'}, ${J(text ? text.source : '')}, ${J(text ? text.flags : '')}, ${SHEET})`);
+      let p = null;
+      await t.until(async () => (p = await at()) !== null, 1200);
+      if (!p) throw new Pending(`${key}${text ? ` (or a control labelled ${text})` : ''}`);
+      // Wait until the control stops moving (scroll, sheet sliding in) before tapping it.
+      await t.until(async () => {
+        await sleep(100);
+        const next = await at();
+        const still = Boolean(next) && Math.abs(next.x - p.x) < 1 && Math.abs(next.y - p.y) < 1;
+        p = next || p;
+        return still;
+      }, 1500);
+      // A control hidden under something else (a toast, say) cannot be tapped by a person either:
+      // record it, then wait for the cover to go so the rest of the flow can still be judged.
+      const cover = () =>
+        useSel
+          ? ev(`(() => { const el = __t.all(${J(q(key, vars))}, ${SHEET})[0]; const hit = document.elementFromPoint(${p.x}, ${p.y}); if (!el || !hit || el === hit || el.contains(hit)) return ''; return __t.txt(hit.closest('[role="status"], [role="alert"], #toast-stack > *') || hit).slice(0, 60) || hit.tagName; })()`)
+          : '';
+      const over = await cover();
+      if (over) {
+        if (t.check) t.check(false, `${key} was covered by "${over}" when it was tapped`);
+        await t.until(async () => !(await cover()), 6000);
+      }
+      for (const clickCount of [1, 2]) {
+        await S('Input.dispatchMouseEvent', { type: 'mousePressed', x: p.x, y: p.y, button: 'left', clickCount });
+        await S('Input.dispatchMouseEvent', { type: 'mouseReleased', x: p.x, y: p.y, button: 'left', clickCount });
+        await sleep(70);
+      }
+      t.actions += 2;
+      await sleep(200);
+    },
+    fill: async (key, text, value, vars) => {
+      if (SEL[key] && (await t.appear(key, vars, 250))) return t.type(key, value, vars);
+      if (!(await t.until(() => ev(`__t.field(${J(text.source)}, ${J(text.flags)}, ${SHEET})`), 1200))) throw new Pending(`${key} (or a field labelled ${text})`);
+      if (value) await S('Input.insertText', { text: value });
+      await sleep(300);
+    },
     closeSheet: async () => {
       if (await t.has('sheetClose')) await ev(`__t.click(${J(SEL.sheetClose)}, ${SHEET})`);
       else await t.key('Escape');
@@ -837,6 +1025,17 @@ const FLOWS = [];
 const flow = (id, req, fixture, run, opts = {}) => FLOWS.push({ id, req, fixture, run, vps: ['phone', 'desktop'], ...opts });
 const lines = (proj) => new Map(JSON.parse(proj).map((l) => [l.split('\u241f')[0], l]));
 const changed = (a, b) => { const A = lines(a); const B = lines(b); return [...new Set([...A.keys(), ...B.keys()])].filter((id) => A.get(id) !== B.get(id)).sort(); };
+// Which fields differ between two projections, as "id field: old > new".
+const PROJ_FIELDS = ['id', 'title', 'planDate', 'horizon', 'daySlot', 'kind', 'category', 'priority', 'completed', 'deleted', 'hasAlarm', 'dueAt', 'matureAt', 'isFocusOutcome', 'assigneeName', 'delegationStatus', 'notes', 'estMin', 'buId'];
+const differences = (a, b) => {
+  const A = lines(a);
+  const B = lines(b);
+  return changed(a, b).map((id) => {
+    const sep = String.fromCharCode(0x241f); // the field separator used by __t.proj()
+    const [x, y] = [(A.get(id) || '').split(sep), (B.get(id) || '').split(sep)];
+    return `${id} ${PROJ_FIELDS.map((f, i) => (x[i] === y[i] ? '' : `${f}: ${x[i]} > ${y[i]}`)).filter(Boolean).join(', ')}`;
+  }).join('; ');
+};
 const timers = (r) => J([r.kind || 'task', Boolean(r.hasAlarm), Number(r.dueAt) || 0, Number(r.matureAt) || 0, Boolean(r.completed), Boolean(r.deleted)]);
 const byId = (list) => new Map(list.map((r) => [r.id, r]));
 const sameSet = (a, b) => J([...a].sort()) === J([...b].sort());
@@ -1172,8 +1371,8 @@ flow('capture-parsed', '"Call Karim tomorrow after Dohor" shows editable date, t
   const beforeList = await t.reminders();
   await t.type('captureInput', 'Call Karim tomorrow after Dohor');
   await t.need('capturePreview');
-  const preview = await t.text('capturePreview');
-  t.check(/karim/i.test(preview) && /tomorrow|sun|20 dec/i.test(preview) && /afternoon|dohor/i.test(preview), `the preview reads "${preview}", expected Karim, tomorrow and after Dohor`);
+  const parsed = await t.until(async () => { const p = (await t.text('capturePreview')) || ''; return /karim/i.test(p) && /tomorrow|sun|20 dec/i.test(p) && /afternoon|dohor/i.test(p); }, 3000);
+  t.check(parsed, `the preview reads "${await t.text('capturePreview')}", expected Karim, tomorrow and after Dohor`);
   t.check((await t.proj()) === before, 'parsing must not save anything');
   for (const chip of ['chipDate', 'chipSlot', 'chipPerson']) await t.soft(chip); // each must be an editable control
   await t.key('Enter');
@@ -1314,8 +1513,9 @@ flow('break-down', 'Break Down asks once however often it is tapped, previews st
 flow('arabic-english', 'Mixed Arabic and English titles save unchanged, read in the right direction and stay inside the screen', 'backlog22', async (t, fx, vp) => {
   await t.type('captureInput', 'اتصل بكريم بكرة بعد الظهر about WTC mixer');
   await t.need('capturePreview');
-  const preview = await t.text('capturePreview');
-  t.check(/tomorrow|sun|20 dec/i.test(preview) && /afternoon|dohor/i.test(preview), `the Arabic date words were read as "${preview}", expected tomorrow afternoon`);
+  // The preview refreshes a moment after typing stops, so wait for it rather than read it once.
+  const parsed = await t.until(async () => { const p = (await t.text('capturePreview')) || ''; return /tomorrow|sun|20 dec/i.test(p) && /afternoon|dohor/i.test(p); }, 3000);
+  t.check(parsed, `the Arabic date words were read as "${await t.text('capturePreview')}", expected tomorrow afternoon`);
   const title = 'راجع عقد المورد Supplier contract review';
   const made = await capture(t, title);
   t.check(made.length === 1 && made[0].title === title, `saved as "${made[0] && made[0].title}", expected the title unchanged`);
@@ -1565,6 +1765,348 @@ flow('domains', 'Domains shows workload by unit and adds a plan with that unit p
   t.check(made.length === 1 && made[0].buId === 'manufacturing', `adding from the Manufacturing unit saved ${made.length} plans with unit "${made[0] && made[0].buId}"`);
 }, { vps: ['phone'] });
 
+// ---------------------------------------------------------------- Wave 3 flows: Tasks and Delegation
+const FOCUS = `__t.focusInfo(${J(SEL.sheet)})`;
+const STAFF_DONE = /reported done|marked done|says done|staff done|needs (your )?verif|awaiting (your )?verif|to verify/i;
+const SHARE = /^(share|nudge|follow up)\b/i;
+const OPEN_WHATSAPP = /^open whatsapp/i;
+const VERIFY_CONFIRM = /verify (and|&) complete|mark verified/i;
+
+// Top edge of each row; a missing row is recorded as a failure.
+async function tops(t, key, ids) {
+  const out = {};
+  for (const id of ids) {
+    const r = await t.rect(key, { id });
+    out[id] = r ? r.y : null;
+    t.check(r, `${id} is not listed`);
+  }
+  return out;
+}
+const above = (y, first, then) => Math.max(...first.map((id) => (y[id] === null ? Infinity : y[id]))) < Math.min(...then.map((id) => (y[id] === null ? -Infinity : y[id])));
+const shownIds = async (t) => [...new Set(await t.attrs('anyRow', ['data-row-id']))].sort();
+const sends = async (t) => (await t.out()).filter((o) => o.startsWith('open '));
+
+// A control that belongs to one row: the contract selector on the row, else its label inside the
+// row, else the same control in the row's menu.
+async function rowAction(t, key, text, v, rowKey = 'delRow') {
+  if (SEL[key] && (await t.appear(key, v, 250))) return t.click(key, v);
+  if (await t.ev(`__t.tapTextIn(${J(q(rowKey, v))}, ${J(text.source)}, ${J(text.flags)})`)) {
+    t.actions += 1;
+    return sleep(160);
+  }
+  const menu = (await t.has('delMenu', v)) ? 'delMenu' : (await t.has('rowMenu', v)) ? 'rowMenu' : '';
+  if (!menu) throw new Pending(`${key} (or a control labelled ${text} in the row)`);
+  await t.click(menu, v);
+  if (SEL[key] && (await t.appear(key, v, 600))) return t.click(key, v);
+  return t.tap(key, text);
+}
+
+flow('tasks-order', 'Tasks leads with Ready to verify, then active work, then waiting holds, each plan once', 'populated', async (t) => {
+  await t.tab('tasks');
+  const y = await tops(t, 'row', ['p_ready_hold', 'p_del_done', 'p_today_1', 'p_old_1', 'p_ship', 'p_pay']);
+  t.check(above(y, ['p_ready_hold', 'p_del_done'], ['p_today_1', 'p_old_1']), 'ready-to-verify items must lead Tasks');
+  t.check(above(y, ['p_today_1', 'p_old_1'], ['p_ship', 'p_pay']), 'active work must come before waiting holds');
+  const rows = await t.attrs('anyRow', ['data-row-id']);
+  t.check(new Set(rows).size === rows.length, `Tasks lists ${rows.length} rows for ${new Set(rows).size} plans`);
+});
+
+flow('tasks-waiting', 'A waiting hold says why it waits and when it unlocks; an expired hold is Ready with an explicit review step', 'populated', async (t) => {
+  await t.tab('tasks');
+  await t.need('row', { id: 'p_ship' });
+  const wait = await t.text('row', { id: 'p_ship' });
+  t.check(/ship|hold|timer|wait/i.test(wait), `the waiting hold reads "${wait}", expected why it is waiting`);
+  t.check(/unlock|actionable|ready (on|at|by)|until|available|opens/i.test(wait) && /mon|21 dec/i.test(wait) && /12:00/.test(wait), `the waiting hold reads "${wait}", expected when it unlocks (Mon 21 Dec, 12:00)`);
+  const before = await t.proj();
+  const ready = { id: 'p_ready_hold' };
+  await t.need('verify', ready);
+  t.check((await t.count('rowToggle', ready)) === 0, 'an expired hold must offer Verify, not the plain checkbox');
+  await t.click('verify', ready);
+  t.check(await t.appear('verifyConfirm', {}, 1500), 'Verify must open an explicit review step');
+  t.check((await t.proj()) === before, 'opening the review must not complete the hold');
+  await t.closeSheet();
+  t.check((await t.proj()) === before, 'leaving the review must not complete the hold');
+});
+
+flow('tasks-find', 'Tasks has search and one Filters sheet (category, unit, priority, recurrence, date) with applied filters and Clear all; nothing is clipped on a phone', 'populated', async (t, fx, vp) => {
+  await t.tab('tasks');
+  const all = await shownIds(t);
+  await t.fill('taskSearch', /search/i, 'auditor');
+  t.check(J(await shownIds(t)) === J(['p_today_2']), `searching "auditor" lists [${await shownIds(t)}]`);
+  await t.fill('taskSearch', /search/i, '');
+  t.check(J(await shownIds(t)) === J(all), 'clearing the search must bring every task back');
+  await t.tap('taskFilters', /^filters?\b/i);
+  await t.need('sheet');
+  const sheet = (await t.text('sheet')) || '';
+  for (const [name, re] of [['category', /categor|type/i], ['unit', /unit|business/i], ['priority', /priorit/i], ['recurrence', /recurr|repeat/i], ['date', /date|when/i]]) t.check(re.test(sheet), `the Filters sheet has no ${name} filter`);
+  for (const [name, re] of [['Verify', /verify/i], ['Shipping', /shipping/i], ['Payment holds', /payment/i], ['Recurring', /recurr|repeat/i], ['Ideas', /idea/i]]) t.check(re.test(sheet), `${name} can no longer be reached from Tasks`);
+  await t.tap('filterShipping', /^shipping/i);
+  if (await t.sees('filterApply', /^(apply|show|done)\b/i)) await t.tap('filterApply', /^(apply|show|done)\b/i);
+  if (await t.has('sheet')) await t.closeSheet();
+  t.check(J(await shownIds(t)) === J(['p_ship']), `filtering by Shipping lists [${await shownIds(t)}], expected the one shipping hold`);
+  t.check(/shipping/i.test(await t.ev(`__t.txt(document.querySelector(${J(SEL.view)}))`)), 'the applied filter must be shown with the list');
+  await t.tap('filterClear', /clear all/i);
+  t.check(J(await shownIds(t)) === J(all), 'Clear all must bring every task back');
+  if (vp === 'phone') {
+    const off = await t.ev(`__t.all(${J(`${SEL.view} button, ${SEL.view} input, ${SEL.view} select`)}).filter((el) => { const r = el.getBoundingClientRect(); return r.right > innerWidth + 1 || r.left < -1; }).length`);
+    t.check(off === 0, `${off} Tasks controls run past the phone edge`);
+  }
+});
+
+flow('tasks-detail', 'Task detail labels its fields, sits beside the list on desktop, and closing it returns focus and scroll', 'populated', async (t, fx, vp) => {
+  await t.tab('tasks');
+  const v = { id: 'p_today_1' };
+  await t.need('rowOpen', v);
+  const scroll = () => t.ev(`(document.getElementById('cmd-stage') || document.scrollingElement).scrollTop`);
+  const y0 = await scroll();
+  await t.ev(`__t.all(${J(q('rowOpen', v))})[0].focus()`);
+  await t.key('Enter');
+  await t.need('detailTitle');
+  const text = (await t.text('sheet')) || '';
+  for (const [name, re] of [['notes', /notes/i], ['checklist progress', /checklist|steps/i], ['priority', /priorit/i], ['date or time', /date|window|time/i], ['recurrence', /recurr|repeat/i], ['alarm', /reminder|alarm|alert/i]]) t.check(re.test(text), `task detail has no ${name} label`);
+  if (vp === 'desktop') {
+    // Beside the list: docked to one edge, at most half the width, and clear of the row titles.
+    const vw = VIEWPORTS.desktop.width;
+    const panel = await t.rect('detailPanel');
+    const title = await t.rect('rowTitle', { id: 'p_today_2' });
+    const docked = panel && panel.w <= vw / 2 && (panel.x + panel.w >= vw - 2 || panel.x <= 2);
+    const clear = panel && title && (title.x + Math.min(title.w, 200) <= panel.x || title.x >= panel.x + panel.w);
+    t.check(docked && clear, `on desktop the detail must open beside the list and leave the row titles visible (panel ${J(panel)}, a row title ${J(title)})`);
+  }
+  await t.key('Escape');
+  t.check(await t.gone('detailTitle'), 'Escape must close the detail');
+  const f = await t.ev(FOCUS);
+  t.check(f && f.id === v.id, `after closing, focus is on ${f ? f.key : 'nothing'}, expected the row that opened the detail`);
+  t.check((await scroll()) === y0, 'closing the detail must leave the list where it was');
+});
+
+flow('tasks-complete-reopen', 'A task completes in one tap and reopens from Tasks; Planning and Tasks agree before and after reload', 'populated', async (t) => {
+  const v = { id: 'p_today_1' };
+  const is = (want) => t.until(async () => byId(await t.reminders()).get(v.id).completed === want, 4000);
+  await t.tab('tasks');
+  t.actions = 0;
+  await t.click('rowToggle', v);
+  t.check((await is(true)) && t.actions === 1, 'one tap on the checkbox must complete the task');
+  await t.tab('planning');
+  t.check((await t.count('openRow', v)) === 0, 'a task completed in Tasks must not stay open in Day');
+  await t.shows({ today: 3, done: 5 }, 'Planning after completing in Tasks');
+  const saved = await t.proj();
+  await t.reload();
+  t.check((await t.proj()) === saved, 'reload must keep the completion');
+  await t.shows({ today: 3, done: 5 }, 'Planning after reload');
+  // Reopen from the history that Tasks links to (its own list, or Planning's Done view).
+  await t.tab('tasks');
+  t.check(!(await t.has('openRow', v)), 'after reload a completed task must not be listed as open in Tasks');
+  await t.tap('taskDone', /^(✓ ?)?(completed|done|history)\b/i);
+  await t.click('reopen', v);
+  t.check(await is(false), 'Reopen from the Tasks history must reopen the task');
+  await t.tab('planning');
+  await t.lens('day');
+  t.check((await t.count('openRow', v)) === 1, 'a reopened task must be back in Day, once');
+  await t.shows({ today: 4, done: 4 }, 'Planning after reopening');
+  const reopened = await t.proj();
+  await t.reload();
+  t.check((await t.proj()) === reopened, `a reload after reopening changed ${differences(reopened, await t.proj())}`);
+  await t.tab('tasks');
+  t.check(await t.has('rowToggle', v), 'after reload the reopened task must be listed in Tasks');
+  await t.click('rowToggle', v);
+  await is(true);
+  await undoRestores(t, reopened, 'Complete in Tasks');
+});
+
+flow('delegation-first', 'Delegation opens on follow-ups due, then the pipeline; work with no owner is clearly separate', 'team', async (t, fx, vp) => {
+  await t.tab('delegated');
+  const y = await tops(t, 'delRow', ['d_done', 'd_blocked', 'd_overdue', 'd_assigned', 'd_working']);
+  t.check(above(y, ['d_done', 'd_blocked', 'd_overdue'], ['d_assigned', 'd_working']), 'follow-ups due (staff done, blocked, overdue) must come before the rest of the pipeline');
+  const first = await t.rect('delRow', { id: 'd_done' });
+  const dock = await t.rect('dock');
+  t.check(first && first.y + first.h <= (dock ? dock.y : VIEWPORTS[vp].height), 'the first follow-up must be fully visible without scrolling');
+  await t.need('delRow', { id: 'd_unassigned' });
+  const lone = await t.text('delRow', { id: 'd_unassigned' });
+  t.check(/unassigned|no owner|nobody|no one/i.test(lone), `work with no owner reads "${lone}", expected it to say so`);
+  t.check(await t.ev(`__t.all(${J(q('delRowControls', { id: 'd_unassigned' }))}).some((b) => /pick|assign|owner|choose/i.test(__t.txt(b) + ' ' + (b.getAttribute('aria-label') || '')))`), 'work with no owner must offer to pick one');
+});
+
+flow('delegation-rows', 'Each row shows owner, promised date, last update and one next action; staff done is not the same as verified', 'team', async (t) => {
+  await t.tab('delegated');
+  await t.need('delRow', { id: 'd_overdue' });
+  const late = await t.text('delRow', { id: 'd_overdue' });
+  t.check(/jad/i.test(late) && /16 dec|wed|overdue|late|due/i.test(late), `the overdue follow-up reads "${late}", expected its owner and promised date`);
+  const done = await t.text('delRow', { id: 'd_done' });
+  t.check(/karim/i.test(done) && /delivered, invoice attached/i.test(done), `the finished assignment reads "${done}", expected its owner and the staff note`);
+  t.check(STAFF_DONE.test(done) && !/\bverified\b/i.test(done), `the finished assignment reads "${done}", expected "staff reported done", not "verified"`);
+  for (const [id, stage] of [['d_assigned', /assigned|not sent/i], ['d_seen', /\bseen\b/i], ['d_working', /working/i], ['d_blocked', /blocked/i]]) {
+    const row = (await t.text('delRow', { id })) || '';
+    t.check(stage.test(row), `${id} reads "${row}", expected its stage in words`);
+    const n = await t.count('delRowControls', { id });
+    t.check(n <= 3, `${id} shows ${n} controls; expected the row, one next action and a menu`);
+  }
+});
+
+flow('assignment-journey', 'An assignment from creation to verification: one record; a share that is previewed, cancelled or abandoned stays assigned; only "I sent it" marks it sent; staff done; owner review', 'team', async (t) => {
+  await t.tab('delegated');
+  const start = await t.reminders();
+  const stage = async (id) => byId(await t.reminders()).get(id).delegationStatus || 'assigned';
+  // 1. Create with the short form. Internal only; tapped twice.
+  if (!(await t.has('assignTitle'))) await t.tap('assignOpen', /^(\+ ?)?assign\b/i);
+  await t.fill('assignPerson', /person|who|assign to|name/i, 'Karim');
+  await t.fill('assignTitle', /deliver|what|task|title/i, 'Revised price list for Korri');
+  const form = (await t.text('assignSummary')) || (await t.text('sheet')) || (await t.ev(`__t.txt(document.querySelector(${J(SEL.view)}))`));
+  t.check(/today|tomorrow|\b\d{1,2}:\d{2}\b/i.test(form), `the assign form must show a deadline summary (it reads "${String(form).slice(0, 80)}")`);
+  await t.doubleTap('assignSubmit', /assign (&|and) track|^assign$|^save$/i);
+  await t.until(async () => (await t.reminders()).length > start.length);
+  await sleep(500);
+  const made = newOnes(start, await t.reminders());
+  t.check(made.length === 1, `tapping Assign twice created ${made.length} assignments, expected 1`);
+  if (!made[0]) return;
+  const v = { id: made[0].id };
+  const count = async () => (await t.reminders()).length - start.length;
+  t.check(made[0].assigneeName === 'Karim' && (await stage(v.id)) === 'assigned', `saved for ${made[0].assigneeName} as "${await stage(v.id)}", expected Karim, assigned`);
+  t.check((await sends(t)).length === 0, 'assigning must not send anything');
+  if (await t.has('sheet')) await t.closeSheet();
+  // 2. Share: a preview of recipient, text and link. Cancelled: nothing opened, nothing claimed.
+  const saved = await t.proj();
+  await rowAction(t, 'shareOpen', SHARE, v);
+  if (!(await t.until(() => t.sees('shareConfirm', OPEN_WHATSAPP), 1500))) {
+    if (!(await sends(t)).length) throw new Pending(`shareConfirm (or a control labelled ${OPEN_WHATSAPP})`);
+    return t.check(false, 'the message was sent at once, with no preview of recipient, text and link');
+  }
+  const preview = (await t.text('sheet')) || '';
+  t.check(/karim/i.test(preview) && preview.replace(/\D/g, '').includes('96170000001'), 'the share preview must show the recipient and number');
+  t.check(/revised price list for korri/i.test(preview) && /task=/.test(preview), 'the share preview must show the message and the tracking link');
+  await t.closeSheet();
+  t.check((await sends(t)).length === 0 && (await t.proj()) === saved, 'cancelling the share must open nothing and leave the assignment as assigned');
+  // 3. Open WhatsApp, tapped twice: one handoff, and the assignment is still not marked sent.
+  await rowAction(t, 'shareOpen', SHARE, v);
+  await t.doubleTap('shareConfirm', OPEN_WHATSAPP);
+  await t.until(async () => (await sends(t)).length > 0);
+  await sleep(500);
+  const first = await sends(t);
+  t.check(first.length === 1 && first[0].startsWith('open https://wa.me/96170000001') && decodeURIComponent(first[0]).includes('Revised price list for Korri'), `tapping Open WhatsApp twice opened it ${first.length} times (${(first[0] || '').slice(0, 50)}), expected once, to Karim`);
+  t.check((await stage(v.id)) === 'assigned', `after tapping Open WhatsApp twice the assignment is "${await stage(v.id)}"; it must stay assigned until the owner confirms it was sent`);
+  t.check(!/delivered|was seen|read by/i.test(`${(await t.text('sheet')) || ''} ${await t.feedback()}`), 'the app must not claim the message was delivered or read');
+  // 4. Abandoned: leave without confirming. Still assigned, still one record.
+  if (await t.has('sheet')) await t.closeSheet();
+  t.check((await stage(v.id)) === 'assigned' && (await count()) === 1, `after an abandoned handoff the assignment is "${await stage(v.id)}" with ${await count()} new records, expected assigned and 1`);
+  await t.reload();
+  await t.tab('delegated');
+  t.check((await stage(v.id)) === 'assigned', 'an abandoned handoff must still be assigned after a reload');
+  // 5. Retry, then the owner confirms "I sent it": now sent, still one assignment.
+  await rowAction(t, 'shareOpen', SHARE, v);
+  await t.tap('shareConfirm', OPEN_WHATSAPP);
+  await t.until(async () => (await sends(t)).length > 0);
+  await sleep(1800); // the owner comes back from WhatsApp before confirming
+  await t.tap('shareSent', /^i sent it|mark (as )?(sent|shared)/i);
+  t.check(await t.until(async () => (await stage(v.id)) === 'sent'), `after "I sent it" the assignment is "${await stage(v.id)}", expected sent`);
+  t.check((await sends(t)).length === 1 && (await count()) === 1, `the retry opened WhatsApp ${(await sends(t)).length} times and left ${await count()} new records, expected 1 and 1`);
+  if (await t.has('sheet')) await t.closeSheet();
+  // 6. Staff reports done (what the staff link does): awaiting verification, not complete.
+  await t.ev(`(() => { const k = 'theo_command_state_v1'; const s = JSON.parse(localStorage.getItem(k)); const r = s.reminders.find((x) => x.id === ${J(v.id)}); Object.assign(r, { delegationStatus: 'done', staffNote: 'Sent to the client', updatedAt: Date.now() + 1 }); localStorage.setItem(k, JSON.stringify(s)); window.dispatchEvent(new StorageEvent('storage', { key: k })); })()`);
+  t.check(await t.until(async () => STAFF_DONE.test((await t.text('delRow', v)) || '')), `after the staff update the row reads "${await t.text('delRow', v)}", expected staff reported done`);
+  t.check(byId(await t.reminders()).get(v.id).completed !== true, 'a staff update must not complete the assignment');
+  // 7. Owner review, then verified.
+  await rowAction(t, 'delVerify', /verify|review/i, v);
+  t.check(await t.until(() => t.sees('verifyConfirm', VERIFY_CONFIRM), 1500), 'verifying must open a review step first');
+  t.check(byId(await t.reminders()).get(v.id).completed !== true, 'opening the review must not complete the assignment');
+  await t.tap('verifyConfirm', VERIFY_CONFIRM);
+  t.check(await t.until(async () => byId(await t.reminders()).get(v.id).completed === true), 'confirming the review must complete the assignment');
+  // 8. Someone with no phone number: the preview says so and offers another way; cancelling opens nothing.
+  const opened = (await sends(t)).length;
+  await rowAction(t, 'shareOpen', SHARE, { id: 'd_seen' });
+  if (await t.until(() => t.sees('shareConfirm', OPEN_WHATSAPP), 1500)) {
+    const none = (await t.text('sheet')) || '';
+    t.check(/no (phone|number)|none saved|missing|add .{0,30}number/i.test(none) && /copy (the )?link/i.test(none), 'with no phone number the preview must say so and offer the link instead');
+    await t.closeSheet();
+  }
+  t.check((await sends(t)).length === opened && (await stage('d_seen')) === 'seen', 'a cancelled share to someone with no number must open nothing and change nothing');
+}, { out: ['open https://wa.me/'] });
+
+flow('delegation-kept', 'Person digests, register, roster, business filter and history stay reachable; a digest is previewed, and only "I sent it" marks its items sent', 'team', async (t) => {
+  await t.tab('delegated');
+  const stage = async (id) => byId(await t.reminders()).get(id).delegationStatus || 'assigned';
+  for (const [key, name, re] of [['delPeople', 'people and digests', /people|by person/i], ['delRegister', 'the register', /register/i], ['delHistory', 'history', /completed|history|verified/i], ['roster', 'the roster', /roster/i]]) t.check(await t.sees(key, re), `${name} cannot be reached from Delegation`);
+  await t.tap('delBu', /^(trading|korri)/i, { bu: 'trading' });
+  t.check(await t.until(async () => (await t.has('delRow', { id: 'd_blocked' })) && !(await t.has('delRow', { id: 'd_done' }))), 'the Trading filter must list Trading work only');
+  await t.tap('delBuAll', /^all\b/i, { bu: 'all' });
+  t.check(await t.until(() => t.has('delRow', { id: 'd_done' })), 'clearing the business filter must bring the other units back');
+  // Karim's digest: preview, cancel, open (not yet sent), then "I sent it".
+  await t.tap('delPeople', /people|by person/i);
+  const before = await t.proj();
+  await t.ev(`(() => { const b = __t.all(${J(SEL.digest)}).find((el) => (el.getAttribute('data-person') || __t.txt(el.closest('section, li, div') || el)).includes('Karim')); if (b) b.click(); return Boolean(b); })()`);
+  if (!(await t.until(() => t.sees('shareConfirm', OPEN_WHATSAPP), 1500))) {
+    if (!(await sends(t)).length) throw new Pending('digest preview (digest, shareConfirm)');
+    return t.check(false, 'the digest was sent at once, with no preview');
+  }
+  const preview = (await t.text('sheet')) || '';
+  t.check(/karim/i.test(preview) && /check mixer 4 bearings/i.test(preview), 'the digest preview must show the recipient and the assignments it lists');
+  await t.closeSheet();
+  t.check((await sends(t)).length === 0 && (await t.proj()) === before, 'cancelling a digest must open nothing and change nothing');
+  await t.ev(`(() => { const b = __t.all(${J(SEL.digest)}).find((el) => (el.getAttribute('data-person') || __t.txt(el.closest('section, li, div') || el)).includes('Karim')); if (b) b.click(); })()`);
+  await t.doubleTap('shareConfirm', OPEN_WHATSAPP);
+  await t.until(async () => (await sends(t)).length > 0);
+  await sleep(500);
+  t.check((await sends(t)).length === 1, `tapping Open WhatsApp twice on a digest opened it ${(await sends(t)).length} times, expected once`);
+  t.check((await stage('d_assigned')) === 'assigned', `after tapping Open WhatsApp twice on a digest its items are "${await stage('d_assigned')}"; they must stay as they were until the owner confirms it was sent`);
+  if ((await stage('d_assigned')) === 'assigned') {
+    await sleep(1800); // the owner comes back from WhatsApp before confirming
+    await t.tap('digestSent', /^i sent it|mark (as )?(sent|shared)/i);
+    t.check(await t.until(async () => (await stage('d_assigned')) === 'sent'), 'after "I sent it" the unsent items in the digest must be marked sent');
+  }
+  t.check((await stage('d_working')) === 'working' && (await stage('d_done')) === 'done', 'a digest must not move items that are already further along');
+  if (await t.has('sheet')) await t.closeSheet();
+  await t.tap('roster', /roster/i);
+  await t.need('sheet');
+  const roster = (await t.text('sheet')) || '';
+  t.check(/karim/i.test(roster) && /jad/i.test(roster), 'the roster must list the team');
+  await t.closeSheet();
+}, { vps: ['phone'], out: ['open https://wa.me/'] });
+
+flow('repeated-taps', 'Tapping twice completes or verifies once and touches no other plan', 'populated', async (t) => {
+  await t.tab('tasks');
+  const before = await t.proj();
+  const v = { id: 'p_today_1' };
+  await t.need('rowToggle', v);
+  await t.doubleTap('rowToggle', null, v);
+  await sleep(2600); // past any undo grace period
+  t.check(byId(await t.reminders()).get(v.id).completed === true, 'a double tap on the checkbox must leave the task completed, not toggle it back');
+  t.check(J(changed(before, await t.proj())) === J([v.id]), `a double tap changed [${changed(before, await t.proj())}], expected only the tapped task`);
+  const mid = await t.proj();
+  const ready = { id: 'p_ready_hold' };
+  await t.click('verify', ready);
+  await t.doubleTap('verifyConfirm', VERIFY_CONFIRM);
+  t.check(await t.until(async () => byId(await t.reminders()).get(ready.id).completed === true), 'a double tap on Verify and complete must complete the item');
+  await sleep(600);
+  t.check(J(changed(mid, await t.proj())) === J([ready.id]), `a double tap on Verify changed [${changed(mid, await t.proj())}], expected only that item`);
+}, { vps: ['phone'] });
+flow('stress-lists', 'With 100 active plans, Tasks and Delegation stay inside the screen, keep long names inside their rows, label missing owners and keep expired holds under Ready', 'stress100', async (t, fx) => {
+  for (const tab of ['tasks', 'delegated']) {
+    const t0 = Date.now();
+    await t.tab(tab);
+    const ms = Date.now() - t0;
+    const m = await t.ev(`(() => {
+      const vw = innerWidth;
+      const rows = __t.all(${J(`${SEL.view} [data-row-id], ${SEL.view} [data-del-card-id]`)});
+      const past = (b, edge) => b.right > edge + 1;
+      return {
+        overflow: document.documentElement.scrollWidth - vw,
+        rows: rows.length,
+        wide: rows.filter((r) => past(r.getBoundingClientRect(), vw) || r.getBoundingClientRect().left < -1).length,
+        spill: rows.filter((r) => [...r.querySelectorAll('*')].some((c) => !c.children.length && __t.shown(c) && past(c.getBoundingClientRect(), r.getBoundingClientRect().right))).length
+      };
+    })()`);
+    t.check(ms < 2500, `${tab} took ${ms} ms to open with 100 plans`);
+    t.check(m.rows > 0 && m.overflow <= 0, `${tab} shows ${m.rows} rows and scrolls sideways by ${m.overflow}px`);
+    t.check(m.wide === 0, `${tab}: ${m.wide} rows run past the screen edge`);
+    t.check(m.spill === 0, `${tab}: ${m.spill} rows have text or controls spilling outside the row`);
+  }
+  await t.need('delRow', { id: 's_04' });
+  const lone = await t.text('delRow', { id: 's_04' });
+  t.check(/unassigned|no owner|nobody|no one/i.test(lone), `a follow-up with no owner reads "${lone.slice(0, 80)}"`);
+  await t.tab('tasks');
+  let verify = 0;
+  for (const id of fx.expired) if (await t.has('verify', { id })) verify += 1;
+  t.check(verify === fx.expired.length, `${verify} of ${fx.expired.length} expired holds offer Verify in Tasks`);
+});
+
 // ---------------------------------------------------------------- run
 function list() {
   console.log('Selector contract (key: selector list, Wave 2 markup first, build 45.0.6 fallback after):');
@@ -1592,13 +2134,17 @@ async function main() {
   if (!ONLY.length) fs.rmSync(shotsDir, { recursive: true, force: true });
   fs.mkdirSync(shotsDir, { recursive: true });
 
+  // Every view for the two main fixtures in both themes; the 100-plan fixture for the busy lists only.
+  const plans = SMOKE
+    ? [{ fixture: 'backlog22', vps: ['phone'], themes: ['light'], views: ['day'] }]
+    : [{ fixture: 'backlog22' }, { fixture: 'populated' }, { fixture: 'stress100', themes: ['light'], views: ['day', 'tasks', 'delegation'] }];
   const matrix = [];
-  for (const fixture of SMOKE ? ['backlog22'] : ['backlog22', 'populated']) {
-    for (const vp of SMOKE ? ['phone'] : Object.keys(VIEWPORTS)) {
-      for (const theme of SMOKE ? ['light'] : THEMES) if (wanted(`${fixture}-${vp}-${theme}`)) matrix.push({ fixture, vp, theme });
+  for (const m of plans) {
+    const views = VIEWS.filter((v) => (!m.views || m.views.includes(v.name)) && (!VIEW_FILTER.length || VIEW_FILTER.includes(v.name)));
+    for (const vp of m.vps || Object.keys(VIEWPORTS)) {
+      for (const theme of m.themes || THEMES) if (views.length && wanted(`${m.fixture}-${vp}-${theme}`)) matrix.push({ fixture: m.fixture, vp, theme, views });
     }
   }
-  const views = SMOKE ? VIEWS.slice(0, 1) : VIEWS;
   const runs = [];
   const flows = [];
   const findings = []; // redesign targets the layout misses (expected before the redesign lands)
@@ -1643,14 +2189,14 @@ async function main() {
     };
 
     // ---- layout matrix
-    for (const { fixture, vp, theme } of matrix) {
+    for (const { fixture, vp, theme, views } of matrix) {
       const viewport = VIEWPORTS[vp];
       const { state, expect } = fixtures[fixture];
       const t = await openPage(cdp, base, { viewport, theme, fixtureState: state });
       const group = `${fixture}-${vp}-${theme}`;
       try {
-        for (const [i, v] of views.entries()) {
-          const id = `${group}-${i + 1}-${v.name}`;
+        for (const v of views) {
+          const id = `${group}-${VIEWS.indexOf(v) + 1}-${v.name}`;
           await t.tab(v.tab);
           if (v.mode) await t.lens(v.mode);
           await t.waitFor(`(() => { const el = document.querySelector(${J(SEL.view)}); return !!el && el.dataset.view === '${v.tab}' && el.children.length > 0; })()`, id);
@@ -1784,7 +2330,7 @@ async function main() {
           }
           await t.offline(false).catch(() => {});
           for (const e of finish(t, id, f.allow)) run.fails.push(`page error: ${e}`);
-          const left = (await t.out().catch(() => [])).filter((o) => /^(open|share|push-subscribe)/.test(o));
+          const left = (await t.out().catch(() => [])).filter((o) => /^(open|share|push-subscribe)/.test(o) && !(f.out || []).some((p) => o.startsWith(p)));
           if (left.length) run.fails.push(`tried to leave the page: ${left.join(', ')}`);
           run.fails = [...new Set(run.fails)];
           run.pending = [...new Set(run.pending)];
