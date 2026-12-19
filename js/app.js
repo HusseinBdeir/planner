@@ -1630,6 +1630,9 @@
       if (!rem || !rem.id) continue;
       const dTask = delegatedMap[rem.id];
       if (!dTask) continue;
+      // Ignore entries for a link this plan no longer uses (owner changed or link never handed off).
+      if (!rem.taskToken || (dTask.token && dTask.token !== rem.taskToken)) continue;
+      if (dTask.assigneeName && rem.assigneeName && dTask.assigneeName.toLowerCase() !== String(rem.assigneeName).toLowerCase()) continue;
       const staffTs = dTask.staffUpdatedAt ? new Date(dTask.staffUpdatedAt).getTime() : 0;
       const prevStatus = rem.delegationStatus || 'assigned';
       const prevNote = rem.staffNote || '';
@@ -5252,7 +5255,8 @@
 
     const id = `rem_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`;
     const isDelegated = Boolean(assigneeName) || Boolean(opts.forceDelegated);
-    const taskToken = isDelegated ? randomToken(12) : '';
+    // No public staff link until the owner explicitly shares or copies it.
+    const taskToken = '';
     const category =
       isDelegated && !opts.keepCategory && !planned.categoryOverride
         ? 'people'
@@ -6042,11 +6046,19 @@
         const nextDelMap = { ...(docs.delegated_tasks || {}) };
         const nowSec = Math.floor(Date.now() / 1000);
         const ownerPushTargets = await buildOwnerPushTargets(nowSec + 7 * 86400);
+        // Only links the owner actually handed off are published. A plan that was unassigned, reassigned
+        // (its old token cleared) or deleted drops its previous link; valid existing links are kept.
+        for (const delId of state.deletedIds || []) delete nextDelMap[delId];
         for (const rem of state.reminders) {
-          if (!rem || (!rem.isDelegated && !rem.assigneeName) || !rem.id) continue;
+          if (!rem || !rem.id) continue;
+          if (!rem.assigneeName || !rem.taskToken) {
+            delete nextDelMap[rem.id];
+            continue;
+          }
           rem.isDelegated = true;
-          if (!rem.taskToken) rem.taskToken = randomToken(12);
-          const existing = nextDelMap[rem.id] || {};
+          const prior = nextDelMap[rem.id] || {};
+          // Never carry the previous owner's stage or note onto a new link.
+          const existing = prior.token === rem.taskToken ? prior : {};
           nextDelMap[rem.id] = {
             id: rem.id,
             token: rem.taskToken,
@@ -6059,7 +6071,7 @@
             notes: rem.notes || '',
             checklist: Array.isArray(rem.checklist) ? rem.checklist : [],
             dueAt: rem.dueAt || rem.matureAt || 0,
-            delegationStatus: rem.delegationStatus || existing.delegationStatus || 'sent',
+            delegationStatus: rem.delegationStatus || existing.delegationStatus || 'assigned',
             staffNote: rem.staffNote || existing.staffNote || '',
             staffUpdatedAt: rem.staffUpdatedAt || existing.staffUpdatedAt || '',
             ownerPushTargets,
@@ -6999,15 +7011,25 @@
     }
     const done = Boolean(item.completed);
     const futureHold = isHoldOrTimerRecord(item) && Number(item.matureAt || item.dueAt || 0) > now;
+    // Delegated work and pending holds never complete in one tap: they show the owner's next action instead,
+    // and completing them goes through the Review and verify step.
+    const delegatedOpen = !done && isDelegatedItem(item) && Boolean(item.assigneeName);
+    const locked = !done && (futureHold || delegatedOpen);
     const drag = opts.draggable && !done && !futureHold ? ` draggable="true" data-drag-id="${id}"` : '';
+    const dlNext = delegatedOpen ? dlStage(item, now).next : null;
     const rowAction = done
       ? `<button type="button" class="pl-row-btn" data-act="toggle-done" data-id="${id}" aria-label="Reopen ${title}">Reopen</button>`
-      : futureHold
-        ? ''
-        : `<button type="button" class="pl-row-btn" data-act="open-move" data-id="${id}" aria-label="Move ${title}">Move</button>`;
+      : dlNext
+        ? `<button type="button" class="pl-row-btn dl-next${dlNext.act === 'open-verify' ? ' is-verify' : ''}" data-act="${dlNext.act}" data-id="${id}" aria-label="${esc(dlNext.label)}: ${title}">${esc(dlNext.label)}</button>`
+        : futureHold
+          ? ''
+          : `<button type="button" class="pl-row-btn" data-act="open-move" data-id="${id}" aria-label="Move ${title}">Move</button>`;
+    const lead = locked
+      ? `<span class="pl-check is-locked" role="img" aria-label="${futureHold ? 'Waiting' : `With ${esc(item.assigneeName)}`}">${plIcon(futureHold ? 'clock' : 'people')}</span>`
+      : `<button type="button" class="pl-check" role="checkbox" aria-checked="${done}" data-act="toggle-done" data-id="${id}" aria-label="${done ? 'Reopen' : 'Complete'} ${title}"><span class="pl-check-ring">${plIcon('check')}</span></button>`;
     return `
-      <div class="pl-row${done ? ' is-done' : ''}${futureHold ? ' is-holding' : ''}" data-row-id="${id}"${drag}>
-        <button type="button" class="pl-check" role="checkbox" aria-checked="${done}" data-act="toggle-done" data-id="${id}" aria-label="${done ? 'Reopen' : 'Complete'} ${title}"><span class="pl-check-ring">${plIcon('check')}</span></button>
+      <div class="pl-row${done ? ' is-done' : ''}${futureHold ? ' is-holding' : ''}${delegatedOpen ? ' is-delegated' : ''}" data-row-id="${id}"${drag}>
+        ${lead}
         <button type="button" class="pl-row-main" data-act="open-workbench" data-id="${id}">
           <span class="pl-row-title">${star}${title}</span>
           ${plMetaHtml(item, now, opts)}
@@ -7032,11 +7054,23 @@
   }
 
   function plReadySectionHtml(model) {
-    if (!model.ready.length) return '';
+    const n = model.ready.length;
+    if (!n) return '';
+    // More than two ready plans: show two and keep the rest one tap away, so later sections stay visible.
+    // Once expanded it stays expanded for this session while the owner works through them.
+    const collapse = n > 2 && !state.plReadyExpanded;
+    const rows = collapse ? model.ready.slice(0, 2) : model.ready;
+    const toggle =
+      n > 2
+        ? collapse
+          ? `<button type="button" class="pl-btn secondary block pl-ready-more" data-act="ready-expand" aria-expanded="false" aria-controls="pl-ready">Show ${n - 2} more ready</button>`
+          : `<button type="button" class="pl-btn ghost block pl-ready-more" data-act="ready-collapse" aria-expanded="true" aria-controls="pl-ready">Show fewer</button>`
+        : '';
     return `
       <section class="pl-sec pl-ready" id="pl-ready" aria-labelledby="pl-ready-h">
-        <div class="pl-sec-head"><h2 id="pl-ready-h">Ready to verify</h2><span class="pl-sec-count tabular">${model.ready.length}</span></div>
-        ${plRowsHtml(model.ready, model.now)}
+        <div class="pl-sec-head"><h2 id="pl-ready-h">Ready to verify</h2><span class="pl-sec-count tabular">${n}</span></div>
+        ${plRowsHtml(rows, model.now)}
+        ${toggle}
       </section>
     `;
   }
@@ -8496,7 +8530,11 @@
       </div>
     `;
     plOpenSheet('verify', esc(item.title), body, {
-      sub: `Ready to verify · ${esc(isHoldOrTimerRecord(item) && item.delegationStatus !== 'done' ? `waited until ${plClock(t || now)}` : `${item.assigneeName || 'Staff'} reported done`)}`,
+      sub: isReadyNowItem(item, now)
+        ? `Ready to verify · ${esc(isHoldOrTimerRecord(item) && item.delegationStatus !== 'done' ? `waited until ${plClock(t || now)}` : `${item.assigneeName || 'Staff'} reported done`)}`
+        : isDelegatedItem(item) && item.assigneeName
+          ? `Not reported done yet · ${esc(dlStage(item, now).label)}. Verify only if you checked it yourself.`
+          : `Still waiting until ${esc(plUnlockText(t || now))}. Verify only if you checked it yourself.`,
       focus: '[data-act="verify-complete"]'
     });
   }
@@ -8505,6 +8543,16 @@
   function plHandleAct(act, btn) {
     const id = btn.getAttribute('data-id') || '';
     switch (act) {
+      case 'ready-expand':
+      case 'ready-collapse': {
+        state.plReadyExpanded = act === 'ready-expand';
+        renderPlanningView();
+        const sec = document.getElementById('pl-ready');
+        const rowsEl = sec ? sec.querySelectorAll('.pl-row-main') : [];
+        const target = act === 'ready-expand' ? rowsEl[2] : sec?.querySelector('.pl-ready-more');
+        (target || sec?.querySelector('.pl-ready-more'))?.focus({ preventScroll: act !== 'ready-expand' });
+        return true;
+      }
       case 'open-date-picker':
         plOpenDatePicker();
         return true;
@@ -8891,7 +8939,9 @@
     if (isReadyNowItem(r, now)) return false;
     const t = Number(r.matureAt || r.dueAt || 0);
     if (isHoldOrTimerRecord(r) && t > now) return true;
-    return isDelegatedItem(r) && Boolean(r.assigneeName);
+    // Not yet shared and blocked items need the owner, so they sit in Active rather than Waiting.
+    const st = r.delegationStatus || 'assigned';
+    return isDelegatedItem(r) && Boolean(r.assigneeName) && ['sent', 'seen', 'working'].includes(st);
   }
 
   function tkWaitRowHtml(r, now) {
@@ -9164,7 +9214,7 @@
         parts.push(plMenuItem({ icon: 'right', label, attrs: { 'data-act': 'set-del-stage', 'data-id': id, 'data-stage': k }, disabled: st === k, current: st === k }));
       }
       parts.push('<div class="pl-menu-sep" role="separator"></div>');
-      parts.push(plMenuItem({ icon: 'verify', label: 'Verify and complete', attrs: { 'data-act': st === 'done' ? 'open-verify' : 'toggle-done', 'data-id': id } }));
+      parts.push(plMenuItem({ icon: 'verify', label: 'Review and verify', attrs: { 'data-act': 'open-verify', 'data-id': id } }));
       parts.push(plMenuItem({ icon: 'move', label: 'Move', attrs: { 'data-act': 'open-move', 'data-id': id } }));
     }
     parts.push(plMenuItem({ icon: 'edit', label: 'Edit details', attrs: { 'data-act': 'open-workbench', 'data-id': id } }));
@@ -9430,7 +9480,7 @@
             </div>`
       }
       <div class="pl-field"><span class="pl-field-label">Message</span><pre class="dl-msg" id="dl-share-msg">${esc(share.msg)}</pre></div>
-      <div class="pl-field"><span class="pl-field-label">Staff status link</span><code class="dl-link">${esc(share.link)}</code></div>
+      <div class="pl-field"><span class="pl-field-label">Staff status link</span><code class="dl-link" id="dl-share-link" tabindex="0">${esc(share.link)}</code>${item.taskToken ? '' : '<p class="pl-quiet">This new link works only after you open WhatsApp or copy it here.</p>'}</div>${navigator.onLine === false ? '<p class="pl-quiet">You are offline. The link starts working for staff after Planner syncs.</p>' : ''}
       <div class="pl-sheet-foot" id="dl-share-foot">
         <p class="pl-summary">Nothing is marked as sent until you confirm after WhatsApp opens.</p>
         <button type="button" class="pl-btn primary block" data-act="share-confirm" data-id="${esc(item.id)}">${share.phone ? 'Open WhatsApp' : 'Open WhatsApp and choose the contact'}</button>
@@ -9486,6 +9536,71 @@
         <button type="button" class="pl-btn primary block" data-act="share-sent" data-id="${esc(id)}">I sent it</button>
         <div class="pl-foot-row">
           <button type="button" class="pl-btn secondary" data-act="share-confirm" data-id="${esc(id)}">Open WhatsApp again</button>
+          <button type="button" class="pl-btn secondary" data-act="sheet-cancel">Not sent</button>
+        </div>
+      `;
+      foot.querySelector('[data-act="share-sent"]')?.focus({ preventScroll: true });
+    }
+  }
+
+  // "Copy link": copies the preview link (temporary token). The token is saved and synced only after the
+  // clipboard accepts it and the assignment still matches the preview; a failed copy saves and claims nothing.
+  function dlShareCopy(id) {
+    const s = state.dlShare;
+    if (!s || s.id !== id || s.copying) return;
+    const ok = dlShareCheck(id);
+    if (!ok) return;
+    const url = getDelegationMagicUrl({ ...ok.item, taskToken: ok.item.taskToken || s.token });
+    s.copying = true;
+    const copyPromise = navigator.clipboard?.writeText
+      ? navigator.clipboard.writeText(url).then(() => true, () => false)
+      : Promise.resolve(false);
+    copyPromise.then((copied) => {
+      s.copying = false;
+      if (state.dlShare !== s) return;
+      dlShareAfterCopy(id, copied);
+    });
+  }
+
+  function dlShareAfterCopy(id, copied) {
+    const s = state.dlShare;
+    if (!s || s.id !== id) return;
+    const foot = document.getElementById('dl-share-foot');
+    if (!copied) {
+      if (foot) {
+        foot.innerHTML = `
+          <p class="pl-summary" role="alert">Could not copy the link on this device. Nothing was saved or marked as sent.</p>
+          <button type="button" class="pl-btn primary block" data-act="share-confirm" data-id="${esc(id)}">Open WhatsApp instead</button>
+          <div class="pl-foot-row">
+            <button type="button" class="pl-btn secondary" data-act="copy-link" data-id="${esc(id)}">Try copying again</button>
+            <button type="button" class="pl-btn secondary" data-act="sheet-cancel">Cancel</button>
+          </div>
+        `;
+        foot.querySelector('[data-act="share-confirm"]')?.focus({ preventScroll: true });
+      }
+      return;
+    }
+    // The owner or details may have changed while the clipboard was working: re-check before saving the link.
+    const ok = dlShareCheck(id);
+    if (!ok) return;
+    if (ok.item.taskToken && ok.item.taskToken !== s.token) {
+      dlOpenSharePreview(id, s.nudge);
+      showToast('This link changed. Check the updated preview and copy again.');
+      return;
+    }
+    if (provisionTaskToken(ok.item, s.token)) {
+      saveLocalState();
+      syncAll(ok.item).catch(() => {});
+    }
+    s.opened = true;
+    s.openedAt = Date.now();
+    s.via = 'link';
+    if (foot) {
+      foot.innerHTML = `
+        <p class="pl-summary" role="status">Link copied. Did you send it? Nothing is marked as sent until you confirm.</p>
+        <button type="button" class="pl-btn primary block" data-act="share-sent" data-id="${esc(id)}">I sent it</button>
+        <div class="pl-foot-row">
+          <button type="button" class="pl-btn secondary" data-act="share-confirm" data-id="${esc(id)}">Open WhatsApp instead</button>
           <button type="button" class="pl-btn secondary" data-act="sheet-cancel">Not sent</button>
         </div>
       `;
@@ -10126,6 +10241,40 @@
     backdrop.hidden = false;
   }
 
+  // Changing or clearing the owner resets everything tied to the previous person: their link (a new one is
+  // made only on the next explicit handoff), their note, stage and id. Returns whether an old link was dropped.
+  function applyOwnerChange(item, newName, newId = '') {
+    const before = String(item.assigneeName || '').trim().toLowerCase();
+    const after = String(newName || '').trim().toLowerCase();
+    if (before === after) {
+      if (newId) item.assigneeId = newId;
+      return false;
+    }
+    const hadLink = Boolean(item.taskToken);
+    item.taskToken = '';
+    item.staffNote = '';
+    item.staffUpdatedAt = '';
+    item.ownerStatusAt = 0;
+    item.assigneeId = newId || '';
+    if (after) {
+      item.assigneeName = String(newName).trim();
+      item.isDelegated = true;
+      item.delegationStatus = 'assigned';
+    } else {
+      item.assigneeName = '';
+      item.isDelegated = false;
+      item.delegationStatus = '';
+    }
+    return hadLink;
+  }
+
+  function ownerChangeNote(droppedLink) {
+    if (!droppedLink) return '';
+    return navigator.onLine === false
+      ? ' The previous staff link stops working after Planner syncs; you are offline now.'
+      : ' The previous staff link no longer works.';
+  }
+
   function assignExistingTaskToMember(taskId, mem, sendWhatsApp = false) {
     const item = state.reminders.find((r) => r.id === taskId);
     if (!item || !mem) return false;
@@ -10136,14 +10285,12 @@
       assigneeName: item.assigneeName,
       daySlot: item.daySlot
     };
-    item.assigneeId = mem.id || '';
-    item.assigneeName = mem.name;
+    const dropped = applyOwnerChange(item, mem.name, mem.id || '');
     item.buId = mem.bu || item.buId || '';
     item.subTag = `👤 ${mem.name}`;
     item.subGroup = item.subTag;
     item.isDelegated = true;
     if (!item.delegationStatus) item.delegationStatus = 'assigned';
-    if (!item.taskToken) item.taskToken = randomToken(12);
     item.updatedAt = Date.now();
     recordRoutingCorrection(beforeSnap, item);
     saveLocalState();
@@ -10154,7 +10301,7 @@
     if (sendWhatsApp) {
       dispatchWhatsAppDelegation(item.id);
     } else {
-      showToast(`Assigned to ${mem.name}. Not sent yet.`);
+      showToast(`Assigned to ${mem.name}. Not sent yet.${ownerChangeNote(dropped)}`);
     }
     return true;
   }
@@ -11375,7 +11522,10 @@
             }
             <button type="button" class="np-btn-secondary" data-wb-cancel="1">Cancel</button>
             ${
-              !item.completed && isReadyNowItem(item, Date.now())
+              !item.completed &&
+              (isReadyNowItem(item, Date.now()) ||
+                (isDelegatedItem(item) && item.assigneeName) ||
+                (isHoldOrTimerRecord(item) && Number(item.matureAt || item.dueAt || 0) > Date.now()))
                 ? `<button type="button" class="np-btn-secondary wb-verify" data-act="open-verify" data-id="${esc(item.id)}">Review and verify</button>`
                 : `<button type="button" class="np-btn-secondary" data-act="wb-complete" data-id="${esc(item.id)}">${item.completed ? 'Reopen' : 'Complete'}</button>`
             }
@@ -12452,12 +12602,12 @@
                 <span>${st === 'blocked' ? '✓ Current' : 'Tap'}</span>
               </button>
               <button type="button" class="staff-status-btn ${st === 'done' ? 'active-done' : ''}" data-staff-status="done">
-                <span>✅ Completed</span>
-                <span>${st === 'done' ? '✓ Notified Hussein' : 'Tap to Complete'}</span>
+                <span>Report done</span>
+                <span>${st === 'done' ? 'Reported. Waiting for Hussein to verify' : 'Tap when finished'}</span>
               </button>
             </div>
 
-            <div id="staff-feedback-msg" style="font-size:12px;text-align:center;color:var(--emerald)"></div>
+            <div id="staff-feedback-msg" role="status" style="font-size:12px;text-align:center;color:var(--emerald)"></div>
           </div>
         `;
 
@@ -12499,7 +12649,7 @@
                 taskObj = { ...taskObj, ...uData.task };
                 renderStaffTask(taskObj);
                 const fb2 = document.getElementById('staff-feedback-msg');
-                if (fb2) fb2.textContent = '✓ Status updated and notified Hussein Bdeir on Planner!';
+                if (fb2) fb2.textContent = newStatus === 'done' ? 'Reported done. Hussein will verify it in Planner.' : 'Saved. Hussein can see this update in Planner.';
 
                 const targets = Array.isArray(taskObj.ownerPushTargets) ? taskObj.ownerPushTargets : [];
                 if (targets.length > 0 && !(newStatus === 'done' && taskObj.pushOnDone && !noteVal)) {
@@ -12542,10 +12692,24 @@
                     } catch {}
                   }
                 }
+              } else {
+                staffUpdateFailed();
               }
-            } catch {}
+            } catch {
+              staffUpdateFailed();
+            }
           });
         });
+      };
+      // A failed update stays visible; the staff member can tap the same status again.
+      const staffUpdateFailed = () => {
+        const fb = document.getElementById('staff-feedback-msg');
+        if (!fb) return;
+        fb.setAttribute('role', 'alert');
+        fb.style.color = 'var(--rose, #e5484d)';
+        fb.textContent = navigator.onLine === false
+          ? 'Not saved. You are offline. Connect and tap the status again.'
+          : 'Not saved. The update did not reach Planner. Tap the status again.';
       };
 
       renderStaffTask(taskObj);
@@ -13563,12 +13727,13 @@
           if (newHorizon === 'backlog') item.kind = 'parked';
         }
 
+        let ownerDropped = false;
         if (newAssignee) {
-          item.assigneeName = newAssignee;
+          const rosterMatch = state.teamRoster.find((m) => m.name.toLowerCase() === newAssignee.toLowerCase());
+          ownerDropped = applyOwnerChange(item, newAssignee, rosterMatch?.id || '');
           item.isDelegated = true;
           item.subTag = newAssignee;
           if (!item.delegationStatus) item.delegationStatus = 'assigned';
-          if (!item.taskToken) item.taskToken = randomToken(12);
           if (!state.teamRoster.some((m) => m.name.toLowerCase() === newAssignee.toLowerCase())) {
             state.teamRoster.push({
               id: `tm_${Date.now().toString(36)}`,
@@ -13579,9 +13744,7 @@
             });
           }
         } else {
-          item.assigneeName = '';
-          item.assigneeId = '';
-          item.isDelegated = false;
+          ownerDropped = applyOwnerChange(item, '', '');
         }
 
         item.updatedAt = Date.now();
@@ -13599,7 +13762,7 @@
         if (subAct === 'whatsapp' && item.isDelegated) {
           dispatchWhatsAppDelegation(item.id);
         } else {
-          showToast('Saved');
+          showToast(`Saved.${ownerChangeNote(ownerDropped)}`);
         }
         return true;
       }
@@ -14011,13 +14174,12 @@
           return;
         }
         if (act === 'copy-link') {
-          // Copying is an explicit handoff: reuse the token shown in an open preview, then save it.
-          const pending = state.dlShare && state.dlShare.id === item.id ? state.dlShare.token : '';
-          if (provisionTaskToken(item, pending)) saveLocalState();
-          const url = getDelegationMagicUrl(item);
-          navigator.clipboard?.writeText(url)?.catch?.(() => {});
-          syncAll(item).catch(() => {});
-          showToast('Staff status link copied');
+          // Every copy goes through the share preview; a new link is saved only after the copy succeeds.
+          if (!(state.dlShare && state.dlShare.id === item.id)) {
+            dlOpenSharePreview(item.id);
+            if (!(state.dlShare && state.dlShare.id === item.id)) return;
+          }
+          dlShareCopy(item.id);
           return;
         }
         if (act === 'snooze-1d' || act === 'snooze-3d') {

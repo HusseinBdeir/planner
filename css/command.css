@@ -6527,3 +6527,17 @@ body:has(#sheet-backdrop:not([hidden])) .toast-stack { display: none; }
 .pl-btn.sm, [data-toggle-slot-add], #pl-earlier .pl-btn, [data-act="tk-open-done"], #btn-manage-roster, #btn-quick-add-person { min-height: 44px; }
 .pl-period-add { width: 44px; height: 44px; }
 .pl-prayer-link { line-height: 44px; }
+/* Wave 3 review: locked rows, ready collapse, copy link reachability, sync pill on narrow phones. */
+.pl-check.is-locked { color: var(--pl-muted); cursor: default; }
+.pl-check.is-locked .pl-check-ring { box-shadow: inset 0 0 0 1.75px var(--pl-rule); color: var(--pl-muted); }
+.pl-check.is-locked .pl-i { width: 16px; height: 16px; }
+.pl-ready-more { margin-top: 8px; min-height: 44px; }
+.dl-link { user-select: all; -webkit-user-select: all; max-height: none; scroll-margin-bottom: 200px; }
+.dl-link:focus-visible { outline: 2px solid var(--pl-brass); outline-offset: 2px; }
+#sheet-body:has(#dl-share-foot) { scroll-padding-bottom: 200px; }
+#btn-sync-now { min-height: 44px; }
+@media (max-width: 379.98px) {
+  .hud-ribbon:has(#btn-sync-now:not([hidden])) .hud-brand-name { display: none; }
+  .hud-ribbon:has(#btn-sync-now:not([hidden])) { gap: 8px; }
+  .hud-ribbon:has(#btn-sync-now:not([hidden])) .hud-right { gap: 4px; }
+}
