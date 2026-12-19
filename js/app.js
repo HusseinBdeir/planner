@@ -6923,7 +6923,8 @@
     ];
     for (const [label, p] of list) {
       if (p && p.epochMs > now) {
-        return { label, time24: p.time24, inMin: Math.max(1, Math.round((p.epochMs - now) / 60000)), tomorrow: false };
+        // cd uses the HUD's own countdown so both always read the same.
+        return { label, time24: p.time24, inMin: Math.max(1, Math.round((p.epochMs - now) / 60000)), cd: formatCountdown(p.epochMs, now), tomorrow: false };
       }
     }
     const t = computeShiaPrayerTimesForDate(shiftIsoDate(tIso, 1));
@@ -6931,6 +6932,7 @@
       label: 'Fajr',
       time24: t.fajr.time24,
       inMin: Math.max(1, Math.round((t.fajr.epochMs - now) / 60000)),
+      cd: formatCountdown(t.fajr.epochMs, now),
       tomorrow: true
     };
   }
@@ -7168,7 +7170,7 @@
     lines.push(`
       <button type="button" class="pl-line pl-prayer-line" data-open-prayer="1">
         <span class="pl-line-l">Next prayer · ${esc(np.label)}</span>
-        <span class="pl-line-r tabular">${esc(np.time24)}${np.tomorrow ? ' tomorrow' : ''} · in ${esc(plDur(np.inMin))}${plIcon('right', 'sm')}</span>
+        <span class="pl-line-r tabular">${esc(np.time24)}${np.tomorrow ? ' tomorrow' : ''} · in ${esc(np.cd)}${plIcon('right', 'sm')}</span>
       </button>
     `);
     lines.push(`
@@ -7554,7 +7556,7 @@
       }
       if (isToday) {
         const np = plNextPrayer(model.now);
-        load += `<button type="button" class="pl-prayer-link" data-open-prayer="1">${esc(np.label)} <span class="tabular">${esc(np.time24)}</span>${np.tomorrow ? ' tomorrow' : ''} · in <span class="tabular">${esc(plDur(np.inMin))}</span></button>`;
+        load += `<button type="button" class="pl-prayer-link" data-open-prayer="1">${esc(np.label)} <span class="tabular">${esc(np.time24)}</span>${np.tomorrow ? ' tomorrow' : ''} · in <span class="tabular">${esc(np.cd)}</span></button>`;
         const focus = model.buckets.today.filter((r) => r.isFocusOutcome);
         if (focus.length) {
           load += `<button type="button" class="pl-focus-link" data-act="jump-focus" data-id="${esc(focus[0].id)}">${plIcon('star')}<span>${esc(focus[0].title)}</span>${focus.length > 1 ? `<span class="tabular">+${focus.length - 1}</span>` : ''}</button>`;
@@ -7734,6 +7736,17 @@
       target.updatedAt = Math.max(nowTs, Number(snap.updatedAt || 0) + 1);
       if (state.recentlyCompletedUntil) delete state.recentlyCompletedUntil[target.id];
       plRearmTimer(target);
+    }
+    // Undoing an Evening close also restores the earlier close time, only if no later close replaced it.
+    if (undo.close && state.dailyScores[undo.close.day]) {
+      const rec = getDayRecord(undo.close.day, true);
+      if (Number(rec.closedAt || 0) === undo.close.stamp) {
+        rec.closedAt = undo.close.prev || 0;
+        rec.updatedAt = Math.max(nowTs, Number(rec.updatedAt || 0) + 1);
+        state.dailyScores[undo.close.day] = normalizeDayScoreRecord(rec, undo.close.day);
+      } else {
+        skipped += 1;
+      }
     }
     state.lastBulkTriageUndo = null;
     saveLocalState();
@@ -9892,7 +9905,7 @@
           ${opts
             .map((o) => {
               const on = val === o.v;
-              return `<button type="button" class="sc-seg-btn${on ? ' is-on' : ''}" role="radio" aria-checked="${on}" tabindex="${on ? 0 : -1}" ${attr}="${group}:${h.id}:${o.v}" aria-label="${esc(o.aria)}">${on ? plIcon('check', 'sm') : ''}<span class="tabular">${esc(o.label)}</span></button>`;
+              return `<button type="button" class="sc-seg-btn${on ? ' is-on' : ''}${o.v === 'none' ? ' is-zero' : ''}" role="radio" aria-checked="${on}" tabindex="${on ? 0 : -1}" ${attr}="${group}:${h.id}:${o.v}" aria-label="${esc(o.aria)}">${on ? plIcon('check', 'sm') : ''}<span class="tabular">${esc(o.label)}</span></button>`;
             })
             .join('')}
         </div>
@@ -10507,19 +10520,56 @@
       item.isDelegated = false;
       item.delegationStatus = '';
     }
+    // Labels that still name the previous owner are cleared; callers set new ones for a new owner.
+    // Drop a leading icon or symbol only; letters in any script (Arabic included) and digits are kept.
+    const strip = (v) => String(v || '').replace(/^[^\p{L}\p{N}]+/u, '').trim().toLowerCase();
+    if (before && strip(item.subTag) === before) item.subTag = '';
+    if (before && strip(item.subGroup) === before) item.subGroup = '';
     return hadLink;
+  }
+
+  // Before an owner is changed or removed, warn when the current owner has a note, progress or a staff link.
+  // Returns true to go ahead. Nothing is changed before this returns, so Cancel leaves every field as it was.
+  function confirmOwnerChange(item, newName) {
+    const oldName = String(item?.assigneeName || '').trim();
+    const nextName = String(newName || '').trim();
+    if (!oldName || oldName.toLowerCase() === nextName.toLowerCase()) return true;
+    const stage = String(item.delegationStatus || '');
+    const progress = ['seen', 'working', 'blocked', 'done'].includes(stage);
+    const hasNote = Boolean(String(item.staffNote || '').trim());
+    const hasLink = Boolean(item.taskToken);
+    if (!hasNote && !progress && !hasLink) return true;
+    const stageWord = { seen: 'seen', working: 'working on it', blocked: 'blocked', done: 'reported done' }[stage] || '';
+    const lines = [nextName ? `Change the owner from ${oldName} to ${nextName}?` : `Remove ${oldName} as owner?`, ''];
+    if (hasNote || progress) {
+      const what = [hasNote ? `${oldName}'s note` : '', progress ? `their progress (${stageWord})` : ''].filter(Boolean).join(' and ');
+      lines.push(`${what.charAt(0).toUpperCase()}${what.slice(1)} will be cleared and not shown to anyone else.`);
+    }
+    if (hasLink) {
+      lines.push(
+        `${oldName}'s staff link stops working after Planner syncs.${navigator.onLine === false ? ' You are offline now.' : ''}`
+      );
+    }
+    lines.push(nextName ? `${nextName} gets a new link only when you share it.` : 'The plan becomes yours again.');
+    try {
+      return window.confirm(lines.join('\n'));
+    } catch {
+      return false;
+    }
   }
 
   function ownerChangeNote(droppedLink) {
     if (!droppedLink) return '';
+    // The relay may be slow or fail, so the old link is only promised to stop after a sync.
     return navigator.onLine === false
-      ? ' The previous staff link stops working after Planner syncs; you are offline now.'
-      : ' The previous staff link no longer works.';
+      ? ' The previous staff link stops working after Planner syncs. You are offline now.'
+      : ' The previous staff link stops working after Planner syncs.';
   }
 
   function assignExistingTaskToMember(taskId, mem, sendWhatsApp = false) {
     const item = state.reminders.find((r) => r.id === taskId);
     if (!item || !mem) return false;
+    if (!confirmOwnerChange(item, mem.name)) return false;
     const beforeSnap = {
       title: item.title,
       category: item.category,
@@ -12025,6 +12075,27 @@
     return state.ecDraft;
   }
 
+  // A real hold or timer (a wait, a payment, or anything with a maturity time, matured or not) keeps its
+  // own schedule and is never offered or moved by Evening Close. An ordinary plan in the verify category is
+  // not a hold.
+  // Older holds carry only a hold category and a dueAt, and staff-reported work waits for verification;
+  // both stay where they are too.
+  function ecIsRealHold(r) {
+    return Boolean(
+      r &&
+        (Number(r.matureAt || 0) > 0 ||
+          r.kind === 'wait' ||
+          r.kind === 'payment' ||
+          (isHoldOrTimerCategory(r.category) && Number(r.dueAt || 0) > 0) ||
+          r.delegationStatus === 'done')
+    );
+  }
+
+  // Moves a plan to a date; plMoveItem keeps a regular timed plan's local alarm time.
+  function ecMoveKeepTime(r, iso) {
+    plMoveItem(r, iso);
+  }
+
   function ecStoredPinned(r, tomorrow) {
     return Boolean(r && !r.deleted && !r.completed && r.isFocusOutcome && (r.planDate === tomorrow || r.horizon === 'tomorrow'));
   }
@@ -12059,7 +12130,7 @@
     const pinnedIds = new Set(getTomorrowPinnedOutcomes(tomorrow).map((r) => r.id));
     return state.reminders
       .filter((r) => {
-        if (r.deleted || r.completed) return false;
+        if (r.deleted || r.completed || ecIsRealHold(r)) return false;
         const h = r.horizon || '';
         return (
           r.planDate === tomorrow ||
@@ -12146,7 +12217,7 @@
     let skipped = 0;
     for (const [id, c] of Object.entries(d.choices)) {
       const r = state.reminders.find((x) => x.id === id);
-      if (!r || r.deleted || r.completed || (id in d.seen && Number(r.updatedAt || 0) !== d.seen[id])) {
+      if (!r || r.deleted || r.completed || ecIsRealHold(r) || (id in d.seen && Number(r.updatedAt || 0) !== d.seen[id])) {
         skipped += 1;
         continue;
       }
@@ -12164,12 +12235,12 @@
           skipped += 1;
           continue;
         }
-        r.planDate = tomorrow;
+        if (r.planDate !== tomorrow) ecMoveKeepTime(r, tomorrow);
         r.horizon = 'tomorrow';
         r.isFocusOutcome = true;
       } else if (c === 'week') {
+        ecMoveKeepTime(r, shiftIsoDate(today, 3));
         r.horizon = 'week';
-        r.planDate = shiftIsoDate(today, 3);
         r.isFocusOutcome = false;
       } else if (c === 'unpin') {
         r.isFocusOutcome = false;
@@ -12181,11 +12252,17 @@
       done[c] += 1;
     }
     if (applied.length) plStampUndo(applied);
+    for (const r of applied) if (r.dueAt) plRearmTimer(r);
 
     const rec = getDayRecord(today, true);
+    const prevClosedAt = Number(rec.closedAt || 0);
     rec.closedAt = nowTs;
     rec.updatedAt = nowTs;
     state.dailyScores[today] = normalizeDayScoreRecord(rec, today);
+    // Undo puts back the moved plans (unless edited since) and the earlier close time; score choices stay.
+    if (!picked.length) state.lastBulkTriageUndo = { label: 'Evening close', at: nowTs, items: [], after: {} };
+    else state.lastBulkTriageUndo.label = 'Evening close';
+    state.lastBulkTriageUndo.close = { day: today, prev: prevClosedAt, stamp: nowTs };
     const sc = computeDayScore(today);
     const pinnedCount = getTomorrowPinnedOutcomes(tomorrow).length;
     markNotificationsChecked((n) => n && (n.openEveningClose || String(n.tag || '').startsWith('cmd-evening-')));
@@ -12202,7 +12279,7 @@
     if (skipped) parts.push(`${skipped} skipped because ${skipped === 1 ? 'it' : 'they'} changed or the limit was reached`);
     showToast(
       `Day closed at ${sc.total}%. ${parts.length ? `${parts.join(', ')}.` : 'No plans moved.'} ${pinnedCount} of 3 top outcomes set for tomorrow.`,
-      { undo: applied.length > 0 }
+      { undo: true }
     );
   }
 
@@ -12295,10 +12372,11 @@
         <div><dt>Still open today</dt><dd class="tabular">${openTodayCount}</dd></div>
         <div><dt>Score so far</dt><dd class="tabular">${sc.total}%</dd></div>
       </dl>
+      <p class="pl-summary ec-rules">Score and reminder choices save as you tap. Plan moves apply only when you close the day.</p>
 
       <section class="ec-sec" aria-labelledby="ec-score-h">
         <div class="pl-sec-head"><h3 id="ec-score-h">1. Check today's score</h3><span class="pl-sec-count tabular">${sc.total}%</span></div>
-        <p class="ec-score-line tabular">50% start, +${sc.doEarned}% from do's, ${sc.dontLost ? `-${sc.dontLost}%` : '0%'} from don'ts. Choices save as you tap.</p>
+        <p class="ec-score-line tabular">50% start, +${sc.doEarned}% from do's, ${sc.dontLost ? `-${sc.dontLost}%` : '0%'} from don'ts. Saves as you tap.</p>
         ${scHabitListsHtml(rec, 'data-ec-habit', 'ec', sc, false, 'h4')}
       </section>
 
@@ -12308,12 +12386,12 @@
           <div class="ec-load-top"><span>${esc(plDayLabel(tomorrow))}, ${esc(plShortDate(tomorrow))}${draftParts.length ? ' after closing' : ''}</span><span class="tabular">${esc(plDur(tmLoad))} of 4h</span></div>
           <div class="pl-load-bar${tmLoad > 240 ? ' is-over' : ''}" aria-hidden="true"><i style="width:${tmPct}%"></i></div>
         </div>
-        <p class="pl-quiet">Choose up to 3 top outcomes for tomorrow, or send a plan to the week. Nothing moves until you close the day. Plans you skip stay where they are.</p>
+        <p class="pl-quiet">Choose up to 3 top outcomes for tomorrow, or send a plan to the week. Nothing moves until you close the day. Plans you skip stay where they are, and holds keep their own times.</p>
         ${candidates.length ? `<div class="pl-rows ec-rows">${rowsHtml}</div>` : '<p class="pl-quiet">Nothing is open for today or tomorrow.</p>'}
       </section>
 
       <section class="ec-sec" aria-labelledby="ec-time-h">
-        <div class="pl-sec-head"><h3 id="ec-time-h">Evening reminder</h3></div>
+        <div class="pl-sec-head"><h3 id="ec-time-h">Evening reminder</h3><span class="pl-sec-meta">Saves as you tap</span></div>
         <div class="ec-schedule-bar">
           <p class="pl-quiet">${
             prefs.eveningMode === 'fixed'
@@ -14052,6 +14130,11 @@
         const pendingStepTxt = document.getElementById('wb-step-input')?.value?.trim() || '';
         const stagedSteps = state.wbDraft && state.wbDraft.id === item.id ? state.wbDraft.checklist : null;
         const subAct = e.submitter?.getAttribute?.('data-wb-submit') || 'save';
+        // Warn before anything is saved; Cancel keeps the sheet and every field exactly as typed.
+        if (!confirmOwnerChange(item, newAssignee)) {
+          document.getElementById('wb-assignee')?.focus({ preventScroll: true });
+          return true;
+        }
 
         const beforeSnap = {
           title: item.title,
@@ -14113,6 +14196,7 @@
           ownerDropped = applyOwnerChange(item, newAssignee, rosterMatch?.id || '');
           item.isDelegated = true;
           item.subTag = newAssignee;
+          item.subGroup = newAssignee;
           if (!item.delegationStatus) item.delegationStatus = 'assigned';
           if (!state.teamRoster.some((m) => m.name.toLowerCase() === newAssignee.toLowerCase())) {
             state.teamRoster.push({
