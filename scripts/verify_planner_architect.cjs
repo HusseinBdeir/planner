@@ -870,6 +870,8 @@ async function runCdpUiSuite() {
       const tmrw = d2.getFullYear() + '-' + String(d2.getMonth() + 1).padStart(2, '0') + '-' + String(d2.getDate()).padStart(2, '0');
       localStorage.setItem('theo_command_state_v1', JSON.stringify({
         reminders: [
+          // Regression: the completed branch used to call a missing date formatter.
+          { id: 'ec_done', title: 'Receipt filed', category: 'work', planDate: today, completed: true, completedAt: Date.now(), createdAt: 1, updatedAt: Date.now() },
           { id: 'ec_1', title: 'Review WTC batch output', category: 'work', buId: 'manufacturing', planDate: tmrw, horizon: 'tomorrow', daySlot: 'morning', estMin: 30, createdAt: 10, updatedAt: 10 },
           { id: 'ec_2', title: 'Confirm Blanca cold room service', category: 'work', buId: 'hospitality', planDate: today, horizon: 'today', daySlot: 'afternoon', estMin: 20, createdAt: 11, updatedAt: 11 },
           { id: 'ec_3', title: 'Call auditor for VAT file', category: 'people', buId: 'holding', planDate: today, horizon: 'today', daySlot: 'morning', estMin: 20, createdAt: 12, updatedAt: 12 },
@@ -961,12 +963,20 @@ async function runCdpUiSuite() {
       }
     );
   } finally {
+    // Let the isolated browser release its profile before Windows removes it.
+    try { await Promise.race([cdp?.send('Browser.close'), sleep(1500)]); } catch {}
     try { cdp?.ws.close(); } catch {}
-    try { proc?.kill(); } catch {}
+    if (proc && proc.exitCode === null) {
+      await Promise.race([new Promise(resolve => proc.once('exit', resolve)), sleep(1500)]);
+      if (proc.exitCode === null) { try { proc.kill(); } catch {} }
+    }
     try { srv?.close(); } catch {}
     await sleep(300);
-    if (userDataDir) fs.rmSync(userDataDir, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 });
-    try { lightSeat?.leaveSync(); } catch {}
+    try {
+      if (userDataDir) fs.rmSync(userDataDir, { recursive: true, force: true, maxRetries: 8, retryDelay: 250 });
+    } finally {
+      try { lightSeat?.leaveSync(); } catch {}
+    }
   }
 }
 
