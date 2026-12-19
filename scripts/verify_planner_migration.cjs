@@ -297,14 +297,17 @@ async function main() {
         theo_cmd_notif_checked_v1: ['n1'],
         evil_foreign_key: 'must_not_land',
         theo_command_state_v1: {
-          reminders: [{ id: 'rem_mig_1', title: 'Check Cloudflare migration', assigneeName: 'Ali', isDelegated: true, horizon: 'today', updatedAt: Date.now() }],
+          reminders: [
+            { id: 'rem_mig_1', title: 'Shared before migration', assigneeName: 'Ali', isDelegated: true, taskToken: 'synthetic-migration-link', delegationStatus: 'sent', horizon: 'today', updatedAt: Date.now() },
+            { id: 'rem_mig_2', title: 'Tracked internally', assigneeName: 'Ali', isDelegated: true, delegationStatus: 'assigned', horizon: 'today', updatedAt: Date.now() }
+          ],
           deletedIds: [],
           dailyScores: {},
           teamRoster: [],
         },
       },
     });
-    await runCdpScenario('Planner CDP #migrate=: strips hash, sets key, fits 390px, retires oldPushDeviceId before push targets', { url: `#migrate=${tokenA}`, mobile: true }, async ({ ev, relayCalls }) => {
+    await runCdpScenario('Planner CDP #migrate=: strips hash, sets key, fits 390px, retires oldPushDeviceId before push targets', { url: `#migrate=${tokenA}`, mobile: true }, async ({ ev, waitFor, relayCalls }) => {
       assert.equal(await ev('location.hash'), '', 'hash must be stripped immediately');
       assert.equal(await ev(`localStorage.getItem('theo_cmd_store_key_v1')`), KEY_A);
       assert.equal(await ev(`localStorage.getItem('evil_foreign_key')`), null, 'unallowlisted key rejected');
@@ -312,8 +315,12 @@ async function main() {
       const geom = await ev(`(() => { const b = document.getElementById('planner-migrate-banner'); const r = b.getBoundingClientRect(); return { hidden: b.hidden, right: r.right, scrollW: document.documentElement.scrollWidth }; })()`);
       assert.equal(geom.hidden, false, 'post-move banner visible');
       assert.ok(geom.right <= 390.5 && geom.scrollW <= 390, `banner overflow on 390px: ${JSON.stringify(geom)}`);
+      // Retirement is asynchronous. Wait for the actual acknowledgement before inspecting the mock request.
+      await waitFor("JSON.parse(localStorage.getItem('theo_cmd_migrated_from_v1'))?.pushRetired === true");
       const patch = relayCalls.find((c) => c.op === 'patch' && c.body?.patch?.push_registry);
       assert.ok(patch, 'push_registry patch sent');
+      assert.equal(patch.body.patch.delegated_tasks?.rem_mig_1?.token, 'synthetic-migration-link', 'migration must preserve existing staff links');
+      assert.ok(!patch.body.patch.delegated_tasks?.rem_mig_2, 'migration must not publish an internal assignment');
       assert.ok(!patch.body.patch.push_registry.items.map((x) => x.id).includes('cmd_dev_old_gh'), 'oldPushDeviceId removed');
       const ownerTargets = patch.body.patch.delegated_tasks?.rem_mig_1?.ownerPushTargets || [];
       assert.ok(!ownerTargets.some((t) => t.id === 'cmd_dev_old_gh'), 'oldPushDeviceId must not receive new ownerPushTargets');
