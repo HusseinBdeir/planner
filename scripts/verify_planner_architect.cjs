@@ -108,7 +108,10 @@ const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
 async function runEngineUnitSuite() {
   const cjsEngine = require(path.join(REPO_ROOT, 'js', 'planner_engine.js'));
-  const esmPath = path.resolve(REPO_ROOT, '..', 'theo-hub', 'cloudflare-relay', 'src', 'planner_engine.js');
+  // Isolated worktrees may not have a sibling Hub checkout.
+  const relay = path.join('theo-hub', 'cloudflare-relay', 'src', 'planner_engine.js');
+  const sibling = path.resolve(REPO_ROOT, '..', relay);
+  const esmPath = fs.existsSync(sibling) ? sibling : path.join(os.homedir(), 'bhfirms', relay);
   const esmEngine = await import(pathToFileURL(esmPath).href);
 
   // Use a deterministic Monday morning at 09:00 Asia/Beirut (2026-11-30T07:00:00Z = 09:00 UTC+2)
@@ -518,25 +521,29 @@ async function runCdpUiSuite() {
     // Scenario 1: Desktop 1280x800 Day Architect, Carried-Over Triage, Multi-Plan, Break Down AI & Text Setup
     await scenario('Desktop 1280x800: Day Architect, Carried-Over Triage, Multi-Plan & Text Setup', { width: 1280, height: 800, mobile: false, seedScript: seedLedger }, async (t) => {
       const initCheck = await t.ev(`(() => ({
-        dayBtn: document.querySelector('[data-planning-mode="day"]')?.textContent?.trim(),
-        carriedText: document.querySelector('.carried-triage-title')?.textContent?.trim(),
-        inReadyCard: !!Array.from(document.querySelectorAll('.day-outcomes-card')).find(el => el.textContent.includes('Ready to Verify') && el.textContent.includes('Verify mature Whish transfer')),
-        inCarriedCard: !!document.querySelector('.carried-triage-card')?.textContent?.includes('Verify mature Whish transfer'),
+        dayBtn: document.querySelector('[data-planning-mode="day"] .pl-tab-n')?.textContent?.trim(),
+        carriedText: document.querySelector('#pl-earlier')?.textContent?.trim(),
+        inReadyCard: !!Array.from(document.querySelectorAll('#pl-ready')).find(el => /ready to verify/i.test(el.textContent) && el.textContent.includes('Verify mature Whish transfer')),
+        inCarriedCard: !!document.querySelector('#pl-earlier')?.textContent?.includes('Verify mature Whish transfer'),
         titlesInPlan: document.querySelectorAll('#view-planning [title], #capture-bar-wrap [title]').length,
         scrollW: document.documentElement.scrollWidth,
         vw: window.innerWidth
       }))()`);
-      assert.ok(initCheck.dayBtn.includes('Day (3)'), `Today + ready hold must show 3 items (got ${initCheck.dayBtn})`);
-      assert.ok(initCheck.carriedText.includes('2 carried over'), `Carried-over triage must exclude matured holds and show 2 items (got ${initCheck.carriedText})`);
+      assert.ok(initCheck.dayBtn === '3', `Today + ready hold must show 3 items (got ${initCheck.dayBtn})`);
+      assert.ok(/2 earlier plans/i.test(initCheck.carriedText), `Carried-over triage must exclude matured holds and show 2 items (got ${initCheck.carriedText})`);
       assert.ok(initCheck.inReadyCard && !initCheck.inCarriedCard, 'Matured prior-day hold must render in Ready to Verify, not Carried Over');
       assert.strictEqual(initCheck.titlesInPlan, 0, 'zero native [title] tooltips in capture bar and #view-planning');
       assert.ok(initCheck.scrollW <= initCheck.vw, `desktop scrollWidth ${initCheck.scrollW} > ${initCheck.vw}`);
 
       // Park Stale (>7d) then Undo Triage
-      await t.ev(`document.querySelector('[data-act="triage-park-stale"]').click()`);
-      await t.waitFor(`!document.querySelector('.carried-triage-card') && !!document.querySelector('[data-act="undo-bulk-triage"]')`, 'park stale');
+      await t.ev(`document.querySelector('#pl-earlier [data-act="open-earlier-review"]').click()`);
+      await t.ev(`document.querySelector('#sheet-body [data-act="preview-park-stale"]').click()`);
+      assert.ok(await t.ev(`['Old October check', 'Old November check'].every(title => document.querySelector('#sheet-body').textContent.includes(title))`), 'preview names the stale items');
+      assert.ok(await t.ev(`!!document.querySelector('#pl-earlier')`), 'preview must leave backlog intact');
+      await t.ev(`document.querySelector('#sheet-body [data-act="apply-bulk-preview"]').click()`);
+      await t.waitFor(`!document.querySelector('#pl-earlier') && !!document.querySelector('[data-act="undo-bulk-triage"]')`, 'park stale');
       await t.ev(`document.querySelector('[data-act="undo-bulk-triage"]').click()`);
-      await t.waitFor(`!!document.querySelector('.carried-triage-card')`, 'undo triage restore');
+      await t.waitFor(`!!document.querySelector('#pl-earlier')`, 'undo triage restore');
 
       // Multi-item natural capture
       await t.ev(`(() => {
@@ -669,7 +676,7 @@ async function runCdpUiSuite() {
 
       // Switch lenses Week -> Domains -> Day
       await t.ev(`document.querySelector('[data-planning-mode="week"]').click()`);
-      await t.waitFor(`document.querySelectorAll('.horizon-col').length === 4`, 'Week 4 columns');
+      await t.waitFor(`new Set([...document.querySelectorAll('.pl-week-day')].map(d => d.dataset.planDate)).size === 7 && document.querySelectorAll('.pl-week-day[aria-selected="true"]').length === 1`, 'Week shows seven unique days with one selected');
       await t.ev(`document.querySelector('[data-planning-mode="domains"]').click()`);
       await t.waitFor(`document.querySelectorAll('.bu-plan-card').length >= 1`, 'Domains cards');
       await t.ev(`document.querySelector('[data-planning-mode="day"]').click()`);
