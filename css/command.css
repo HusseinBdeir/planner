@@ -6355,8 +6355,6 @@ html[data-theme="dark"] .toast-item { background: #1C2E50; }
 }
 @media (max-width: 380px) {
   .pl-date-title { font-size: 24px; }
-  .pl-row-btn { display: none; }
-  .pl-earlier.is-compact .pl-btn.ghost { display: none; }
   .pl-week-day { grid-template-columns: 60px 52px minmax(0, 1fr) auto; }
 }
 @media (prefers-reduced-motion: reduce) {
@@ -6506,3 +6504,26 @@ html[data-theme="dark"] .pl-btn.danger { color: #081120; }
 @media (max-width: 743px) {
   .dl-assign-form .pl-foot-row > .pl-btn, #dl-share-foot .pl-foot-row > .pl-btn { flex: 1 1 140px; }
 }
+/* Toasts never float over an open sheet; sheet notices render inline instead. */
+body:has(#sheet-backdrop:not([hidden])) .toast-stack { display: none; }
+.pl-sheet-status { margin: 0; padding: 10px 14px; border-radius: 10px; background: var(--pl-hold-bg); color: var(--pl-ink); font-size: 14px; line-height: 1.45; }
+/* Narrow phones (380px and below): every row action stays visible; actions wrap under the title instead of hiding. */
+@media (max-width: 380px) {
+  .pl-row { flex-wrap: wrap; }
+  .pl-row:not(.dl-row) .pl-row-main { flex: 1 1 180px; }
+  .pl-row-btn { margin-left: auto; }
+  .pl-row-btn + .pl-row-more { margin-left: 0; }
+  .dl-row .dl-next, .dl-row .pl-row-btn { margin-left: 8px; margin-right: auto; }
+  .pl-row.is-ready { flex-wrap: wrap; }
+  .pl-row.is-ready .pl-row-main { flex: 1 1 160px; }
+  .pl-row.is-ready .pl-verify-btn { margin-left: auto; }
+  .pl-earlier.is-compact .pl-earlier-acts { display: flex; width: 100%; margin-left: 0; }
+  .pl-earlier.is-compact .pl-earlier-acts .pl-btn { flex: 1 1 0; }
+}
+/* Touch targets: 44px at every width, including tablet (768) and landscape phone (844). */
+#view-tasks .tk-tools .pl-search { min-width: 0; }
+#btn-prayer-hud, #hud-score-btn { min-height: 44px; }
+.pl-prayer-link, .pl-focus-link, [data-act="jump-focus"], [data-open-prayer] { min-height: 44px; }
+.pl-btn.sm, [data-toggle-slot-add], #pl-earlier .pl-btn, [data-act="tk-open-done"], #btn-manage-roster, #btn-quick-add-person { min-height: 44px; }
+.pl-period-add { width: 44px; height: 44px; }
+.pl-prayer-link { line-height: 44px; }
