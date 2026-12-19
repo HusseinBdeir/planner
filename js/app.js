@@ -5706,28 +5706,26 @@
     );
   }
 
-  // Builds the WhatsApp text and link for one assignment. Ensures a staff status token exists; sends nothing.
-  function buildDelegationShare(item, isNudge = false) {
-    if (!item.taskToken) {
-      item.taskToken = randomToken(12);
-      item.updatedAt = Date.now();
-      saveLocalState();
-      syncAll(item).catch(() => {});
+  // Honest target line: a real alert time when there is one, otherwise the planned day without a time.
+  function delegationTargetText(item) {
+    const t = Number(item.dueAt || item.matureAt || 0);
+    if (t) {
+      return new Date(t).toLocaleString([], { weekday: 'short', month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit' });
     }
+    const iso = itemIsoDate(item);
+    if (iso) {
+      const [y, m, d] = iso.split('-').map(Number);
+      return `${new Date(y, m - 1, d, 12).toLocaleDateString([], { weekday: 'short', month: 'short', day: 'numeric' })} (no set time)`;
+    }
+    return 'As soon as possible (no set date)';
+  }
+
+  // Pure: builds the WhatsApp text and link for one assignment with the given token. Mutates and sends nothing.
+  function buildDelegationShare(item, isNudge = false, token = '') {
     const member = findRosterMemberFor(item);
     const phone = (member?.phone || '').replace(/[^0-9]/g, '');
     const buMeta = BHFIRMS_BUS.find((b) => b.id === (item.buId || member?.bu));
     const priMeta = PRIORITY_LEVELS.find((p) => p.id === item.priority);
-    const targetStr =
-      item.dueAt || item.matureAt
-        ? new Date(item.dueAt || item.matureAt).toLocaleString([], {
-            weekday: 'short',
-            month: 'short',
-            day: 'numeric',
-            hour: '2-digit',
-            minute: '2-digit'
-          })
-        : 'Today / As soon as possible';
     const stepsBlock =
       Array.isArray(item.checklist) && item.checklist.length > 0
         ? `\n\n*Deliverable Steps:*\n${item.checklist
@@ -5739,34 +5737,18 @@
       item.priority === 'p1' || item.priority === 'p2'
         ? `\n• *Priority:* ${priMeta ? priMeta.label : item.priority.toUpperCase()}`
         : '';
-    const link = getDelegationMagicUrl(item);
+    const link = getDelegationMagicUrl({ ...item, taskToken: item.taskToken || token });
     const msg = isNudge
       ? `🔔 *Follow-Up — Hussein Bdeir (BHFIRMS)*\nHi ${item.assigneeName || 'team'}, please update the live status on:\n• *${item.title}*${stepsBlock}\n\n👇 *Tap to mark Seen / Working / Done:*\n${link}`
-      : `📋 *Task Assignment — Hussein Bdeir (BHFIRMS)*\n• *Task:* ${item.title}${buMeta ? `\n• *Unit:* ${buMeta.short}` : ''}${priBlock}\n• *Target:* ${targetStr}${notesBlock}${stepsBlock}\n\n👇 *Tap to update live status (Seen / Working / Done):*\n${link}`;
+      : `📋 *Task Assignment — Hussein Bdeir (BHFIRMS)*\n• *Task:* ${item.title}${buMeta ? `\n• *Unit:* ${buMeta.short}` : ''}${priBlock}\n• *Target:* ${delegationTargetText(item)}${notesBlock}${stepsBlock}\n\n👇 *Tap to update live status (Seen / Working / Done):*\n${link}`;
     const waUrl = phone
       ? `https://wa.me/${phone}?text=${encodeURIComponent(msg)}`
       : `https://wa.me/?text=${encodeURIComponent(msg)}`;
     return { member, phone, msg, link, waUrl };
   }
 
-  // Opens WhatsApp only after the user confirmed the preview. Marks the plan as shared (never delivered).
-  function performWhatsAppShare(remId, isNudge = false) {
-    const item = state.reminders.find((r) => r.id === remId);
-    if (!item) return null;
-    const share = buildDelegationShare(item, isNudge);
-    const prev = { id: item.id, delegationStatus: item.delegationStatus || 'assigned', ownerStatusAt: item.ownerStatusAt || 0 };
-    item.isDelegated = true;
-    if (!item.delegationStatus || item.delegationStatus === 'assigned') item.delegationStatus = 'sent';
-    item.ownerStatusAt = Date.now();
-    item.updatedAt = Date.now();
-    saveLocalState();
-    renderAll();
-    syncAll(item).catch(() => {});
-    window.open(share.waUrl, '_blank', 'noopener');
-    return prev;
-  }
-
-  function buildDigestShare(personName) {
+  // Pure: digest text for one person. Items without a token use the matching entry in `tokens`.
+  function buildDigestShare(personName, tokens = {}) {
     const cleanPerson = String(personName || '').trim();
     if (!cleanPerson) return null;
     const member = state.teamRoster.find(
@@ -5780,22 +5762,10 @@
         isDelegatedItem(r) &&
         String(r.assigneeName || '').toLowerCase() === targetName.toLowerCase()
     );
-    if (!items.length) return { targetName, member, items, phone: '', msg: '', waUrl: '' };
-    let minted = false;
-    for (const it of items) {
-      if (!it.taskToken) {
-        it.taskToken = randomToken(12);
-        it.updatedAt = Date.now();
-        minted = true;
-      }
-    }
-    if (minted) {
-      saveLocalState();
-      syncAll(items[0]).catch(() => {});
-    }
     const phone = (member?.phone || '').replace(/[^0-9]/g, '');
+    if (!items.length) return { targetName, member, items, phone, msg: '', waUrl: '' };
     const lines = items.map((it, idx) => {
-      const link = getDelegationMagicUrl(it);
+      const link = getDelegationMagicUrl({ ...it, taskToken: it.taskToken || tokens[it.id] || '' });
       const stLabel =
         it.delegationStatus === 'done'
           ? '✅ Done (Pending Verify)'
@@ -5818,21 +5788,12 @@
     return { targetName, member, items, phone, msg, waUrl };
   }
 
-  function performDigestShare(personName) {
-    const d = buildDigestShare(personName);
-    if (!d || !d.items.length) return null;
-    const now = Date.now();
-    const prev = d.items.map((it) => ({ id: it.id, delegationStatus: it.delegationStatus || 'assigned', ownerStatusAt: it.ownerStatusAt || 0 }));
-    for (const it of d.items) {
-      if (!it.delegationStatus || it.delegationStatus === 'assigned') it.delegationStatus = 'sent';
-      it.ownerStatusAt = now;
-      it.updatedAt = now;
-    }
-    saveLocalState();
-    renderAll();
-    syncAll(d.items[0]).catch(() => {});
-    window.open(d.waUrl, '_blank', 'noopener');
-    return prev;
+  // Saves a staff status token only when the user explicitly opens WhatsApp or copies the link.
+  function provisionTaskToken(item, token) {
+    if (!item || item.taskToken) return false;
+    item.taskToken = token || randomToken(12);
+    item.updatedAt = Date.now();
+    return true;
   }
 
   // Every WhatsApp handoff goes through a preview first. These names stay for existing callers.
@@ -9434,6 +9395,7 @@
     dlAssignSummary();
   }
 
+  // Preview is read-only: a missing token lives only in this preview until WhatsApp is opened or the link copied.
   function dlOpenSharePreview(remId, isNudge = false) {
     const item = state.reminders.find((r) => r.id === remId);
     if (!item) return;
@@ -9441,8 +9403,8 @@
       openTeamRosterSheet({ pickForDraft: false, existingTaskId: item.id, showAddForm: state.teamRoster.length === 0 });
       return;
     }
-    const share = buildDelegationShare(item, isNudge);
-    state.dlShare = { id: item.id, nudge: Boolean(isNudge), opened: false, prev: null };
+    const token = item.taskToken || randomToken(12);
+    const share = buildDelegationShare(item, isNudge, token);
     const body = `
       <dl class="pl-evidence">
         <div><dt>To</dt><dd>@${esc(item.assigneeName)}</dd></div>
@@ -9457,10 +9419,10 @@
               <p class="pl-quiet">Without a number, WhatsApp asks you to choose the contact.</p>
             </div>`
       }
-      <div class="pl-field"><span class="pl-field-label">Message</span><pre class="dl-msg">${esc(share.msg)}</pre></div>
+      <div class="pl-field"><span class="pl-field-label">Message</span><pre class="dl-msg" id="dl-share-msg">${esc(share.msg)}</pre></div>
       <div class="pl-field"><span class="pl-field-label">Staff status link</span><code class="dl-link">${esc(share.link)}</code></div>
       <div class="pl-sheet-foot" id="dl-share-foot">
-        <p class="pl-summary">Opening WhatsApp does not confirm delivery. The stage shows "Shared, not seen" until ${esc(item.assigneeName)} opens the link.</p>
+        <p class="pl-summary">Nothing is marked as sent until you confirm after WhatsApp opens.</p>
         <button type="button" class="pl-btn primary block" data-act="share-confirm" data-id="${esc(item.id)}">${share.phone ? 'Open WhatsApp' : 'Open WhatsApp and choose the contact'}</button>
         <div class="pl-foot-row">
           <button type="button" class="pl-btn secondary" data-act="sheet-cancel">Cancel</button>
@@ -9472,66 +9434,170 @@
       sub: esc(item.title),
       focus: share.phone ? '[data-act="share-confirm"]' : '#dl-share-phone'
     });
+    state.dlShare = { id: item.id, nudge: Boolean(isNudge), token, msg: share.msg, waUrl: share.waUrl, opened: false, openedAt: 0, done: false };
   }
 
-  function dlShareConfirm(id) {
+  // Re-checks the preview against current details; returns null and refreshes the preview if anything changed.
+  function dlShareCheck(id, afterOpen = false) {
     const s = state.dlShare;
-    if (!s || s.id !== id || s.opened) return;
-    s.opened = true;
-    s.prev = performWhatsAppShare(id, s.nudge);
+    if (!s || s.id !== id) return null;
     const item = state.reminders.find((r) => r.id === id);
+    if (!item || item.completed || item.deleted || !item.assigneeName) {
+      closeActiveSheet({ restoreFocus: false });
+      showToast('This assignment changed. Nothing was sent.');
+      return null;
+    }
+    const share = buildDelegationShare(item, s.nudge, s.token);
+    // Before opening, the text must match exactly. After opening, only the recipient must still match.
+    if (afterOpen ? share.waUrl.split('?')[0] !== s.waUrl.split('?')[0] : share.msg !== s.msg || share.waUrl !== s.waUrl) {
+      dlOpenSharePreview(id, s.nudge);
+      showToast('Details changed. Check the updated preview before opening WhatsApp.');
+      return null;
+    }
+    return { s, item };
+  }
+
+  function dlShareOpen(id) {
+    const s = state.dlShare;
+    if (!s || s.id !== id || Date.now() - s.openedAt < 1500) return; // double tap opens once
+    const ok = dlShareCheck(id);
+    if (!ok) return;
+    if (provisionTaskToken(ok.item, s.token)) {
+      saveLocalState();
+      syncAll(ok.item).catch(() => {});
+    }
+    s.opened = true;
+    s.openedAt = Date.now();
+    window.open(s.waUrl, '_blank', 'noopener');
     const foot = document.getElementById('dl-share-foot');
     if (foot) {
       foot.innerHTML = `
-        <p class="pl-summary" role="status">WhatsApp opened for ${esc(item?.assigneeName || 'staff')}. If you did not send the message, keep it as not sent.</p>
-        <button type="button" class="pl-btn primary block" data-act="sheet-cancel">Done</button>
+        <p class="pl-summary" role="status">Did you send it in WhatsApp? Nothing is marked as sent until you confirm.</p>
+        <button type="button" class="pl-btn primary block" data-act="share-sent" data-id="${esc(id)}">I sent it</button>
         <div class="pl-foot-row">
-          <button type="button" class="pl-btn secondary" data-act="share-undo" data-id="${esc(id)}">I did not send it</button>
-          <button type="button" class="pl-btn secondary" data-act="share-retry" data-id="${esc(id)}">Open WhatsApp again</button>
+          <button type="button" class="pl-btn secondary" data-act="share-confirm" data-id="${esc(id)}">Open WhatsApp again</button>
+          <button type="button" class="pl-btn secondary" data-act="sheet-cancel">Not sent</button>
         </div>
       `;
-      foot.querySelector('[data-act="sheet-cancel"]')?.focus({ preventScroll: true });
+      foot.querySelector('[data-act="share-sent"]')?.focus({ preventScroll: true });
     }
   }
 
-  function dlRestorePrev(prevList) {
-    const now = Date.now();
-    for (const p of prevList || []) {
-      const it = state.reminders.find((r) => r.id === p.id);
-      if (!it) continue;
-      it.delegationStatus = p.delegationStatus;
-      it.ownerStatusAt = p.ownerStatusAt;
-      it.updatedAt = now;
-    }
+  function dlShareSent(id) {
+    const s = state.dlShare;
+    if (!s || s.id !== id || !s.opened || s.done) return;
+    const ok = dlShareCheck(id, true);
+    if (!ok) return;
+    s.done = true;
+    const item = ok.item;
+    plRecordUndo([item], s.nudge ? 'Nudge' : 'Share');
+    item.isDelegated = true;
+    // Only an unsent assignment moves to "shared"; newer staff progress (seen, working, done) is kept.
+    if (!item.delegationStatus || item.delegationStatus === 'assigned') item.delegationStatus = 'sent';
+    item.ownerStatusAt = Date.now();
+    item.updatedAt = Date.now();
+    plStampUndo([item]);
     saveLocalState();
+    closeActiveSheet({ restoreFocus: false });
     renderAll();
-    syncAll().catch(() => {});
+    syncAll(item).catch(() => {});
+    showToast(s.nudge ? `Nudge to ${item.assigneeName} recorded` : `Marked as shared with ${item.assigneeName}`, { undo: true });
+    document.querySelector(`[data-act="open-workbench"][data-id="${CSS.escape(id)}"]`)?.focus({ preventScroll: true });
   }
 
   function dlOpenDigestPreview(personName) {
-    const d = buildDigestShare(personName);
-    if (!d) return;
-    if (!d.items.length) {
-      showToast(`No active assignments for ${d.targetName}`);
+    const first = buildDigestShare(personName, {});
+    if (!first) return;
+    if (!first.items.length) {
+      showToast(`No active assignments for ${first.targetName}`);
       return;
     }
-    state.dlDigest = { person: d.targetName, opened: false, prev: null };
+    const tokens = {};
+    for (const it of first.items) if (!it.taskToken) tokens[it.id] = randomToken(12);
+    const d = buildDigestShare(personName, tokens);
     const body = `
       <dl class="pl-evidence">
         <div><dt>To</dt><dd>@${esc(d.targetName)}</dd></div>
         <div><dt>WhatsApp number</dt><dd class="tabular">${d.phone ? esc(d.member?.phone || d.phone) : 'None saved; WhatsApp asks for the contact'}</dd></div>
         <div><dt>Assignments</dt><dd class="tabular">${d.items.length}</dd></div>
       </dl>
-      <div class="pl-field"><span class="pl-field-label">Message</span><pre class="dl-msg">${esc(d.msg)}</pre></div>
+      <div class="pl-field"><span class="pl-field-label">Message</span><pre class="dl-msg" id="dl-digest-msg">${esc(d.msg)}</pre></div>
       <div class="pl-sheet-foot" id="dl-digest-foot">
-        <p class="pl-summary">Opening WhatsApp marks unsent items as shared. It does not confirm delivery.</p>
-        <div class="pl-foot-row">
-          <button type="button" class="pl-btn secondary" data-act="sheet-cancel">Cancel</button>
-          <button type="button" class="pl-btn primary" data-act="digest-confirm">Open WhatsApp</button>
-        </div>
+        <p class="pl-summary">Nothing is marked as sent until you confirm after WhatsApp opens.</p>
+        <button type="button" class="pl-btn primary block" data-act="digest-confirm">Open WhatsApp</button>
+        <div class="pl-foot-row"><button type="button" class="pl-btn secondary" data-act="sheet-cancel">Cancel</button></div>
       </div>
     `;
     plOpenSheet('share', `Digest for ${esc(d.targetName)}`, body, { focus: '[data-act="digest-confirm"]' });
+    state.dlDigest = { person: d.targetName, tokens, ids: d.items.map((i) => i.id).join(','), msg: d.msg, waUrl: d.waUrl, opened: false, openedAt: 0, done: false };
+  }
+
+  function dlDigestCheck(afterOpen = false) {
+    const g = state.dlDigest;
+    if (!g) return null;
+    const d = buildDigestShare(g.person, g.tokens);
+    if (!d || !d.items.length) {
+      closeActiveSheet({ restoreFocus: false });
+      showToast('No active assignments left. Nothing was sent.');
+      return null;
+    }
+    const sameItems = d.items.map((i) => i.id).join(',') === g.ids;
+    if (afterOpen ? !sameItems : !sameItems || d.msg !== g.msg || d.waUrl !== g.waUrl) {
+      dlOpenDigestPreview(g.person);
+      showToast('Assignments changed. Check the updated digest before opening WhatsApp.');
+      return null;
+    }
+    return { g, d };
+  }
+
+  function dlDigestOpen() {
+    const g = state.dlDigest;
+    if (!g || Date.now() - g.openedAt < 1500) return;
+    const ok = dlDigestCheck();
+    if (!ok) return;
+    let minted = false;
+    for (const it of ok.d.items) if (provisionTaskToken(it, g.tokens[it.id])) minted = true;
+    if (minted) {
+      saveLocalState();
+      syncAll(ok.d.items[0]).catch(() => {});
+    }
+    g.opened = true;
+    g.openedAt = Date.now();
+    window.open(g.waUrl, '_blank', 'noopener');
+    const foot = document.getElementById('dl-digest-foot');
+    if (foot) {
+      foot.innerHTML = `
+        <p class="pl-summary" role="status">Did you send the digest in WhatsApp? Nothing is marked as sent until you confirm.</p>
+        <button type="button" class="pl-btn primary block" data-act="digest-sent">I sent it</button>
+        <div class="pl-foot-row">
+          <button type="button" class="pl-btn secondary" data-act="digest-confirm">Open WhatsApp again</button>
+          <button type="button" class="pl-btn secondary" data-act="sheet-cancel">Not sent</button>
+        </div>
+      `;
+      foot.querySelector('[data-act="digest-sent"]')?.focus({ preventScroll: true });
+    }
+  }
+
+  function dlDigestSent() {
+    const g = state.dlDigest;
+    if (!g || !g.opened || g.done) return;
+    const ok = dlDigestCheck(true);
+    if (!ok) return;
+    g.done = true;
+    const items = ok.d.items;
+    plRecordUndo(items, 'Digest');
+    const now = Date.now();
+    for (const it of items) {
+      if (!it.delegationStatus || it.delegationStatus === 'assigned') it.delegationStatus = 'sent';
+      it.ownerStatusAt = now;
+      it.updatedAt = now;
+    }
+    plStampUndo(items);
+    saveLocalState();
+    closeActiveSheet({ restoreFocus: false });
+    renderAll();
+    syncAll(items[0]).catch(() => {});
+    showToast(`Digest to ${g.person} recorded`, { undo: true });
   }
 
   // Wave 3 actions (Tasks, Delegation, sharing). Returns true when handled.
@@ -9572,17 +9638,11 @@
         dlOpenSharePreview(id, true);
         return true;
       case 'share-confirm':
-        dlShareConfirm(id);
+      case 'share-retry':
+        dlShareOpen(id);
         return true;
-      case 'share-retry': {
-        const it = state.reminders.find((r) => r.id === id);
-        if (it) window.open(buildDelegationShare(it, Boolean(state.dlShare?.nudge)).waUrl, '_blank', 'noopener');
-        return true;
-      }
-      case 'share-undo':
-        if (state.dlShare?.prev) dlRestorePrev([state.dlShare.prev]);
-        closeActiveSheet();
-        showToast('Kept as not sent');
+      case 'share-sent':
+        dlShareSent(id);
         return true;
       case 'share-save-phone': {
         const it = state.reminders.find((r) => r.id === id);
@@ -9604,28 +9664,12 @@
         showToast(`Saved ${it.assigneeName}'s number`);
         return true;
       }
-      case 'digest-confirm': {
-        const dg = state.dlDigest;
-        if (!dg || dg.opened) return true;
-        dg.opened = true;
-        dg.prev = performDigestShare(dg.person);
-        const foot = document.getElementById('dl-digest-foot');
-        if (foot) {
-          foot.innerHTML = `
-            <p class="pl-summary" role="status">WhatsApp opened for ${esc(dg.person)}. If you did not send it, keep the items as they were.</p>
-            <div class="pl-foot-row">
-              <button type="button" class="pl-btn secondary" data-act="digest-undo">I did not send it</button>
-              <button type="button" class="pl-btn primary" data-act="sheet-cancel">Done</button>
-            </div>
-          `;
-          foot.querySelector('[data-act="sheet-cancel"]')?.focus({ preventScroll: true });
-        }
+      case 'digest-confirm':
+      case 'digest-retry':
+        dlDigestOpen();
         return true;
-      }
-      case 'digest-undo':
-        if (state.dlDigest?.prev) dlRestorePrev(state.dlDigest.prev);
-        closeActiveSheet();
-        showToast('Kept as before');
+      case 'digest-sent':
+        dlDigestSent();
         return true;
       case 'open-dl-menu': {
         const it = state.reminders.find((r) => r.id === id);
@@ -10429,6 +10473,8 @@
     state.plPreview = null;
     state.plMove = null;
     state.wbDraft = null;
+    state.dlShare = null; // closing a preview (Cancel, Escape, Back, backdrop) records nothing
+    state.dlDigest = null;
     document.getElementById('sheet-dialog')?.removeAttribute('data-sheet-kind');
     if (
       state.openSheetKind === 'notifications' &&
@@ -13909,10 +13955,11 @@
           return;
         }
         if (act === 'copy-link') {
-          if (!item.taskToken) item.taskToken = randomToken(12);
+          // Copying is an explicit handoff: reuse the token shown in an open preview, then save it.
+          const pending = state.dlShare && state.dlShare.id === item.id ? state.dlShare.token : '';
+          if (provisionTaskToken(item, pending)) saveLocalState();
           const url = getDelegationMagicUrl(item);
           navigator.clipboard?.writeText(url)?.catch?.(() => {});
-          saveLocalState();
           syncAll(item).catch(() => {});
           showToast('Staff status link copied');
           return;
