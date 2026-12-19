@@ -6397,3 +6397,15 @@ html[data-theme="dark"] .toast-item { background: #1C2E50; }
   .pl-period-add { width: 44px; height: 44px; }
   .pl-earlier.is-compact .pl-btn.sm { min-height: 44px; }
 }
+
+/* Wave 2 review corrections */
+.pl-btn.danger { background: var(--pl-urgent); color: #FFFFFF; }
+html[data-theme="dark"] .pl-btn.danger { color: #081120; }
+.pl-btn.danger:hover { filter: brightness(1.08); }
+.pl-inline-input[aria-invalid="true"] { box-shadow: inset 0 -2px 0 var(--pl-urgent); }
+@media (max-width: 743px) {
+  #view-planning .pl-tabs .pl-tab-n { display: inline; font-size: 12px; margin-left: 2px; }
+}
+@media (max-width: 380px) {
+  #view-planning .pl-tabs .pl-tab-n { display: none; }
+}

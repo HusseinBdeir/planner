@@ -1672,7 +1672,7 @@
             const title = stTitles[nextStatus] || `👤 ${who} updated task`;
             const body = `${rem.title}${nextNote ? ` · 💬 "${nextNote}"` : ''}`;
             playTaskChime();
-            showInlineNotice(`${title}: ${rem.title.slice(0, 60)}`);
+            showInlineNotice(`${title}: ${rem.title.slice(0, 60)}`, { itemId: rem.id });
             showLocalSwNotification({
               title,
               body,
@@ -2256,8 +2256,7 @@
     }
 
     // Default ordinary plan: scheduled cleanly for Today (or active date) with zero fake overdue timer
-    const activeFilterIso =
-      state.selectedPlanDate && state.selectedPlanDate !== 'all' ? state.selectedPlanDate : tIso;
+    const activeFilterIso = captureDefaultIso() || tIso;
     return {
       targetAt: 0,
       planDate: activeFilterIso,
@@ -2370,13 +2369,21 @@
     );
   }
 
+  // A date chosen in Day or Week is the default for new plans; other tabs and lenses always default to today.
+  function captureDefaultIso() {
+    const s = state.selectedPlanDate;
+    if (!s || s === 'all' || !/^\d{4}-\d{2}-\d{2}$/.test(s)) return '';
+    if (state.activeTab !== 'planning') return '';
+    const mode = normalizePlanningMode(state.planningMode);
+    return mode === 'day' || mode === 'week' ? s : '';
+  }
+
   function planDraftWithEngine(rawText, overrides = {}) {
     const cleanText = String(rawText || '').trim();
     if (!cleanText) {
       return { items: [], summary: '', needsAiRefinement: false };
     }
-    const selIso =
-      state.selectedPlanDate && state.selectedPlanDate !== 'all' ? state.selectedPlanDate : '';
+    const selIso = captureDefaultIso();
 
     if (
       state.draft.decomposedItems &&
@@ -2892,6 +2899,10 @@
           : thisArmed
             ? `🔔 Planner Push Active on this device (${totalArmed} Planner device${totalArmed === 1 ? '' : 's'} armed) — Tap for Notification Center`
             : '🔕 Tap to enable Planner Lock-Screen Push Notifications on this device';
+      pushBtn.setAttribute(
+        'aria-label',
+        `Alerts${count > 0 ? `, ${count} unread` : ''}${thisArmed ? '' : ', not set up on this device'}`
+      );
     }
     if (pDot) {
       pDot.hidden = count > 0 || totalArmed === 0;
@@ -4168,7 +4179,7 @@
 
       const notif = buildTaskNotificationPayload(item);
       playTaskChime();
-      showInlineNotice(notif.title);
+      showInlineNotice(notif.title, { itemId: item.id });
       showLocalSwNotification(notif);
     }
 
@@ -5364,6 +5375,18 @@
     renderLiveAdvisorDrawer();
   }
 
+  // Picking a person from capture only fills the draft; saving and any WhatsApp handoff stay explicit.
+  function selectDraftAssignee(mem) {
+    if (!mem) return;
+    state.draft.assigneeId = mem.id;
+    state.draft.assigneeName = mem.name;
+    state.draft.assigneeBu = mem.bu;
+    closeActiveSheet({ restoreFocus: false });
+    renderLiveAdvisorDrawer();
+    document.getElementById('capture-input')?.focus({ preventScroll: true });
+    showToast(`${mem.name} added to this draft. Nothing is saved or sent until you add it.`);
+  }
+
   async function addTaskFromDraft(sendWhatsAppImmediately = false, keepFocus = false) {
     const capDomVal = document.getElementById('capture-input')?.value || '';
     if (capDomVal && !state.draft.text) {
@@ -5491,8 +5514,23 @@
       return null;
     }
 
-    const activeSelIso =
-      state.selectedPlanDate && state.selectedPlanDate !== 'all' ? state.selectedPlanDate : '';
+    const badDate = findImpossibleDate(rawText);
+    if (badDate) {
+      showToast(`"${badDate}" is not a valid date. Check the date and try again.`);
+      return null;
+    }
+    const activeSelIso = captureDefaultIso();
+    // The day this form adds to: its own date, or the date a horizon form stands for.
+    const formIso =
+      opts.planDate && /^\d{4}-\d{2}-\d{2}$/.test(opts.planDate)
+        ? opts.planDate
+        : opts.horizon === 'tomorrow'
+          ? shiftIsoDate(todayIso(), 1)
+          : opts.horizon === 'week'
+            ? shiftIsoDate(todayIso(), 3)
+            : opts.horizon === 'today'
+              ? todayIso()
+              : '';
     const parsed = window.PlannerEngine
       ? window.PlannerEngine.parseAndPlanText(rawText, {
           nowMs: Date.now(),
@@ -5501,14 +5539,49 @@
           teamRoster: state.teamRoster,
           learnedRouting: state.learnedRouting,
           existingReminders: state.reminders,
-          selectedPlanDate: opts.planDate || activeSelIso || ''
+          selectedPlanDate: formIso || activeSelIso || ''
         })
       : null;
     const basePlan = parsed?.items?.[0] || {};
+    const parsedIso = basePlan.planDate || '';
+    const parsedAlarmAt = Number(basePlan.dueAt || 0);
+    const textDated = Boolean(parsedIso) && !basePlan.autoDeferredReason;
+    if (!opts.explicitTiming && !basePlan.isHold && opts.planDate && textDated && parsedIso !== formIso) {
+      showToast(
+        `This plan says ${plDayWord(parsedIso)} but you are adding to ${plDayWord(formIso)}. Edit the text or use the main box.`
+      );
+      return null;
+    }
+    if (!opts.explicitTiming && !basePlan.isHold && basePlan.hasAlarm && parsedAlarmAt > 0 && parsedAlarmAt < Date.now()) {
+      showToast(`${plClock(parsedAlarmAt)} has already passed. Pick a later time or another day.`);
+      return null;
+    }
 
     let timing;
     if (opts.explicitTiming) {
       timing = opts.explicitTiming;
+    } else if (basePlan.isHold) {
+      // Holds keep their own wait timing; the form only chooses unit, category and window.
+      timing = {
+        targetAt: basePlan.dueAt || 0,
+        matureAt: basePlan.matureAt || 0,
+        planDate: parsedIso,
+        hasAlarm: Boolean(basePlan.hasAlarm),
+        isHold: true,
+        recur: basePlan.recur || 'none',
+        horizon: basePlan.horizon || horizonFromIso(parsedIso)
+      };
+    } else if (opts.horizon && formIso && textDated && parsedIso !== formIso) {
+      // A date written in the text wins over a lens default such as Domains' "today".
+      timing = {
+        targetAt: basePlan.dueAt || 0,
+        matureAt: basePlan.matureAt || 0,
+        planDate: parsedIso,
+        hasAlarm: Boolean(basePlan.hasAlarm),
+        isHold: false,
+        recur: basePlan.recur || 'none',
+        horizon: horizonFromIso(parsedIso)
+      };
     } else if (opts.planDate && /^\d{4}-\d{2}-\d{2}$/.test(opts.planDate)) {
       timing = {
         targetAt: basePlan.dueAt || 0,
@@ -5569,7 +5642,7 @@
         assigneeName: opts.assigneeName || basePlan.assigneeName || '',
         assigneeId: opts.assigneeId || basePlan.assigneeId || '',
         planDate: timing.planDate || '',
-        horizon: opts.horizon || timing.horizon || 'today',
+        horizon: timing.planDate ? horizonFromIso(timing.planDate) : opts.horizon || timing.horizon || 'today',
         daySlot: opts.daySlot || basePlan.daySlot || 'morning',
         estMin: opts.estMin || basePlan.estMin || 20,
         hasAlarm: Boolean(timing.hasAlarm),
@@ -5606,12 +5679,11 @@
     if (opts.sendWhatsApp && newItem.isDelegated) {
       dispatchWhatsAppDelegation(newItem.id);
     } else if (!opts.silentToast) {
-      const targetCluster = CLUSTERS.find((c) => c.id === newItem.category) || CLUSTERS[3];
-      const whenSummary = newItem.planDate ? ` · ${formatIsoFriendly(newItem.planDate, false)}` : '';
+      const where = newItem.planDate ? `${plDayWord(newItem.planDate)}, ${plSlotOf(newItem)}` : 'Someday';
       showToast(
         newItem.isDelegated
-          ? `Assigned to ${newItem.assigneeName}${whenSummary}`
-          : `Added to ${targetCluster.shortLabel}${whenSummary}`
+          ? `Assigned to ${newItem.assigneeName} for ${where}. Not sent yet.`
+          : `Added to ${where}`
       );
     }
     return newItem;
@@ -7478,20 +7550,25 @@
   }
 
   // Live alerts while the app is open appear as an inline status line, never as a notice floating over controls.
-  function showInlineNotice(text) {
+  function showInlineNotice(text, opts = {}) {
     const clean = String(text || '')
       .replace(/\p{Extended_Pictographic}️?/gu, '')
       .replace(/\s+[—–]\s+/g, ': ')
       .replace(/\s{2,}/g, ' ')
       .trim();
     if (!clean) return;
-    state.plLiveNotice = { text: clean, at: Date.now() };
+    state.plLiveNotice = { text: clean, at: Date.now(), itemId: opts.itemId || '' };
     if (state.activeTab === 'planning' && !isFormControlFocused()) renderPlanningView();
   }
 
   function plLiveNoticeHtml(now) {
     const n = state.plLiveNotice;
     if (!n || now - n.at > 10 * 60000) return '';
+    // The plan is already shown in Ready to verify; repeating it as a status line adds nothing.
+    if (n.itemId) {
+      const it = state.reminders.find((r) => r.id === n.itemId);
+      if (it && !it.completed && isReadyNowItem(it, now)) return '';
+    }
     return `
       <div class="pl-live" id="pl-live">
         ${plIcon('clock')}
@@ -7516,6 +7593,8 @@
       state.selectedPlanDate = '';
     }
     if (state.selectedPlanDate === 'all' && mode !== 'day') state.selectedPlanDate = '';
+    // Domains and Done are not tied to a date: drop a leftover selection so the header and new plans mean Today.
+    if (mode === 'domains' || mode === 'completed') state.selectedPlanDate = '';
     plRenderHead(model);
 
     const b = model.buckets;
@@ -7601,7 +7680,10 @@
     let skipped = 0;
     for (const snap of undo.items) {
       const target = state.reminders.find((r) => r.id === snap.id);
-      if (!target) continue;
+      if (!target) {
+        skipped += 1;
+        continue;
+      }
       if (undo.after && undo.after[snap.id] !== undefined && Number(target.updatedAt || 0) !== undo.after[snap.id]) {
         skipped += 1;
         continue;
@@ -7688,7 +7770,33 @@
     }
   }
 
+  // After completing or reopening, focus moves to a neighbouring plan instead of being lost in the re-render.
+  function plNeighbourIds(id) {
+    const row = document.querySelector(`#view-planning .pl-row[data-row-id="${CSS.escape(id)}"]`);
+    if (!row) return [];
+    const all = Array.from(document.querySelectorAll('#view-planning .pl-row[data-row-id]'));
+    const i = all.indexOf(row);
+    return [all[i + 1], all[i - 1]].filter(Boolean).map((r) => r.getAttribute('data-row-id'));
+  }
+
+  function plFocusAfterToggle(item, neighbours) {
+    for (const nid of neighbours) {
+      const el = document.querySelector(`#view-planning [data-act="toggle-done"][data-id="${CSS.escape(nid)}"], #view-planning [data-act="open-verify"][data-id="${CSS.escape(nid)}"]`);
+      if (el) {
+        el.focus({ preventScroll: true });
+        return;
+      }
+    }
+    const undo = document.querySelector('#toast-stack [data-act="undo-bulk-triage"]');
+    if (undo) {
+      undo.focus({ preventScroll: true });
+      return;
+    }
+    document.querySelector('#planning-head [data-act="open-date-picker"]')?.focus({ preventScroll: true });
+  }
+
   function plToggleDone(item) {
+    const neighbours = plNeighbourIds(item.id);
     plRecordUndo([item], item.completed ? 'Reopen' : 'Complete');
     if (!item.completed && (item.recur === 'daily' || item.recur === 'weekly')) {
       const deltaMs = item.recur === 'weekly' ? 7 * 86400000 : 86400000;
@@ -7703,6 +7811,7 @@
       plRearmTimer(item);
       syncAll().catch(() => {});
       showToast(`Done for now. Repeats ${item.recur === 'weekly' ? 'in 7 days' : 'tomorrow'}`, { undo: true });
+      plFocusAfterToggle(item, neighbours);
       return;
     }
     const nowTs = Date.now();
@@ -7749,6 +7858,7 @@
     plRearmTimer(item);
     syncAll().catch(() => {});
     showToast(msg, { undo: true });
+    plFocusAfterToggle(item, neighbours);
   }
 
   /* ---------- Sheets, menus & previews ---------- */
@@ -12445,8 +12555,14 @@
               : e.key === 'End'
                 ? list[list.length - 1]
                 : list[(idx + (e.key === 'ArrowRight' ? 1 : -1) + list.length) % list.length];
+          const nextSel = next.id
+            ? `#${CSS.escape(next.id)}`
+            : next.getAttribute('data-plan-date')
+              ? `[role="tab"][data-plan-date="${CSS.escape(next.getAttribute('data-plan-date'))}"]`
+              : '';
           next.focus();
           next.click();
+          if (nextSel) document.querySelector(nextSel)?.focus({ preventScroll: true });
         }
         return;
       }
@@ -12482,9 +12598,11 @@
         }
         if (state.activeInlineClusterId || state.activeInlineSlotId) {
           e.preventDefault();
+          const slotWas = state.activeInlineSlotId;
           state.activeInlineClusterId = '';
           state.activeInlineSlotId = '';
           renderPlanningView();
+          if (slotWas) document.querySelector(`#view-planning [data-toggle-slot-add="${CSS.escape(slotWas)}"]`)?.focus({ preventScroll: true });
         }
         return;
       }
@@ -12832,14 +12950,22 @@
         const inp = inlineSlotForm.querySelector('input');
         const val = inp?.value?.trim() || '';
         if (val) {
-          if (inp) inp.value = '';
-          state.activeInlineSlotId = '';
-          await addQuickInlineTask({
+          const made = await addQuickInlineTask({
             title: val,
             planDate: sDate,
-            horizon: horizonFromIso(sDate),
-            daySlot: sId
+            daySlot: sId,
+            skipRender: true
           });
+          if (!made) {
+            // Keep the form open with the text so the user can correct it.
+            inp?.setAttribute('aria-invalid', 'true');
+            inp?.focus({ preventScroll: true });
+            return true;
+          }
+          if (inp) inp.value = '';
+          state.activeInlineSlotId = '';
+          renderAll();
+          document.querySelector(`#view-planning [data-act="open-workbench"][data-id="${CSS.escape(made.id)}"]`)?.focus({ preventScroll: true });
         }
         return true;
       }
@@ -12892,15 +13018,28 @@
         const inp = inlineBuForm.querySelector('input');
         const val = inp?.value?.trim() || '';
         if (val) {
-          if (inp) inp.value = '';
           const mappedBu = bId === 'personal' || bId === 'people' ? '' : bId;
           const mappedCluster = bId === 'personal' ? 'family' : bId === 'people' ? 'people' : 'work';
-          await addQuickInlineTask({
+          const made = await addQuickInlineTask({
             title: val,
             buId: mappedBu,
             clusterId: mappedCluster,
             horizon: 'today'
           });
+          if (!made) {
+            const again = document.querySelector(`[data-inline-bu-form="${CSS.escape(bId)}"] input`);
+            if (again) {
+              again.value = val;
+              again.setAttribute('aria-invalid', 'true');
+              again.focus({ preventScroll: true });
+            }
+            return true;
+          }
+          const fresh = document.querySelector(`[data-inline-bu-form="${CSS.escape(bId)}"] input`);
+          if (fresh) {
+            fresh.value = '';
+            fresh.focus({ preventScroll: true });
+          }
         }
         return true;
       }
@@ -13163,6 +13302,8 @@
             const inp = document.querySelector(`[data-slot-inline-input="${CSS.escape(sId)}"]`);
             if (inp) inp.focus({ preventScroll: true });
           }, 15);
+        } else {
+          document.querySelector(`#view-planning [data-toggle-slot-add="${CSS.escape(sId)}"]`)?.focus({ preventScroll: true });
         }
         return;
       }
@@ -13228,6 +13369,7 @@
         }
         state.planningMode = nextMode;
         renderPlanningView();
+        if (planModeBtn.closest('.pl-tabs')) document.getElementById(`pl-tab-${nextMode}`)?.focus({ preventScroll: true });
         return;
       }
 
@@ -13535,18 +13677,37 @@
           return;
         }
         if (act === 'delete') {
+          // Deleting removes the plan from every device and cannot be undone, so it always asks first.
+          plOpenSheet(
+            'confirm_delete',
+            'Delete this plan?',
+            `
+              <p class="pl-sheet-p"><strong>${esc(item.title)}</strong></p>
+              <p class="pl-sheet-p">It is removed from every device and any alert for it is cancelled. This cannot be undone.</p>
+              <div class="pl-sheet-foot">
+                <div class="pl-foot-row">
+                  <button type="button" class="pl-btn secondary" data-act="sheet-cancel">Keep plan</button>
+                  <button type="button" class="pl-btn danger" data-act="confirm-delete" data-id="${esc(item.id)}">Delete plan</button>
+                </div>
+              </div>
+            `,
+            { focus: '[data-act="sheet-cancel"]' }
+          );
+          return;
+        }
+        if (act === 'confirm-delete') {
           if (!state.deletedIds.includes(id)) {
             state.deletedIds.push(id);
           }
           state.reminders = state.reminders.filter((r) => r.id !== id);
-          if (state.openTaskWorkbenchId === id) {
-            closeActiveSheet();
-          }
+          if (state.lastBulkTriageUndo?.items?.some((s) => s.id === id)) state.lastBulkTriageUndo = null;
+          closeActiveSheet({ restoreFocus: false });
           saveLocalState();
           renderAll();
           cancelCloudTimerPush(id).catch(() => {});
           syncAll().catch(() => {});
-          showToast('Removed item');
+          showToast(`Deleted: ${item.title}`);
+          document.querySelector('#planning-head [data-act="open-date-picker"]')?.focus({ preventScroll: true });
           return;
         }
       }
@@ -14167,18 +14328,7 @@
             assignExistingTaskToMember(exId, mem, true);
             return;
           }
-          state.draft.assigneeId = mem.id;
-          state.draft.assigneeName = mem.name;
-          state.draft.assigneeBu = mem.bu;
-          if (state.draft.text.trim()) {
-            if (backdrop) backdrop.hidden = true;
-            await addTaskFromDraft(true);
-          } else {
-            openTeamRosterSheet(state.rosterSheetOpts);
-            const tInp = document.getElementById('delegate-sheet-task-input');
-            if (tInp) tInp.focus();
-            showToast(`Selected 👤 ${mem.name} — type the task above, then tap 📲 WhatsApp`);
-          }
+          selectDraftAssignee(mem);
         }
         return;
       }
@@ -14193,18 +14343,7 @@
             assignExistingTaskToMember(exId, mem, false);
             return;
           }
-          state.draft.assigneeId = mem.id;
-          state.draft.assigneeName = mem.name;
-          state.draft.assigneeBu = mem.bu;
-          if (state.draft.text.trim()) {
-            if (backdrop) backdrop.hidden = true;
-            await addTaskFromDraft(false);
-          } else {
-            if (backdrop) backdrop.hidden = true;
-            renderLiveAdvisorDrawer();
-            document.getElementById('capture-input')?.focus();
-            showToast(`Delegating to 👤 ${mem.name} — type your task & tap + Assign`);
-          }
+          selectDraftAssignee(mem);
         }
         return;
       }
@@ -14386,6 +14525,8 @@
         await submitNewPlanForm(subMode);
         return;
       }
+      // Prevent native submission before any await so the page never navigates.
+      if (e.target.id === 'roster-add-form') e.preventDefault();
       if (await handleStageFormSubmit(e)) return;
       if (e.target.id === 'roster-add-form') {
         e.preventDefault();
@@ -14433,18 +14574,7 @@
         }
 
         if (opts.pickForDraft && (subAct === 'assign' || subAct === 'whatsapp')) {
-          state.draft.assigneeId = savedMember.id;
-          state.draft.assigneeName = savedMember.name;
-          state.draft.assigneeBu = savedMember.bu;
-          if (state.draft.text.trim()) {
-            if (backdrop) backdrop.hidden = true;
-            await addTaskFromDraft(subAct === 'whatsapp');
-          } else {
-            if (backdrop) backdrop.hidden = true;
-            renderLiveAdvisorDrawer();
-            document.getElementById('capture-input')?.focus();
-            showToast(`Added & selected 👤 ${savedMember.name}`);
-          }
+          selectDraftAssignee(savedMember);
           return;
         }
 
