@@ -556,8 +556,8 @@
       const remSec = Math.max(0, Math.ceil((activePlannerPushPair.expiresAt - Date.now()) / 1000));
       box.hidden = false;
       box.innerHTML = `
-        <span class="planner-pair-push-num tabular">${escHtml(activePlannerPushPair.matchNumber)}</span>
-        <span class="planner-pair-push-meta">Tap <strong>${escHtml(activePlannerPushPair.matchNumber)}</strong> in Authenticator · ${remSec}s</span>
+        <span class="planner-pair-push-num tabular">${esc(activePlannerPushPair.matchNumber)}</span>
+        <span class="planner-pair-push-meta">Tap <strong>${esc(activePlannerPushPair.matchNumber)}</strong> in Authenticator · ${remSec}s</span>
         <button type="button" class="planner-pair-paste-btn" data-planner-push-cancel="1">Cancel</button>
       `;
       box.querySelector('[data-planner-push-cancel]')?.addEventListener('click', () => stopPlannerPushPair());
@@ -3948,8 +3948,8 @@
             const isEveningClose = Boolean(payload.openEveningClose);
             reg.showNotification(payload.title || 'Planner', {
               body: payload.body || '',
-              icon: './icon-192.png?v=45.0.4',
-              badge: './icon-192.png?v=45.0.4',
+              icon: './icon-192.png?v=45.0.5',
+              badge: './icon-192.png?v=45.0.5',
               tag: payload.tag || 'theo-cmd-notif',
               renotify: false,
               requireInteraction: Boolean(payload.requireInteraction),
@@ -13232,7 +13232,7 @@
         }
       });
       navigator.serviceWorker
-        .register('./sw.js?v=45.0.4', { updateViaCache: 'none' })
+        .register('./sw.js?v=45.0.5', { updateViaCache: 'none' })
         .then(async (reg) => {
           reg.update().catch(() => {});
           if (reg.waiting) reg.waiting.postMessage({ type: 'SKIP_WAITING' });

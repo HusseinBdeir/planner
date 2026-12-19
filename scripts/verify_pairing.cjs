@@ -181,6 +181,10 @@ async function main() {
           } else if (req.method === 'OPTIONS') {
             status = 204;
             payload = null;
+          } else if (u.pathname === '/pair/push-start') {
+            payload = { ok: true, challengeId: 'test-id', claimSecret: 'test-secret', matchNumber: '42', expiresAt: Date.now() + 60000 };
+          } else if (u.pathname === '/pair/push-poll') {
+            payload = { ok: true, status: 'approved', storeKey: EXPECTED_STORE_KEY };
           } else if (u.pathname === '/pair/totp-claim') {
             if (bodyObj?.app === 'planner' && bodyObj?.code === GOOD_CODE && mockMode.claim === 'good') {
               payload = { ok: true, method: 'totp', app: 'planner', storeKey: EXPECTED_STORE_KEY };
@@ -292,6 +296,18 @@ async function main() {
       };
     })()`;
     const shotDir = process.env.PLANNER_SHOT_DIR || '';
+
+    await scenario('Desktop phone approval displays the number and completes pairing', { width: 1280, height: 800 }, async (t) => {
+      await t.ev("document.getElementById('planner-gate-push-btn').click()");
+      await t.waitFor("document.querySelector('#planner-gate-push-box .planner-pair-push-num') || !document.getElementById('planner-gate-error').hidden", 'phone challenge');
+      assert.strictEqual(await t.ev("document.getElementById('planner-gate-error').textContent"), '');
+      assert.strictEqual(await t.ev("document.querySelector('#planner-gate-push-box:not([hidden]) .planner-pair-push-num').textContent"), '42');
+      assert.strictEqual((await t.ev(GEOM)).storedKey, null);
+      await t.waitFor("localStorage.getItem('theo_cmd_store_key_v1')", 'phone pairing');
+      assert.strictEqual((await t.ev(GEOM)).storedKey, EXPECTED_STORE_KEY);
+      assert.deepStrictEqual(t.relayRequests.find(r => r.path === '/pair/push-poll' && r.method === 'POST').body,
+        { app: 'planner', challengeId: 'test-id', claimSecret: 'test-secret' });
+    });
 
     // 1. Unpaired phone: first-time gate blocks owner shell, laid out inside 390 px, wrong code refused, right code pairs and survives the reload.
     await scenario('Unpaired phone 390x844: auth-gate layout, wrong code refused, 6-digit strictTotp pairing stores the derived key', { width: 390, height: 844, mobile: true }, async (t) => {
