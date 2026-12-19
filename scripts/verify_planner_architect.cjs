@@ -682,6 +682,33 @@ async function runCdpUiSuite() {
       await t.ev(`document.querySelector('[data-planning-mode="day"]').click()`);
     });
 
+    await scenario('Phone: person picker leaves a draft and inline capture rejects impossible dates',
+      {width: 390, height: 844, mobile: true, seedScript: seedLedger}, async ({ ev, waitFor }) => {
+        const ids = () => ev(`JSON.parse(localStorage.getItem('theo_command_state_v1')).reminders.map(r => r.id).sort()`);
+        const before = await ids();
+        await ev(`(() => {
+          const input = document.getElementById('capture-input');
+          input.value = 'Review report';
+          input.dispatchEvent(new Event('input', { bubbles: true }));
+        })()`);
+        await waitFor(`!!document.querySelector('[data-pick-draft-person]')`, 'person picker');
+        await ev(`document.querySelector('[data-pick-draft-person]').click()`);
+        await waitFor(`!!document.querySelector('[data-pick-member]')`, 'roster');
+        await ev(`document.querySelector('[data-pick-member]').click()`);
+        await waitFor(`document.activeElement.id === 'capture-input' && document.getElementById('sheet-backdrop').hidden`, 'focus returned to draft');
+        assert.equal(await ev(`document.getElementById('capture-input').value`), 'Review report');
+        assert.deepStrictEqual(await ids(), before, 'choosing a person must not save or assign a task');
+        await ev(`document.querySelector('[data-clear-capture-draft]').click()`);
+        await ev(`document.querySelector('[data-toggle-slot-add=morning]').click()`);
+        await ev(`(() => {
+          const form = document.querySelector('[data-inline-slot-form=morning]');
+          form.querySelector('input').value = 'pay supplier 31/02';
+          form.requestSubmit();
+        })()`);
+        await sleep(350);
+        assert.deepStrictEqual(await ids(), before, 'inline forms must reject impossible dates');
+      });
+
     // Scenario 2: Mobile 390x844 + ?ingest= URL share capture
     await scenario(
       'Mobile 390x844: ?ingest= URL auto-plan & responsive geometry',
