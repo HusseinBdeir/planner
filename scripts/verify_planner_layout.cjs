@@ -622,6 +622,15 @@ async function openPage(cdp, base, { viewport, theme = 'light', fixtureState, ur
     rects: (key, vars) => ev(`__t.rects(${J(q(key, vars))})`),
     value: (key, vars) => ev(`__t.value(${J(q(key, vars))}, ${SHEET})`),
     appear: (key, vars, ms = 1500) => poll(`__t.all(${J(q(key, vars))}, ${SHEET}).length > 0`, ms),
+    // Waits for an async condition instead of sleeping a fixed time. Resolves to whether it held.
+    until: async (fn, ms = 2500) => {
+      const t0 = Date.now();
+      do {
+        if (await fn().catch(() => false)) return true;
+        await sleep(80);
+      } while (Date.now() - t0 < ms);
+      return false;
+    },
     gone: (key, vars, ms = 1500) => poll(`__t.all(${J(q(key, vars))}).length === 0`, ms),
     need: async (key, vars, ms) => { if (!(await t.appear(key, vars, ms))) throw new Pending(key); },
     click: async (key, vars) => {
@@ -690,7 +699,11 @@ function probe(s) {
     }
     return el.id ? `#${el.id}` : el.tagName.toLowerCase() + (el.classList[0] ? `.${el.classList[0]}` : '');
   };
-  const toasts = all(s.feedback).map((el) => el.getBoundingClientRect());
+  // Notices (toasts, status lines). A notice covers a control when their boxes overlap, except for
+  // controls that belong to the notice itself, such as its own Dismiss button.
+  const notices = all(s.feedback).map((el) => ({ el, box: el.getBoundingClientRect() }));
+  const covers = (el, r) => notices.some((n) => !n.el.contains(el) && r.left < n.box.right && r.right > n.box.left && r.top < n.box.bottom && r.bottom > n.box.top);
+  const covered = new Set();
   const actions = { chrome: {}, view: {} };
   const labels = {};
   const offscreen = new Set();
@@ -723,7 +736,10 @@ function probe(s) {
       smallTargets += 1;
       small.add(k);
     }
-    if (toasts.some((t) => r.left < t.right && r.right > t.left && r.top < t.bottom && r.bottom > t.top)) underToast += 1;
+    if (covers(el, r)) {
+      underToast += 1;
+      covered.add(k);
+    }
   }
   const wide = vw >= 1120;
   const dock = document.querySelector(s.dock);
@@ -776,8 +792,9 @@ function probe(s) {
       offscreen: [...offscreen].sort(),
       smallTargets,
       small: [...small].sort().slice(0, 20),
-      toasts: toasts.length,
+      toasts: notices.length,
       underToast,
+      underToastKeys: [...covered].sort(),
       banners: ['planner-push-banner', 'planner-pair-banner', 'planner-migrate-banner'].filter((id) => shown(document.getElementById(id)))
     },
     actions,
@@ -852,21 +869,24 @@ async function previewThenApply(t, openKey, applyKey, name) {
     return '';
   }
   t.check((await t.proj()) === before, `${name}: opening the preview must not change any plan`);
-  const text = (await t.text('sheet')) || '';
+  // The text of the sheet that holds the Apply button (not of a menu that may still be closing).
+  const text = await t.ev(`(() => { const b = __t.all(${J(q(applyKey))}, ${J(SEL.sheet)})[0]; return b ? __t.txt(b.closest(${J(SEL.sheet)}) || b.parentElement) : ''; })()`);
   await t.closeSheet();
+  t.check(await t.gone(applyKey), `${name}: Cancel must close the preview`);
   t.check((await t.proj()) === before, `${name}: cancelling the preview must leave every plan unchanged`);
   await t.reach(openKey);
   await t.click(openKey);
+  await t.need(applyKey);
+  await t.until(() => t.ev(`!__t.all(${J(q(applyKey))}, ${J(SEL.sheet)})[0]?.disabled`)); // enabled once something is selected
   await t.click(applyKey);
-  await sleep(300);
+  t.check(await t.until(async () => (await t.proj()) !== before), `${name}: Apply changed nothing`);
   return text;
 }
 
 async function undoRestores(t, before, what) {
   if (!(await t.appear('undo', {}, 1500))) return t.check(false, `${what}: no Undo is offered`);
   await t.click('undo');
-  await sleep(300);
-  return t.check((await t.proj()) === before, `${what}: Undo did not restore every plan`);
+  return t.check(await t.until(async () => (await t.proj()) === before), `${what}: Undo did not restore every plan`);
 }
 
 // Enter in the capture box, then the plans it created.
@@ -1047,10 +1067,16 @@ flow('park-stale', 'Park stale previews its list, can be cancelled, leaves holds
   const parked = changed(before, await t.proj());
   const title = (id) => fx.state.reminders.find((r) => r.id === id).title;
   t.check(parked.length > 0 && parked.every((id) => stale.includes(id)), `parked [${parked}]; only earlier plans older than 7 days may be parked`);
-  if (text) t.check(text.includes(String(parked.length)), `the Park stale preview must state how many plans it parks (${parked.length})`);
-  // Older plans that are deliberately left alone (for example ones sent to staff) must be named.
+  if (text) {
+    t.check(text.includes(String(parked.length)), `the Park stale preview must state how many plans it parks (${parked.length})`);
+    t.check(parked.every((id) => text.includes(title(id))), 'the Park stale preview must name every plan it parks');
+  }
+  // Older plans left alone on purpose (high priority, assigned, timed) must all be accounted for in
+  // the preview: named, or covered by a stated "and N more". None may be skipped silently.
   const skipped = stale.filter((id) => !parked.includes(id));
-  t.check(skipped.every((id) => text.includes(title(id))), `${skipped.length} older plans were not parked and the preview did not list them as kept: ${skipped.map(title).join('; ')}`);
+  const named = skipped.filter((id) => text.includes(title(id))).length;
+  const more = Number((/(\d+)\s+more\b/i.exec(text) || [])[1] || 0);
+  t.check(named + more === skipped.length, `${skipped.length} older plans were left alone but the preview accounts for ${named + more} (${named} named${more ? `, and ${more} more` : ''})`);
   const now = tally(await t.reminders());
   t.check(now.total === tally(beforeList).total && now.done === 0 && now.deleted === 0, 'parking must not complete, delete or lose a plan');
   await holdsIntact(t, fx, beforeList, 'Park stale');
@@ -1426,8 +1452,9 @@ flow('alerts-permission', 'No alert setup banner and no permission prompt until 
 
 flow('alerts-blocked', 'With notifications already blocked, the bell explains it and how to retry; due items stay visible in the list', 'populated', async (t) => {
   t.check((await t.count('row', { id: 'p_ready_hold' })) >= 1, 'a due item must stay visible inline in Day');
-  const covered = await t.ev(`(() => { const notes = __t.all(${J(SEL.feedback)}).map((n) => n.getBoundingClientRect()); return __t.all(${J(`${SEL.view} button`)}).filter((b) => { const r = b.getBoundingClientRect(); return notes.some((n) => r.left < n.right && r.right > n.left && r.top < n.bottom && r.bottom > n.top); }).length; })()`);
-  t.check(covered === 0, `${covered} controls sit under a floating notice`);
+  // A notice's own controls (its Dismiss button) do not count; any other control under it does.
+  const covered = await t.ev(`(() => { const notes = __t.all(${J(SEL.feedback)}); return __t.all(${J(`${SEL.view} button`)}).filter((b) => { const r = b.getBoundingClientRect(); return notes.some((el) => { const n = el.getBoundingClientRect(); return !el.contains(b) && r.left < n.right && r.right > n.left && r.top < n.bottom && r.bottom > n.top; }); }).map((b) => __t.txt(b) || b.getAttribute('aria-label') || b.id); })()`);
+  t.check(covered.length === 0, `${covered.length} controls sit under a notice: ${covered.join(', ')}`);
   await t.click('bell');
   await t.need('sheet');
   const said = (await t.text('sheet')) || '';
@@ -1676,7 +1703,7 @@ async function main() {
             if (!tg.dateAndLoad || !tg.nextAction || !tg.backlog) miss('desktop date, load, next action and backlog visible together', J(tg), 'all true');
           }
           if (p.bounds.offscreen.length) miss('controls beyond the viewport edge', p.bounds.offscreen.join(', '), 'none');
-          if (p.bounds.underToast) miss('controls covered by a floating notice', p.bounds.underToast, 0);
+          if (p.bounds.underToast) miss('controls covered by a floating notice', `${p.bounds.underToast}: ${p.bounds.underToastKeys.join(', ')}`, 0);
           if (p.bounds.banners.length) miss('no standing setup banners', p.bounds.banners.join(', '), 'none');
           if (vp === 'phone' && p.bounds.smallTargets) miss(`phone touch targets under ${MIN_TOUCH}px`, `${p.bounds.smallTargets} of ${p.bounds.controls}: ${p.bounds.small.join(', ')}`, 0);
 
