@@ -947,28 +947,31 @@ async function runCdpUiSuite() {
       const ecTextAfterHabit = await t.ev(`document.getElementById('sheet-body').innerText`);
       assert.ok(ecTextAfterHabit.includes('50%'), `${viewportLabel} live 50% score after +10% -10% not updated`);
 
-      // Pin 3 items, ensure 4th pin attempt is blocked (max 3 Tomorrow Top Outcomes), then defer one to week
+      // The choices are a preview. Check the three-outcome cap here and again after saving.
+      const reminders = () => t.ev("JSON.parse(localStorage.getItem('theo_command_state_v1')).reminders");
+      const beforePreview = await reminders();
       const pinIds = await t.ev(`Array.from(document.querySelectorAll('[data-ec-pin-tmrw]')).map((b) => ({ id: b.getAttribute('data-ec-pin-tmrw'), active: b.classList.contains('active') }))`);
       assert.ok(pinIds.length >= 4, `${viewportLabel} expected >=4 candidate rows for Top-3 cap test`);
       for (const p of pinIds) {
         await t.ev(`document.querySelector('[data-ec-pin-tmrw="' + ${JSON.stringify(p.id)} + '"]')?.click()`);
       }
-      const afterPinState = await t.ev(`(() => {
-        const st = JSON.parse(localStorage.getItem('theo_command_state_v1'));
-        const d = new Date(); d.setDate(d.getDate() + 1);
-        const tmrw = d.getFullYear() + '-' + String(d.getMonth() + 1).padStart(2, '0') + '-' + String(d.getDate()).padStart(2, '0');
-        return st.reminders.filter((r) => !r.deleted && !r.completed && r.isFocusOutcome && (r.planDate === tmrw || r.horizon === 'tomorrow')).length;
-      })()`);
-      assert.strictEqual(afterPinState, 3, `${viewportLabel} Tomorrow Top Outcomes exceeded max 3`);
-
+      const previewIds = () => t.ev(`[...document.querySelectorAll('[data-ec-pin-tmrw][aria-pressed="true"]')].map(b => b.dataset.ecPinTmrw).sort()`);
+      assert.deepStrictEqual(await previewIds(), pinIds.slice(0, 3).map(p => p.id).sort(), 'fourth choice must not displace a pin');
+      assert.deepStrictEqual(await reminders(), beforePreview, 'Tomorrow preview changed the saved schedule');
       const deferId = pinIds[0].id;
       await t.ev(`document.querySelector('[data-ec-defer-week="' + ${JSON.stringify(deferId)} + '"]')?.click()`);
-      const deferredItem = await t.ev(`JSON.parse(localStorage.getItem('theo_command_state_v1')).reminders.find((r) => r.id === ${JSON.stringify(deferId)})`);
-      assert.strictEqual(deferredItem.horizon, 'week');
-      assert.strictEqual(deferredItem.isFocusOutcome, false);
+      const expectedIds = pinIds.slice(1, 3).map(p => p.id).sort();
+      assert.deepStrictEqual(await previewIds(), expectedIds, 'Week must release one previewed pin');
+      assert.deepStrictEqual(await reminders(), beforePreview, 'Week preview changed the saved schedule');
 
       await t.ev(`document.querySelector('[data-ec-complete="1"]')?.click()`);
       await t.waitFor(`document.getElementById('sheet-backdrop').hidden`, `${viewportLabel} evening close sheet closed`);
+      const saved = await reminders();
+      const deferredItem = saved.find(r => r.id === deferId);
+      assert.strictEqual(deferredItem.horizon, 'week');
+      assert.strictEqual(deferredItem.isFocusOutcome, false);
+      const tomorrow = beforePreview.find(r => r.id === 'ec_1').planDate;
+      assert.deepStrictEqual(saved.filter(r => r.isFocusOutcome && r.planDate === tomorrow).map(r => r.id).sort(), expectedIds);
       const closedAt = await t.ev(`(() => {
         const st = JSON.parse(localStorage.getItem('theo_command_state_v1'));
         const d = new Date();
