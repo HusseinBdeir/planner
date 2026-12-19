@@ -181,6 +181,9 @@ async function main() {
           } else if (req.method === 'OPTIONS') {
             status = 204;
             payload = null;
+          } else if (u.pathname === '/pair/push-start' && mockMode.pushUnavailable) {
+            status = 503;
+            payload = { ok: false, error: 'Could not reach the THEO relay.' };
           } else if (u.pathname === '/pair/push-start') {
             payload = { ok: true, challengeId: 'test-id', claimSecret: 'test-secret', matchNumber: '42', expiresAt: Date.now() + 60000 };
           } else if (u.pathname === '/pair/push-poll') {
@@ -290,7 +293,9 @@ async function main() {
       return {
         hidden: b.hidden, shellHidden: getComputedStyle(shell).display === 'none', left: r.left, right: r.right, height: r.height, vw: window.innerWidth,
         scrollW: document.documentElement.scrollWidth,
-        inputFont: parseFloat(getComputedStyle(inp).fontSize), inputRight: ir.right, inputW: ir.width, btnRight: br.right, btnH: br.height,
+        inputFont: parseFloat(getComputedStyle(inp).fontSize), inputLeft: ir.left, inputRight: ir.right, inputW: ir.width, inputBottom: ir.bottom,
+        pad: document.getElementById('planner-gate-numpad').getBoundingClientRect().toJSON(),
+        btnLeft: br.left, btnRight: br.right, btnH: br.height, btnTop: br.top, btnBottom: br.bottom,
         titleAttrs: b.querySelectorAll('[title]').length,
         storedKey: localStorage.getItem('theo_cmd_store_key_v1')
       };
@@ -317,7 +322,10 @@ async function main() {
       assert.strictEqual(g.storedKey, null);
       assert.ok(g.scrollW <= 390, `no horizontal overflow (scrollWidth ${g.scrollW})`);
       assert.ok(g.left >= 0 && g.right <= 390.5, `gate inside the viewport (${g.left}..${g.right})`);
-      assert.ok(g.btnRight <= g.right + 0.5 && g.inputRight < g.btnRight, 'code field and Connect button stay inside the gate');
+      assert.ok(g.inputLeft >= g.left && g.inputRight <= g.right + 0.5, 'code field stays inside the gate');
+      assert.ok(g.btnLeft === g.inputLeft && g.btnRight === g.inputRight, 'Verify aligns with both edges of the code field');
+      assert.ok(g.inputBottom < g.pad.top && g.pad.bottom < g.btnTop && g.btnH >= 44 && g.btnBottom <= g.height,
+        'keypad and full-height Verify button fit below the code field');
       assert.ok(g.inputFont >= 16, `16px input stops iOS focus zoom (got ${g.inputFont})`);
       assert.ok(g.inputW >= 96, `code field wide enough for 6 digits (got ${g.inputW})`);
       assert.strictEqual(g.titleAttrs, 0, 'no native title tooltips');
@@ -372,6 +380,24 @@ async function main() {
       assert.strictEqual(g.shellHidden, false, 'owner shell is visible once paired');
       assert.strictEqual(g.storedKey, EXPECTED_STORE_KEY, 'pairing survives a reload');
       assert.ok(!(await t.ev(`JSON.stringify(Object.assign({}, localStorage))`)).includes(EDGE_KEY), 'the raw edge key is not kept in Planner storage');
+    });
+
+    await scenario('Compact dark phone: relay error leaves code entry and retry accessible', {
+      width: 320, height: 568, mobile: true, preScript: "localStorage.setItem('theo_cmd_theme_v2', 'dark');"
+    }, async (t) => {
+      t.setMock({ pushUnavailable: true });
+      await t.ev(`document.getElementById('planner-gate-push-btn').click()`);
+      await t.waitFor(`!document.getElementById('planner-gate-error').hidden`, 'phone approval error');
+      const layout = await t.ev(`(() => {
+        const gate = document.getElementById('planner-auth-gate');
+        const titleTop = gate.querySelector('h1').getBoundingClientRect().top;
+        gate.scrollTop = gate.scrollHeight;
+        const retry = document.getElementById('planner-gate-push-btn');
+        return { titleTop, width: gate.scrollWidth, bottom: retry.getBoundingClientRect().bottom, disabled: retry.disabled };
+      })()`);
+      assert.ok(layout.titleTop >= 0 && layout.width <= 320 && layout.bottom <= 568 && !layout.disabled,
+        'top stays reachable and retry scrolls into view without horizontal overflow');
+      if (shotDir) await t.screenshot(path.join(shotDir, 'planner-error-320.png'));
     });
 
     // 2. Desktop layout, #auth_code= auto-launch, and blocking silent THEO Remote localStorage bypass.

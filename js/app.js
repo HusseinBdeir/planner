@@ -3948,8 +3948,8 @@
             const isEveningClose = Boolean(payload.openEveningClose);
             reg.showNotification(payload.title || 'Planner', {
               body: payload.body || '',
-              icon: './icon-192.png?v=45.0.5',
-              badge: './icon-192.png?v=45.0.5',
+              icon: './icon-192.png?v=45.0.6',
+              badge: './icon-192.png?v=45.0.6',
               tag: payload.tag || 'theo-cmd-notif',
               renotify: false,
               requireInteraction: Boolean(payload.requireInteraction),
@@ -13232,7 +13232,7 @@
         }
       });
       navigator.serviceWorker
-        .register('./sw.js?v=45.0.5', { updateViaCache: 'none' })
+        .register('./sw.js?v=45.0.6', { updateViaCache: 'none' })
         .then(async (reg) => {
           reg.update().catch(() => {});
           if (reg.waiting) reg.waiting.postMessage({ type: 'SKIP_WAITING' });
