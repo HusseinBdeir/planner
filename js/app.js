@@ -6783,7 +6783,11 @@
     alert: '<path d="M12 4l9 16H3z"/><path d="M12 10v4M12 17h.01"/>',
     verify: '<path d="M12 3l7 3v5c0 4.5-3 7.8-7 9-4-1.2-7-4.5-7-9V6z"/><path d="M8.5 12l2.5 2.5 4.5-5"/>',
     mic: '<rect x="9" y="3" width="6" height="11" rx="3"/><path d="M5 11a7 7 0 0 0 14 0M12 18v3"/>',
-    sun: '<circle cx="12" cy="12" r="4"/><path d="M12 2v2M12 20v2M4.9 4.9l1.4 1.4M17.7 17.7l1.4 1.4M2 12h2M20 12h2M4.9 19.1l1.4-1.4M17.7 6.3l1.4-1.4"/>'
+    sun: '<circle cx="12" cy="12" r="4"/><path d="M12 2v2M12 20v2M4.9 4.9l1.4 1.4M17.7 17.7l1.4 1.4M2 12h2M20 12h2M4.9 19.1l1.4-1.4M17.7 6.3l1.4-1.4"/>',
+    bell: '<path d="M12 3.5a5.5 5.5 0 0 0-5.5 5.5v3.2L4.8 15a.7.7 0 0 0 .6 1.1h13.2a.7.7 0 0 0 .6-1.1l-1.7-2.8V9A5.5 5.5 0 0 0 12 3.5z"/><path d="M10 19a2 2 0 0 0 4 0"/>',
+    'bell-off': '<path d="M8.2 4.9A5.5 5.5 0 0 1 17.5 9v3.2l1.2 2M6.5 9v3.2L4.8 15a.7.7 0 0 0 .6 1.1H16"/><path d="M10 19a2 2 0 0 0 4 0M3.5 3.5l17 17"/>',
+    pin: '<path d="M12 21s6.5-5.6 6.5-11a6.5 6.5 0 0 0-13 0c0 5.4 6.5 11 6.5 11z"/><circle cx="12" cy="10" r="2.4"/>',
+    device: '<rect x="7" y="3" width="10" height="18" rx="2.5"/><path d="M11 17.5h2"/>'
   };
 
   function plIcon(name, cls = '') {
@@ -9811,8 +9815,116 @@
         return true;
       }
       default:
-        return false;
+        return w4HandleAct(act, btn);
     }
+  }
+
+  /* ============================================================================
+     WAVE 4 SHARED HELPERS (SCORE, PRAYERS, EVENING CLOSE)
+     ============================================================================ */
+  // Views re-render on every tick; these keep keyboard focus on the same control afterwards.
+  const W4_FOCUS_ATTRS = [
+    'data-set-habit',
+    'data-ec-habit',
+    'data-score-date',
+    'data-ec-pin-tmrw',
+    'data-ec-defer-week',
+    'data-ec-mode',
+    'data-prayer-row',
+    'data-prayer-toggle',
+    'data-prayer-adj',
+    'data-prayer-pre',
+    'data-prayer-method',
+    'data-prayer-preset',
+    'data-act'
+  ];
+
+  function w4FocusKey(root) {
+    const el = document.activeElement;
+    if (!root || !el || el === root || !root.contains(el)) return null;
+    if (el.tagName === 'SUMMARY' && el.parentElement?.hasAttribute('data-w4-drawer')) {
+      return `[data-w4-drawer="${CSS.escape(el.parentElement.getAttribute('data-w4-drawer'))}"] > summary`;
+    }
+    if (el.id) return `#${CSS.escape(el.id)}`;
+    for (const a of W4_FOCUS_ATTRS) {
+      if (el.hasAttribute(a)) return `[${a}="${CSS.escape(el.getAttribute(a))}"]`;
+    }
+    return null;
+  }
+
+  function w4Refocus(root, key) {
+    if (!root || !key) return;
+    const el = root.querySelector(key);
+    if (el && document.activeElement !== el) el.focus({ preventScroll: true });
+  }
+
+  function w4IsOpen(key) {
+    return Boolean(state.w4Open && state.w4Open[key]);
+  }
+
+  function w4Signed(n) {
+    return n > 0 ? `+${n}` : n < 0 ? `-${Math.abs(n)}` : '0';
+  }
+
+  const SC_DO_OPTS = [
+    { v: 'none', label: '0%', aria: 'Not done, 0%' },
+    { v: 'half', label: '+5%', aria: 'Half, plus 5%' },
+    { v: 'full', label: '+10%', aria: 'Full, plus 10%' }
+  ];
+  const SC_DONT_OPTS = [
+    { v: 'intact', label: 'Kept', aria: 'Kept, no change' },
+    { v: 'half', label: '-5%', aria: 'Half slip, minus 5%' },
+    { v: 'slip', label: '-10%', aria: 'Slipped, minus 10%' }
+  ];
+
+  // One habit with three labelled, keyboard-selectable choices. `attr` keeps the existing handlers:
+  // data-set-habit on the Score tab, data-ec-habit inside Evening Close.
+  function scHabitRowHtml(group, h, val, attr, prefix, showSub = true) {
+    const opts = group === 'do' ? SC_DO_OPTS : SC_DONT_OPTS;
+    const nameId = `${prefix}-${group}-${h.id}`;
+    return `
+      <div class="sc-habit">
+        <div class="sc-habit-copy">
+          <span class="sc-habit-name" id="${nameId}">${esc(h.label)}</span>
+          ${showSub ? `<span class="sc-habit-sub">${esc(h.sub)}</span>` : ''}
+        </div>
+        <div class="sc-seg" role="radiogroup" aria-labelledby="${nameId}">
+          ${opts
+            .map((o) => {
+              const on = val === o.v;
+              return `<button type="button" class="sc-seg-btn${on ? ' is-on' : ''}" role="radio" aria-checked="${on}" tabindex="${on ? 0 : -1}" ${attr}="${group}:${h.id}:${o.v}" aria-label="${esc(o.aria)}">${on ? plIcon('check', 'sm') : ''}<span class="tabular">${esc(o.label)}</span></button>`;
+            })
+            .join('')}
+        </div>
+      </div>
+    `;
+  }
+
+  function scHabitListsHtml(rec, attr, prefix, sc, showSub = true, hTag = 'h2') {
+    return `
+      <section class="pl-sec sc-group" aria-labelledby="${prefix}-dos-h">
+        <div class="pl-sec-head"><${hTag} id="${prefix}-dos-h">Daily do's</${hTag}><span class="pl-sec-count tabular">+${sc.doEarned}% of 50%</span></div>
+        <div class="pl-rows sc-habits">
+          ${DAILY_DOS.map((d) => scHabitRowHtml('do', d, rec.dos?.[d.id] || 'none', attr, prefix, showSub)).join('')}
+        </div>
+      </section>
+      <section class="pl-sec sc-group" aria-labelledby="${prefix}-donts-h">
+        <div class="pl-sec-head"><${hTag} id="${prefix}-donts-h">Daily don'ts</${hTag}><span class="pl-sec-count tabular">${sc.dontKept}% of 50% kept</span></div>
+        <div class="pl-rows sc-habits">
+          ${DAILY_DONTS.map((dn) => scHabitRowHtml('dont', dn, rec.donts?.[dn.id] || 'intact', attr, prefix, showSub)).join('')}
+        </div>
+      </section>
+    `;
+  }
+
+  // A day counts as recorded once any choice was saved or the day was closed. Untouched days show "No entry".
+  function scDayRecorded(iso) {
+    const rec = getDayRecord(iso, false);
+    return Number(rec.updatedAt || 0) > 0 || Number(rec.closedAt || 0) > 0;
+  }
+
+  function scTone(total) {
+    return total >= 75 ? 'good' : total >= 50 ? 'mid' : 'low';
   }
 
   /* ============================================================================
@@ -9821,115 +9933,229 @@
   function renderScoreView() {
     const root = document.getElementById('view-score');
     if (!root) return;
+    const focusKey = w4FocusKey(root);
 
-    const sc = computeDayScore(state.scoreDate);
-    const rec = getDayRecord(state.scoreDate);
-    const scoreColor =
-      sc.total >= 75 ? 'var(--emerald)' : sc.total >= 50 ? 'var(--brass-bright)' : 'var(--crimson)';
+    const today = todayIso();
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(String(state.scoreDate || ''))) state.scoreDate = today;
+    // After midnight the screen follows the new day, unless another day was chosen on purpose.
+    if (state.scoreTodaySeen && state.scoreTodaySeen !== today && state.scoreDate === state.scoreTodaySeen) state.scoreDate = today;
+    state.scoreTodaySeen = today;
+    const iso = state.scoreDate;
+    const isToday = iso === today;
+    const sc = computeDayScore(iso);
+    const rec = getDayRecord(iso);
+    const recorded = scDayRecorded(iso);
+    const tone = scTone(sc.total);
 
-    // Last 7 days strip
+    // Last 7 days, oldest first.
     const days = [];
-    const baseD = new Date();
     for (let i = 6; i >= 0; i--) {
-      const d = new Date(baseD.getTime() - i * 86400000);
-      const iso = `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
-      const daySc = computeDayScore(iso);
-      days.push({
-        iso,
-        lbl: i === 0 ? 'Today' : d.toLocaleDateString('en-US', { weekday: 'short' }),
-        total: daySc.total
-      });
+      const d = shiftIsoDate(today, -i);
+      days.push({ iso: d, total: computeDayScore(d).total, recorded: scDayRecorded(d) });
     }
+    const recDays = days.filter((d) => d.recorded);
+    const avg = recDays.length ? Math.round(recDays.reduce((s, d) => s + d.total, 0) / recDays.length) : null;
+
+    const prevIso = shiftIsoDate(iso, -1);
+    const vsPrev = scDayRecorded(prevIso) ? sc.total - computeDayScore(prevIso).total : null;
+    const prevWord = prevIso === shiftIsoDate(today, -1) ? 'yesterday' : plShortDate(prevIso);
+    const dayTitle = isToday ? `Today, ${plShortDate(iso)}` : plShortDate(iso);
+    const closedTxt = rec.closedAt
+      ? `Closed at ${plClock(rec.closedAt)}`
+      : isToday
+        ? 'Not closed yet'
+        : recorded
+          ? 'Not closed'
+          : 'No entry';
+    const changeTxt = recorded
+      ? `${w4Signed(sc.netDelta)} from the 50% start${vsPrev !== null ? ` · ${w4Signed(vsPrev)} vs ${prevWord}` : ''}`
+      : isToday
+        ? 'No choices yet. Every day starts at 50%.'
+        : 'No entry for this day.';
 
     root.innerHTML = `
-      <div class="score-summary-card">
-        <div class="score-top-row">
-          <div style="display:flex;align-items:baseline;gap:10px">
-            <span class="score-big-num tabular" style="color:${scoreColor}">${sc.total}%</span>
-            <span style="font-size:12px;color:var(--text-secondary)">
-              Start <strong>50%</strong> · Do's <strong style="color:var(--emerald)">+${sc.doEarned}%</strong> · Don'ts <strong style="color:var(--crimson)">-${sc.dontLost}%</strong> (${sc.dontKept}% kept)
-            </span>
-          </div>
-          <div style="display:flex;align-items:center;gap:5px;flex-wrap:wrap">
-            <button type="button" class="mini-chip active" data-open-evening-close="1" aria-label="Open 60-Second Evening Close">🌙 Evening Close</button>
-            <button type="button" class="mini-chip" id="btn-score-today">Today (${todayIso()})</button>
-            <button type="button" class="mini-chip" id="btn-score-reset">Reset to 50%</button>
-          </div>
+      <div class="tk-head sc-head">
+        <div class="tk-head-copy">
+          <h1 class="pl-date-title tk-title">Score</h1>
+          <p class="tk-sub">${esc(dayTitle)} · ${esc(closedTxt)}</p>
         </div>
-
-        <div class="score-bar-track">
-          <div class="score-bar-fill" style="width:${sc.total}%;background:${scoreColor}"></div>
+        <div class="sc-head-acts">
+          ${isToday ? '' : '<button type="button" class="pl-btn secondary sm" id="btn-score-today">Back to today</button>'}
+          <button type="button" class="pl-row-more sc-more" data-act="sc-menu" aria-haspopup="menu" aria-expanded="false" aria-label="More score actions">${plIcon('more')}</button>
         </div>
+      </div>
 
-        <div class="score-week-strip">
+      <section class="sc-hero tone-${tone}${recorded ? '' : ' is-empty'}" aria-labelledby="sc-hero-k">
+        <div class="sc-hero-main">
+          <div class="sc-hero-figs">
+            <p class="sc-k" id="sc-hero-k">${isToday ? "Today's score" : `Score for ${esc(plShortDate(iso))}`}</p>
+            <p class="sc-total tabular">${sc.total}%</p>
+            <p class="sc-change tabular">${esc(changeTxt)}</p>
+          </div>
+          ${
+            isToday
+              ? `<button type="button" class="pl-btn primary sc-close-btn" data-open-evening-close="1">${plIcon('moon')}<span>${rec.closedAt ? 'Review evening close' : 'Evening close'}</span></button>`
+              : ''
+          }
+        </div>
+        <div class="sc-bar" aria-hidden="true"><i style="width:${sc.total}%"></i><span class="sc-bar-base"></span></div>
+        <details class="sc-how" data-w4-drawer="sc-how"${w4IsOpen('sc-how') ? ' open' : ''}>
+          <summary><span>How ${sc.total}% adds up</span>${plIcon('chevron', 'pl-drawer-chev')}</summary>
+          <dl class="pl-evidence sc-sum">
+            <div><dt>Starting point</dt><dd class="tabular">50%</dd></div>
+            <div><dt>Daily do's</dt><dd class="tabular">+${sc.doEarned}%</dd></div>
+            <div><dt>Daily don'ts</dt><dd class="tabular">${sc.dontLost ? `-${sc.dontLost}%` : '0%'}</dd></div>
+            <div class="is-total"><dt>Score</dt><dd class="tabular">${sc.total}%</dd></div>
+          </dl>
+          <p class="pl-quiet">Each do adds 5% for half or 10% for full, up to 50%. A don't you keep costs nothing. Half a slip costs 5% and a slip costs 10%.</p>
+        </details>
+      </section>
+
+      <section class="pl-sec sc-week-sec" aria-labelledby="sc-week-h">
+        <div class="pl-sec-head">
+          <h2 id="sc-week-h">Last 7 days</h2>
+          <span class="pl-sec-meta tabular">${avg === null ? 'No entries yet' : `Average ${avg}% over ${recDays.length} recorded day${recDays.length === 1 ? '' : 's'}`}</span>
+        </div>
+        <div class="sc-week" role="group" aria-label="Choose a day to view or edit">
           ${days
-            .map(
-              (dy) => `
-            <div class="week-day-pill ${dy.iso === state.scoreDate ? 'active' : ''}" data-score-date="${dy.iso}">
-              <div style="font-size:10px;color:var(--text-muted)">${esc(dy.lbl)}</div>
-              <div class="tabular" style="font-size:12.5px;font-weight:800;color:${
-                dy.total >= 75 ? 'var(--emerald)' : dy.total >= 50 ? 'var(--brass-bright)' : 'var(--crimson)'
-              }">${dy.total}%</div>
-            </div>
-          `
-            )
+            .map((d) => {
+              const on = d.iso === iso;
+              const name = d.iso === today ? 'Today' : PL_DOW[plIsoDateObj(d.iso).getDay()];
+              const full = d.iso === today ? 'Today' : plShortDate(d.iso);
+              return `
+                <button type="button" class="sc-day tone-${scTone(d.total)}${on ? ' is-on' : ''}${d.recorded ? '' : ' is-empty'}" data-score-date="${d.iso}" aria-pressed="${on}" aria-label="${esc(full)}: ${d.recorded ? `${d.total}%` : 'no entry'}">
+                  <span class="sc-day-name">${esc(name)}</span>
+                  <span class="sc-day-bar"><i style="height:${d.recorded ? Math.max(6, d.total) : 0}%"></i></span>
+                  <span class="sc-day-val tabular">${d.recorded ? `${d.total}%` : 'None'}</span>
+                </button>
+              `;
+            })
             .join('')}
         </div>
-      </div>
+      </section>
 
-      <div class="score-two-col">
-        <div class="habit-col-box">
-          <div style="display:flex;justify-content:space-between;align-items:center;gap:6px;font-size:12.5px;font-weight:800;color:var(--emerald)">
-            <span>✅ 5 Daily Do's (+10% · +5%)</span>
-            <span class="tabular" style="flex-shrink:0">+${sc.doEarned}% / 50%</span>
-          </div>
-          ${DAILY_DOS.map((d) => {
-            const val = rec.dos?.[d.id] || 'none';
-            return `
-              <div class="habit-compact-row">
-                <div>
-                  <div style="font-size:13px;font-weight:700">${d.icon} ${esc(d.label)}</div>
-                  <div style="font-size:10.5px;color:var(--text-muted)">${esc(d.sub)}</div>
-                </div>
-                <div class="habit-seg-btns">
-                  <button type="button" class="h-seg-btn ${val === 'none' ? 'active-amber' : ''}" data-set-habit="do:${d.id}:none">0%</button>
-                  <button type="button" class="h-seg-btn ${val === 'half' ? 'active-amber' : ''}" data-set-habit="do:${d.id}:half">+5%</button>
-                  <button type="button" class="h-seg-btn ${val === 'full' ? 'active-emerald' : ''}" data-set-habit="do:${d.id}:full">+10%</button>
-                </div>
-              </div>
-            `;
-          }).join('')}
-        </div>
-
-        <div class="habit-col-box">
-          <div style="display:flex;justify-content:space-between;align-items:center;gap:6px;font-size:12.5px;font-weight:800;color:var(--crimson)">
-            <span>🛡️ 5 Daily Don'ts (Keep 50%)</span>
-            <span class="tabular" style="flex-shrink:0">${sc.dontKept}% / 50%</span>
-          </div>
-          ${DAILY_DONTS.map((dn) => {
-            const val = rec.donts?.[dn.id] || 'intact';
-            return `
-              <div class="habit-compact-row">
-                <div>
-                  <div style="font-size:13px;font-weight:700">${dn.icon} ${esc(dn.label)}</div>
-                  <div style="font-size:10.5px;color:var(--text-muted)">${esc(dn.sub)}</div>
-                </div>
-                <div class="habit-seg-btns">
-                  <button type="button" class="h-seg-btn ${val === 'intact' ? 'active-emerald' : ''}" data-set-habit="dont:${dn.id}:intact">Kept</button>
-                  <button type="button" class="h-seg-btn ${val === 'half' ? 'active-amber' : ''}" data-set-habit="dont:${dn.id}:half">-5%</button>
-                  <button type="button" class="h-seg-btn ${val === 'slip' ? 'active-crimson' : ''}" data-set-habit="dont:${dn.id}:slip">-10%</button>
-                </div>
-              </div>
-            `;
-          }).join('')}
-        </div>
-      </div>
+      ${scHabitListsHtml(rec, 'data-set-habit', 'sc', sc, true)}
     `;
+    w4Refocus(root, focusKey);
+  }
+
+  function scMenuHtml() {
+    const today = todayIso();
+    const iso = state.scoreDate || today;
+    const parts = [];
+    if (iso === today) {
+      parts.push(plMenuItem({ icon: 'moon', label: 'Evening close', attrs: { 'data-open-evening-close': '1' } }));
+    } else {
+      parts.push(plMenuItem({ icon: 'calendar', label: 'Back to today', attrs: { 'data-act': 'sc-today' } }));
+    }
+    parts.push('<div class="pl-menu-sep" role="separator"></div>');
+    parts.push(
+      plMenuItem({
+        icon: 'undo',
+        label: `Reset ${iso === today ? 'today' : plShortDate(iso)} to 50%`,
+        hint: 'Asks first',
+        attrs: { 'data-act': 'sc-reset-ask', 'data-date': iso },
+        danger: true
+      })
+    );
+    return parts.join('');
+  }
+
+  function scOpenResetConfirm(iso) {
+    const sc = computeDayScore(iso);
+    const label = iso === todayIso() ? 'today' : plShortDate(iso);
+    plOpenSheet(
+      'confirm',
+      `Reset ${esc(label)} to 50%?`,
+      `
+        <dl class="pl-evidence">
+          <div><dt>Score now</dt><dd class="tabular">${sc.total}%</dd></div>
+          <div><dt>After reset</dt><dd class="tabular">50%</dd></div>
+        </dl>
+        <p class="pl-summary">This clears the 10 choices for ${esc(label)}. Other days keep their history.</p>
+        <div class="pl-sheet-foot">
+          <div class="pl-foot-row">
+            <button type="button" class="pl-btn secondary" data-act="sheet-cancel">Cancel</button>
+            <button type="button" class="pl-btn danger" data-act="sc-reset-confirm" data-date="${esc(iso)}">Reset score</button>
+          </div>
+        </div>
+      `,
+      { focus: '[data-act="sheet-cancel"]' }
+    );
+  }
+
+  // Wave 4 actions (Score, Prayers). Returns true when handled.
+  function w4HandleAct(act, btn) {
+    switch (act) {
+      case 'sc-menu':
+        if (plMenuOpener === btn) plCloseMenu(true);
+        else plOpenMenu(btn, 'Score actions', scMenuHtml());
+        return true;
+      case 'sc-today':
+        state.scoreDate = todayIso();
+        renderScoreView();
+        document.querySelector('#view-score [data-act="sc-menu"]')?.focus({ preventScroll: true });
+        return true;
+      case 'sc-reset-ask':
+        scOpenResetConfirm(btn.getAttribute('data-date') || state.scoreDate || todayIso());
+        return true;
+      case 'sc-reset-confirm': {
+        const iso = btn.getAttribute('data-date') || state.scoreDate || todayIso();
+        // Same record shape the previous Reset button wrote.
+        state.dailyScores[iso] = { date: iso, dos: {}, donts: {}, updatedAt: Date.now() };
+        saveLocalState();
+        closeActiveSheet();
+        renderAll();
+        syncAll().catch(() => {});
+        showToast(`Reset ${iso === todayIso() ? 'today' : plShortDate(iso)} to the 50% start`);
+        return true;
+      }
+      case 'pr-row': {
+        const pid = btn.getAttribute('data-prayer-row') || '';
+        state.w4Open = state.w4Open || {};
+        state.w4Open[`pr-row-${pid}`] = !state.w4Open[`pr-row-${pid}`];
+        renderPrayersView();
+        return true;
+      }
+      default:
+        return false;
+    }
   }
 
   /* ============================================================================
      TAB 5: PRAYING TIMES (SHIA JA'FARI: FAJR, DOHOR, MAGHRIB + GPS & 7-DAY TABLE)
      ============================================================================ */
+  const PR_ANCHOR_AR = { sunrise: 'الشروق', sunset: 'الغروب', midnight: 'منتصف الليل' };
+
+  // Arabic words and numbers each get their own element so mixed notes read correctly in both directions.
+  function prBidiHtml(text) {
+    return String(text || '')
+      .split(/([؀-ۿ](?:[؀-ۿ\s]*[؀-ۿ])?|\d[\d:.°]*)/)
+      .map((part) => {
+        if (!part) return '';
+        if (/^[؀-ۿ]/.test(part)) return `<span class="pr-ar" lang="ar" dir="rtl">${esc(part)}</span>`;
+        if (/^\d/.test(part)) return `<span class="tabular" dir="ltr">${esc(part)}</span>`;
+        return esc(part);
+      })
+      .join('');
+  }
+
+  function prDeviceState() {
+    const perm = typeof Notification === 'undefined' ? 'unsupported' : Notification.permission;
+    const armed = isThisDevicePushEnabled();
+    if (perm === 'denied') {
+      return {
+        tone: 'urgent',
+        armed,
+        text: 'Blocked in browser settings',
+        help: 'Allow notifications for Planner in the browser or system settings, then enable this device again.'
+      };
+    }
+    if (armed) return { tone: 'ready', armed, text: 'This device receives alerts', help: '' };
+    if (perm === 'unsupported') return { tone: 'hold', armed, text: 'This browser cannot receive alerts', help: 'Open Planner from the Home Screen app to receive alerts.' };
+    return { tone: 'hold', armed, text: 'Not set up on this device', help: 'Your alert choices are saved, but this device will not ring until it is enabled.' };
+  }
+
   function buildPrayerDashboardHtml(now = Date.now()) {
     const cfg = normalizePrayerConfig(state.prayerConfig);
     const status = getNextShiaPrayerStatus(now);
@@ -9937,38 +10163,52 @@
     const nxt = status.nextPrayer;
     const cd = nxt ? formatCountdown(nxt.epochMs, now) : '';
     const activeSubsCount = getAllActivePushSubscriptions().length;
+    const dev = prDeviceState();
+    const preOptions = [0, 5, 10, 15, 20];
+    const preTxt = (m) => (m > 0 ? `${m} min before` : 'At prayer time');
+    let localTime = plClock(now);
+    try {
+      localTime = new Intl.DateTimeFormat('en-GB', { hour: '2-digit', minute: '2-digit', hourCycle: 'h23', timeZone: cfg.timeZone }).format(now);
+    } catch {}
 
     const slots = today.prayers;
-    const cardsHtml = slots
+    const nextSlot = nxt ? slots.find((p) => p.id === nxt.id) : null;
+    const nextOn = Boolean(nxt) && cfg.enabled && (nextSlot ? nextSlot.enabled !== false : true);
+    const heroAlert = !cfg.enabled
+      ? { tone: 'hold', icon: 'bell-off', text: 'Prayer alerts paused' }
+      : nextOn
+        ? { tone: 'ready', icon: 'bell', text: `Alert on, ${preTxt(cfg.preRemindMin).toLowerCase()}` }
+        : { tone: 'hold', icon: 'bell-off', text: `${nxt ? nxt.label : 'This prayer'} alert muted` };
+
+    const rowsHtml = slots
       .map((p) => {
         const isNext = nxt && nxt.id === p.id && !nxt.isTomorrow;
-        const pEnabled = cfg.enabled && p.enabled;
+        const on = cfg.enabled && p.enabled;
+        const open = w4IsOpen(`pr-row-${p.id}`);
         const adj = Number(p.offsetMin || 0);
-        const adjSign = adj > 0 ? `+${adj}m` : `${adj}m`;
+        const adjTxt = adj === 0 ? 'No adjustment' : `${adj > 0 ? '+' : '-'}${Math.abs(adj)} min`;
         return `
-          <div class="prayer-detail-card ${isNext ? 'is-next' : ''}">
-            <div style="display:flex;justify-content:space-between;align-items:flex-start;gap:6px">
-              <div>
-                <div style="font-size:13.5px;font-weight:800">${p.icon} ${esc(p.label)}</div>
-                <div style="font-size:12px;color:var(--brass-bright);font-weight:700">${esc(p.arabic)}</div>
-              </div>
-              <button
-                type="button"
-                class="mini-chip ${pEnabled ? 'active' : ''}"
-                data-prayer-toggle="${p.id}"
-                title="Toggle notifications for ${esc(p.label)}"
-              >${pEnabled ? '🔔 On' : '🔕 Muted'}</button>
+          <div class="pr-row${isNext ? ' is-next' : ''}${open ? ' is-open' : ''}" data-prayer-id="${esc(p.id)}">
+            <div class="pr-line">
+              <button type="button" class="pr-main" data-act="pr-row" data-prayer-row="${esc(p.id)}" aria-expanded="${open}" aria-controls="pr-detail-${esc(p.id)}">
+                <span class="pr-name">${esc(p.label)}${isNext ? '<span class="pr-tag">Next</span>' : ''}</span>
+                <span class="pr-ar" lang="ar" dir="rtl">${esc(p.arabic)}</span>
+                <span class="pr-time tabular" dir="ltr">${esc(p.time24)}</span>
+                ${plIcon('chevron', 'pr-chev')}
+              </button>
+              <button type="button" class="pr-alert${on ? ' is-on' : ''}" data-prayer-toggle="${esc(p.id)}" aria-pressed="${on}" aria-label="${esc(p.label)} alert">${plIcon(on ? 'bell' : 'bell-off')}<span>${on ? 'On' : 'Muted'}</span></button>
             </div>
-
-            <div class="prayer-detail-time tabular">${esc(p.time24)}</div>
-            <div style="font-size:10.5px;color:var(--text-secondary)">${esc(p.time12)} · Window until ${esc(p.windowEnd24)}</div>
-            <div style="font-size:10px;color:var(--text-muted)">${esc(p.windowNote)}</div>
-
-            <div class="prayer-adj-row">
-              <span style="color:var(--text-muted)">Offset: <strong class="tabular">${adjSign}</strong></span>
-              <div style="display:flex;gap:4px">
-                <button type="button" class="prayer-adj-btn" data-prayer-adj="${p.id}:-1" title="-1 minute">-1m</button>
-                <button type="button" class="prayer-adj-btn" data-prayer-adj="${p.id}:1" title="+1 minute">+1m</button>
+            <div class="pr-detail" id="pr-detail-${esc(p.id)}"${open ? '' : ' hidden'}>
+              <dl class="pl-evidence">
+                <div><dt>Time</dt><dd class="tabular" dir="ltr">${esc(p.time24)} · ${esc(p.time12)}</dd></div>
+                <div><dt>Window</dt><dd class="tabular">Until <span dir="ltr">${esc(p.windowEnd24)}</span></dd></div>
+              </dl>
+              ${p.windowNote ? `<p class="pl-quiet">${prBidiHtml(p.windowNote)}</p>` : ''}
+              <div class="pr-offset" role="group" aria-label="${esc(p.label)} time adjustment">
+                <span class="pr-offset-k">Adjust time</span>
+                <button type="button" class="pl-btn secondary sm" data-prayer-adj="${esc(p.id)}:-1" aria-label="${esc(p.label)} 1 minute earlier">-1 min</button>
+                <output class="pr-offset-v tabular" aria-live="polite">${esc(adjTxt)}</output>
+                <button type="button" class="pl-btn secondary sm" data-prayer-adj="${esc(p.id)}:1" aria-label="${esc(p.label)} 1 minute later">+1 min</button>
               </div>
             </div>
           </div>
@@ -9976,27 +10216,13 @@
       })
       .join('');
 
-    // Build 7-day Shia timetable to show day-of-year progression
     const weekRows = [];
     const baseIso = todayIso();
     for (let i = 0; i < 7; i++) {
       const iso = shiftIsoDate(baseIso, i);
       const sch = computeShiaPrayerTimesForDate(iso, cfg);
-      const [yy, mm, dd] = iso.split('-').map(Number);
-      const dObj = new Date(yy, mm - 1, dd, 12, 0, 0);
-      const dayLabel =
-        i === 0
-          ? 'Today'
-          : i === 1
-            ? 'Tomorrow'
-            : dObj.toLocaleDateString('en-US', {
-                weekday: 'short',
-                month: 'short',
-                day: 'numeric'
-              });
       weekRows.push({
-        dayLabel,
-        dateIso: sch.isoDate,
+        dayLabel: i === 0 ? 'Today' : i === 1 ? 'Tomorrow' : plShortDate(iso),
         dayOfYear: sch.dayOfYear,
         decl: sch.declinationDeg,
         fajr: sch.fajr.time24,
@@ -10007,144 +10233,72 @@
         isToday: i === 0
       });
     }
-
-    const preOptions = [0, 5, 10, 15, 20];
+    const th = (en, ar, cls = '') => `<th scope="col"${cls ? ` class="${cls}"` : ''}><span class="pr-th-en">${en}</span>${ar ? `<span class="pr-th-ar" lang="ar" dir="rtl">${ar}</span>` : ''}</th>`;
+    const method = SHIA_METHODS.find((m) => m.id === cfg.method) || SHIA_METHODS[0];
 
     return `
-      <div class="prayer-sheet-hero">
-        <div style="display:flex;justify-content:space-between;align-items:flex-start;gap:10px;flex-wrap:wrap;width:100%">
-          <div>
-            <div style="font-size:11px;font-weight:800;color:var(--brass-bright);text-transform:uppercase;letter-spacing:0.06em">
-              🕌 Next Shia Prayer · ${esc(today.locationName)}
-            </div>
-            <div style="font-size:20px;font-weight:800;margin-top:2px">
-              ${
-                nxt
-                  ? `${nxt.icon} ${esc(nxt.label)} — ${esc(nxt.arabic)} at <span class="tabular" style="color:var(--emerald)">${esc(nxt.time24)}</span>${
-                      nxt.isTomorrow ? ` <span style="font-size:12px;font-weight:600;color:var(--text-secondary)">(Tomorrow)</span>` : ''
-                    }`
-                  : 'Calculating…'
-              }
-            </div>
-            <div style="font-size:12px;color:var(--text-secondary);margin-top:2px">
-              ⏳ Countdown: <strong class="tabular" style="color:var(--text-primary)">in ${esc(cd)}</strong>
-              · Sunrise <span class="tabular">${esc(today.sunrise.time24)}</span>
-              · Sunset <span class="tabular">${esc(today.sunset.time24)}</span>
-              · Midnight <span class="tabular">${esc(today.midnight.time24)}</span>
-            </div>
-          </div>
-
-          <div style="display:flex;gap:6px;flex-wrap:wrap">
-            <button type="button" class="mini-chip ${cfg.enabled ? 'active' : ''}" id="btn-prayer-master-toggle">
-              ${cfg.enabled ? '🔔 Master Alerts: ON' : '🔕 Master Alerts: OFF'}
-            </button>
-            <button type="button" class="mini-chip ${cfg.chime ? 'active' : ''}" id="btn-prayer-sound-toggle">
-              ${cfg.chime ? '🔊 Chime: ON' : '🔇 Chime: OFF'}
-            </button>
-          </div>
-        </div>
-
-        <div style="display:flex;gap:8px;flex-wrap:wrap;font-size:11px;color:var(--text-muted);padding-top:4px;border-top:1px solid var(--border-subtle);width:100%">
-          <span>📅 Date: <strong class="tabular">${esc(today.isoDate)}</strong> (Day <strong>#${today.dayOfYear}/${today.daysInYear}</strong>)</span>
-          <span>☀️ Solar Declination δ: <strong class="tabular">${today.declinationDeg >= 0 ? '+' : ''}${today.declinationDeg}°</strong></span>
-          <span>⏱️ Equation of Time: <strong class="tabular">${today.eqtMinutes >= 0 ? '+' : ''}${today.eqtMinutes}m</strong></span>
-          <span>📱 Push Devices Armed: <strong style="color:var(--emerald)">${activeSubsCount}</strong></span>
+      <div class="tk-head pr-head">
+        <div class="tk-head-copy">
+          <h1 class="pl-date-title tk-title">Prayers</h1>
+          <p class="tk-sub">${esc(today.locationName)} · ${esc(plShortDate(today.isoDate))} · <span class="tabular" dir="ltr">${esc(localTime)}</span> local</p>
         </div>
       </div>
 
-      <div class="prayer-cards-grid">
-        ${cardsHtml}
-      </div>
-
-      <div class="prayer-loc-box">
-        <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap">
-          <div>
-            <div style="font-size:12.5px;font-weight:800">📍 Location, GPS &amp; Push Delivery</div>
-            <div style="font-size:11px;color:var(--text-muted)">
-              Active: <strong>${esc(cfg.locationName)}</strong> (<span class="tabular">${cfg.lat.toFixed(4)}°, ${cfg.lng.toFixed(4)}°</span> · ${esc(cfg.timeZone)})
-            </div>
-          </div>
-          <div style="display:flex;gap:6px;flex-wrap:wrap">
-            <button type="button" class="t-act-btn primary" id="btn-prayer-gps">📍 Auto-Detect GPS</button>
-            <button type="button" class="t-act-btn wa" id="btn-prayer-test-push">📲 Send Test Prayer Push</button>
-            <button type="button" class="t-act-btn" id="btn-prayer-sub-device">🔔 Enable This Device</button>
-          </div>
+      <section class="pr-hero" aria-labelledby="pr-next-k">
+        <p class="sc-k" id="pr-next-k">Next prayer${nxt && nxt.isTomorrow ? ', tomorrow' : ''}</p>
+        ${
+          nxt
+            ? `<p class="pr-next">
+                <span class="pr-next-name">${esc(nxt.label)}</span>
+                <span class="pr-ar pr-next-ar" lang="ar" dir="rtl">${esc(nxt.arabic)}</span>
+                <span class="pr-next-time tabular" dir="ltr">${esc(nxt.time24)}</span>
+              </p>
+              <p class="pr-cd tabular">In ${esc(cd)}</p>`
+            : '<p class="pr-next"><span class="pr-next-name">Calculating</span></p>'
+        }
+        <div class="pr-states">
+          <span class="pr-state tone-${heroAlert.tone}">${plIcon(heroAlert.icon, 'sm')}<span>${esc(heroAlert.text)}</span></span>
+          <span class="pr-state tone-${dev.tone}">${plIcon('device', 'sm')}<span>${esc(dev.text)}</span></span>
         </div>
+      </section>
 
-        <div style="font-size:11px;color:var(--text-secondary);font-weight:700">Quick City Presets:</div>
-        <div class="horiz-pill-strip" style="flex-wrap:wrap">
-          ${PRAYER_LOCATION_PRESETS.map((p) => {
-            const isMatch = Math.abs(p.lat - cfg.lat) < 0.03 && Math.abs(p.lng - cfg.lng) < 0.03;
-            return `
-              <button type="button" class="mini-chip ${isMatch ? 'active' : ''}" data-prayer-preset="${p.id}">
-                ${esc(p.short)}
-              </button>
-            `;
-          }).join('')}
-        </div>
+      <section class="pl-sec pr-today" aria-labelledby="pr-today-h">
+        <div class="pl-sec-head"><h2 id="pr-today-h">Today</h2><span class="pl-sec-meta">Tap a prayer for its window and adjustment</span></div>
+        <div class="pl-rows pr-rows">${rowsHtml}</div>
+        <p class="pr-anchors">
+          <span>Sunrise <span class="pr-ar" lang="ar" dir="rtl">${PR_ANCHOR_AR.sunrise}</span> <span class="tabular" dir="ltr">${esc(today.sunrise.time24)}</span></span>
+          <span>Sunset <span class="pr-ar" lang="ar" dir="rtl">${PR_ANCHOR_AR.sunset}</span> <span class="tabular" dir="ltr">${esc(today.sunset.time24)}</span></span>
+          <span>Midnight <span class="pr-ar" lang="ar" dir="rtl">${PR_ANCHOR_AR.midnight}</span> <span class="tabular" dir="ltr">${esc(today.midnight.time24)}</span></span>
+        </p>
+      </section>
 
-        <form id="prayer-custom-loc-form" class="prayer-loc-form-grid">
-          <input type="text" id="prayer-loc-label" class="np-input" value="${esc(cfg.locationName)}" placeholder="City / Label">
-          <input type="number" step="0.0001" id="prayer-loc-lat" class="np-input" value="${cfg.lat}" placeholder="Lat" required>
-          <input type="number" step="0.0001" id="prayer-loc-lng" class="np-input" value="${cfg.lng}" placeholder="Lng" required>
-          <input type="text" id="prayer-loc-tz" class="np-input" value="${esc(cfg.timeZone)}" placeholder="Timezone (e.g. Asia/Beirut)" required>
-          <button type="submit" class="capture-submit-btn">Save</button>
-        </form>
-
-        <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;padding-top:4px;border-top:1px solid var(--border-subtle)">
-          <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap">
-            <span style="font-size:11px;font-weight:700;color:var(--text-secondary)">Shia Angle Method:</span>
-            ${SHIA_METHODS.map(
-              (m) => `
-              <button type="button" class="mini-chip ${cfg.method === m.id ? 'active' : ''}" data-prayer-method="${m.id}" title="${esc(m.label)}">
-                ${esc(m.short)}
-              </button>
-            `
-            ).join('')}
-          </div>
-
-          <div style="display:flex;align-items:center;gap:5px;flex-wrap:wrap">
-            <span style="font-size:11px;font-weight:700;color:var(--text-secondary)">Pre-Reminder:</span>
-            ${preOptions
-              .map(
-                (mins) => `
-              <button type="button" class="mini-chip ${cfg.preRemindMin === mins ? 'active' : ''}" data-prayer-pre="${mins}">
-                ${mins === 0 ? 'Exact Only' : `${mins}m before`}
-              </button>
-            `
-              )
-              .join('')}
-          </div>
-        </div>
-      </div>
-
-      <div class="prayer-loc-box" style="margin-bottom:16px">
-        <div style="font-size:12px;font-weight:800">📅 7-Day Shia Prayer Schedule (Day-of-Year Solar Progression)</div>
-        <div style="overflow-x:auto">
-          <table class="prayer-week-table">
+      <section class="pl-sec pr-week" aria-labelledby="pr-week-h">
+        <div class="pl-sec-head"><h2 id="pr-week-h">Next 7 days</h2><span class="pl-sec-meta">${esc(method.short)}</span></div>
+        <div class="pr-table-wrap" role="region" aria-labelledby="pr-week-h" tabindex="0">
+          <table class="pr-table">
             <thead>
               <tr>
-                <th>Day</th>
-                <th>Day #</th>
-                <th>🌅 Fajr</th>
-                <th>🌄 Sunrise</th>
-                <th>☀️ Dohor</th>
-                <th>🌇 Sunset</th>
-                <th>🌙 Maghrib</th>
+                ${th('Day', '')}
+                ${th('Day #', '', 'pr-doy')}
+                ${th('Fajr', 'الفجر')}
+                ${th('Sunrise', 'الشروق', 'is-anchor')}
+                ${th('Dohor', 'الظهر')}
+                ${th('Sunset', 'الغروب', 'is-anchor')}
+                ${th('Maghrib', 'المغرب')}
               </tr>
             </thead>
             <tbody>
               ${weekRows
                 .map(
                   (r) => `
-                <tr class="${r.isToday ? 'today-row' : ''}">
-                  <td>${esc(r.dayLabel)}</td>
-                  <td class="tabular">#${r.dayOfYear} (${r.decl >= 0 ? '+' : ''}${r.decl}°)</td>
-                  <td class="tabular" style="color:var(--emerald)">${esc(r.fajr)}</td>
-                  <td class="tabular" style="color:var(--text-muted)">${esc(r.sunrise)}</td>
-                  <td class="tabular" style="color:var(--brass-bright)">${esc(r.dohor)}</td>
-                  <td class="tabular" style="color:var(--text-muted)">${esc(r.sunset)}</td>
-                  <td class="tabular" style="color:var(--emerald)">${esc(r.maghrib)}</td>
+                <tr class="${r.isToday ? 'is-today' : ''}">
+                  <th scope="row">${esc(r.dayLabel)}</th>
+                  <td class="tabular pr-doy">${r.dayOfYear} <span class="pr-decl">(${r.decl >= 0 ? '+' : ''}${r.decl}°)</span></td>
+                  <td class="tabular" dir="ltr">${esc(r.fajr)}</td>
+                  <td class="tabular is-anchor" dir="ltr">${esc(r.sunrise)}</td>
+                  <td class="tabular" dir="ltr">${esc(r.dohor)}</td>
+                  <td class="tabular is-anchor" dir="ltr">${esc(r.sunset)}</td>
+                  <td class="tabular" dir="ltr">${esc(r.maghrib)}</td>
                 </tr>
               `
                 )
@@ -10152,14 +10306,102 @@
             </tbody>
           </table>
         </div>
-      </div>
+      </section>
+
+      <details class="pl-drawer pr-drawer" data-w4-drawer="pr-alerts"${w4IsOpen('pr-alerts') ? ' open' : ''}>
+        <summary><span class="pr-sum"><span>Alert settings</span><span class="pr-sum-meta">${cfg.enabled ? `On · ${esc(preTxt(cfg.preRemindMin))}` : 'Paused'} · ${esc(dev.armed ? 'This device ready' : 'This device not set up')}</span></span>${plIcon('chevron', 'pl-drawer-chev')}</summary>
+        <div class="pr-set">
+          <p class="pr-set-note">Preferences apply to all your devices. A device rings only once it is enabled below.</p>
+          <div class="pr-set-row">
+            <div class="pr-set-copy"><span class="pr-set-name" id="pr-master-k">Prayer alerts</span><span class="pr-set-sub">Fajr, Dohor and Maghrib, using each prayer's own setting</span></div>
+            <button type="button" class="pr-switch${cfg.enabled ? ' is-on' : ''}" id="btn-prayer-master-toggle" role="switch" aria-checked="${cfg.enabled}" aria-labelledby="pr-master-k"><span class="pr-switch-track" aria-hidden="true"><i></i></span><span class="pr-switch-txt">${cfg.enabled ? 'On' : 'Off'}</span></button>
+          </div>
+          <div class="pr-set-row">
+            <div class="pr-set-copy"><span class="pr-set-name" id="pr-chime-k">Chime</span><span class="pr-set-sub">Plays in Planner while it is open</span></div>
+            <button type="button" class="pr-switch${cfg.chime ? ' is-on' : ''}" id="btn-prayer-sound-toggle" role="switch" aria-checked="${Boolean(cfg.chime)}" aria-labelledby="pr-chime-k"><span class="pr-switch-track" aria-hidden="true"><i></i></span><span class="pr-switch-txt">${cfg.chime ? 'On' : 'Off'}</span></button>
+          </div>
+          <div class="pr-set-block">
+            <span class="pr-set-name" id="pr-pre-k">Remind me</span>
+            <div class="pr-chips" role="group" aria-labelledby="pr-pre-k">
+              ${preOptions
+                .map((m) => {
+                  const on = cfg.preRemindMin === m;
+                  return `<button type="button" class="pl-chip pr-chip${on ? ' is-on' : ''}" data-prayer-pre="${m}" aria-pressed="${on}">${on ? plIcon('check', 'sm') : ''}${esc(preTxt(m))}</button>`;
+                })
+                .join('')}
+            </div>
+          </div>
+          <div class="pr-device tone-${dev.tone}">
+            <span class="pr-set-name">This device</span>
+            <p class="pr-device-state">${plIcon('device', 'sm')}<span>${esc(dev.text)}</span></p>
+            ${dev.help ? `<p class="pr-set-sub">${esc(dev.help)}</p>` : ''}
+            <p class="pr-set-sub tabular">${activeSubsCount} device${activeSubsCount === 1 ? '' : 's'} set up for alerts in total</p>
+            <div class="pr-acts">
+              <button type="button" class="pl-btn ${dev.armed ? 'secondary' : 'primary'} sm" id="btn-prayer-sub-device">${dev.armed ? 'Refresh this device' : 'Enable on this device'}</button>
+              <button type="button" class="pl-btn secondary sm" id="btn-prayer-test-push">Send test alert</button>
+            </div>
+          </div>
+        </div>
+      </details>
+
+      <details class="pl-drawer pr-drawer" data-w4-drawer="pr-location"${w4IsOpen('pr-location') ? ' open' : ''}>
+        <summary><span class="pr-sum"><span>Location and calculation</span><span class="pr-sum-meta">${esc(cfg.locationName)} · ${esc(method.short)}</span></span>${plIcon('chevron', 'pl-drawer-chev')}</summary>
+        <div class="pr-set">
+          <div class="pr-set-block">
+            <span class="pr-set-name">Location</span>
+            <p class="pr-set-sub"><strong>${esc(cfg.locationName)}</strong> · <span class="tabular" dir="ltr">${cfg.lat.toFixed(4)}°, ${cfg.lng.toFixed(4)}°</span> · ${esc(cfg.timeZone)}</p>
+            <div class="pr-acts"><button type="button" class="pl-btn secondary sm" id="btn-prayer-gps">${plIcon('pin', 'sm')}<span>Use my location</span></button></div>
+          </div>
+          <div class="pr-set-block">
+            <span class="pr-set-name" id="pr-city-k">Cities</span>
+            <div class="pr-chips" role="group" aria-labelledby="pr-city-k">
+              ${PRAYER_LOCATION_PRESETS.map((p) => {
+                const on = Math.abs(p.lat - cfg.lat) < 0.03 && Math.abs(p.lng - cfg.lng) < 0.03;
+                return `<button type="button" class="pl-chip pr-chip${on ? ' is-on' : ''}" data-prayer-preset="${p.id}" aria-pressed="${on}">${on ? plIcon('check', 'sm') : ''}${esc(p.label)}</button>`;
+              }).join('')}
+            </div>
+          </div>
+          <form id="prayer-custom-loc-form" class="pr-loc-form" aria-labelledby="pr-custom-k">
+            <span class="pr-set-name" id="pr-custom-k">Custom location</span>
+            <div class="pr-loc-grid">
+              <label class="pl-field"><span class="pl-field-label">Name</span><input type="text" id="prayer-loc-label" class="pl-input" value="${esc(cfg.locationName)}" placeholder="City or label"></label>
+              <label class="pl-field"><span class="pl-field-label">Latitude</span><input type="number" step="0.0001" id="prayer-loc-lat" class="pl-input tabular" value="${cfg.lat}" required inputmode="decimal" dir="ltr"></label>
+              <label class="pl-field"><span class="pl-field-label">Longitude</span><input type="number" step="0.0001" id="prayer-loc-lng" class="pl-input tabular" value="${cfg.lng}" required inputmode="decimal" dir="ltr"></label>
+              <label class="pl-field"><span class="pl-field-label">Time zone</span><input type="text" id="prayer-loc-tz" class="pl-input" value="${esc(cfg.timeZone)}" placeholder="Asia/Beirut" required dir="ltr"></label>
+            </div>
+            <div class="pr-acts"><button type="submit" class="pl-btn primary sm">Save location</button></div>
+          </form>
+          <div class="pr-set-block">
+            <span class="pr-set-name" id="pr-method-k">Calculation method</span>
+            <div class="pr-chips" role="group" aria-labelledby="pr-method-k">
+              ${SHIA_METHODS.map((m) => {
+                const on = cfg.method === m.id;
+                return `<button type="button" class="pl-chip pr-chip${on ? ' is-on' : ''}" data-prayer-method="${m.id}" aria-pressed="${on}">${on ? plIcon('check', 'sm') : ''}${esc(m.short)}</button>`;
+              }).join('')}
+            </div>
+            <p class="pr-set-sub">${esc(method.label.replace(/\s+—\s+/g, ', '))}</p>
+          </div>
+          <div class="pr-set-block">
+            <span class="pr-set-name">Diagnostics</span>
+            <dl class="pl-evidence">
+              <div><dt>Date</dt><dd class="tabular" dir="ltr">${esc(today.isoDate)}</dd></div>
+              <div><dt>Day of year</dt><dd class="tabular">${today.dayOfYear} of ${today.daysInYear}</dd></div>
+              <div><dt>Solar declination</dt><dd class="tabular" dir="ltr">${today.declinationDeg >= 0 ? '+' : ''}${today.declinationDeg}°</dd></div>
+              <div><dt>Equation of time</dt><dd class="tabular" dir="ltr">${today.eqtMinutes >= 0 ? '+' : ''}${today.eqtMinutes} min</dd></div>
+              <div><dt>Devices set up</dt><dd class="tabular">${activeSubsCount}</dd></div>
+            </dl>
+          </div>
+        </div>
+      </details>
     `;
   }
 
   function renderPrayersView() {
     const root = document.getElementById('view-prayers');
     if (!root) return;
+    const focusKey = w4FocusKey(root);
     root.innerHTML = buildPrayerDashboardHtml(Date.now());
+    w4Refocus(root, focusKey);
   }
 
   function openPrayerSheet() {
@@ -10632,6 +10874,7 @@
     state.wbDraft = null;
     state.dlShare = null; // closing a preview (Cancel, Escape, Back, backdrop) records nothing
     state.dlDigest = null;
+    state.ecDraft = null; // leaving Evening Close discards its draft
     document.getElementById('sheet-dialog')?.removeAttribute('data-sheet-kind');
     if (
       state.openSheetKind === 'notifications' &&
@@ -11775,41 +12018,46 @@
     );
   }
 
-  function renderEveningCloseSheetBody() {
-    const titleWrap = document.getElementById('sheet-title-wrap');
-    const body = document.getElementById('sheet-body');
-    if (!titleWrap || !body) return;
+  // Evening Close choices are a draft held in memory only. Nothing moves until "Close the day".
+  // Escape, Not now, closing the sheet or reloading the page discard the draft.
+  function ecDraft(today = todayIso()) {
+    if (!state.ecDraft || state.ecDraft.day !== today) state.ecDraft = { day: today, choices: {}, seen: {}, committing: false };
+    return state.ecDraft;
+  }
 
-    const now = Date.now();
-    const today = todayIso();
-    const tomorrow = shiftIsoDate(today, 1);
-    const prefs = normalizeNotifPrefs(state.notifPrefs);
-    const pCfg = normalizePrayerConfig(state.prayerConfig);
-    const pToday = computeShiaPrayerTimesForDate(today, pCfg);
-    const maghribOffset = Number(prefs.eveningMaghribOffsetMin || 30);
-    const maghribTriggerTs = Number(pToday?.maghrib?.epochMs || 0)
-      ? Number(pToday.maghrib.epochMs) + maghribOffset * 60000
-      : 0;
-    const maghribTargetTime = maghribTriggerTs
-      ? new Date(maghribTriggerTs).toTimeString().slice(0, 5)
-      : `${String(prefs.eveningHour).padStart(2, '0')}:00`;
+  function ecStoredPinned(r, tomorrow) {
+    return Boolean(r && !r.deleted && !r.completed && r.isFocusOutcome && (r.planDate === tomorrow || r.horizon === 'tomorrow'));
+  }
 
-    const rec = getDayRecord(today, false);
-    const sc = computeDayScore(today);
-    const closedTimeStr = rec.closedAt
-      ? new Date(rec.closedAt).toTimeString().slice(0, 5)
-      : '';
+  // What the plan will be after the close, given the draft.
+  function ecIsPinned(r, tomorrow, d) {
+    const c = d.choices[r.id];
+    if (c === 'tomorrow') return true;
+    if (c === 'week' || c === 'unpin') return false;
+    return ecStoredPinned(r, tomorrow);
+  }
 
-    const completedTodayCount = state.reminders.filter((r) => {
-      if (r.deleted || !r.completed) return false;
-      const doneIso = epochToIsoLocal(r.completedAt || r.updatedAt || 0);
-      return doneIso === today || r.planDate === today;
-    }).length;
+  function ecPinnedCount(tomorrow, d) {
+    return state.reminders.filter((r) => r && !r.deleted && !r.completed && ecIsPinned(r, tomorrow, d)).length;
+  }
 
-    const pinnedTomorrow = getTomorrowPinnedOutcomes(tomorrow);
-    const pinnedIds = new Set(pinnedTomorrow.map((r) => r.id));
+  // Tomorrow's planned minutes as they will be after the close.
+  function ecTomorrowLoad(model, tomorrow, d) {
+    const onTomorrow = new Set(plItemsOn(tomorrow, model).map((r) => r.id));
+    let mins = plLoadOn(tomorrow, model);
+    for (const [id, c] of Object.entries(d.choices)) {
+      const r = state.reminders.find((x) => x.id === id);
+      if (!r) continue;
+      const est = Number(r.estMin || 20);
+      if (c === 'tomorrow' && !onTomorrow.has(id)) mins += est;
+      if (c === 'week' && onTomorrow.has(id)) mins -= est;
+    }
+    return Math.max(0, mins);
+  }
 
-    const tmrwCandidates = state.reminders
+  function ecCandidates(now, today, tomorrow, d) {
+    const pinnedIds = new Set(getTomorrowPinnedOutcomes(tomorrow).map((r) => r.id));
+    return state.reminders
       .filter((r) => {
         if (r.deleted || r.completed) return false;
         const h = r.horizon || '';
@@ -11819,7 +12067,8 @@
           r.planDate === today ||
           h === 'today' ||
           isCarriedOverItem(r, now) ||
-          pinnedIds.has(r.id)
+          pinnedIds.has(r.id) ||
+          Boolean(d.choices[r.id])
         );
       })
       .sort((a, b) => {
@@ -11835,156 +12084,287 @@
         return Number(b.updatedAt || b.createdAt || 0) - Number(a.updatedAt || a.createdAt || 0);
       })
       .slice(0, 10);
+  }
 
+  function ecDraftSummary(d) {
+    const counts = { tomorrow: 0, week: 0, unpin: 0 };
+    for (const c of Object.values(d.choices)) if (counts[c] !== undefined) counts[c] += 1;
+    const parts = [];
+    if (counts.tomorrow) parts.push(`${counts.tomorrow} to tomorrow`);
+    if (counts.week) parts.push(`${counts.week} to the week`);
+    if (counts.unpin) parts.push(`${counts.unpin} unpinned`);
+    return parts;
+  }
+
+  function ecRemember(d, r) {
+    if (!(r.id in d.seen)) d.seen[r.id] = Number(r.updatedAt || 0);
+  }
+
+  function ecTogglePin(id) {
+    const today = todayIso();
+    const tomorrow = shiftIsoDate(today, 1);
+    const d = ecDraft(today);
+    const r = state.reminders.find((x) => x.id === id);
+    if (!r) return;
+    ecRemember(d, r);
+    if (ecIsPinned(r, tomorrow, d)) {
+      if (ecStoredPinned(r, tomorrow)) d.choices[id] = 'unpin';
+      else delete d.choices[id];
+    } else {
+      if (ecPinnedCount(tomorrow, d) >= 3) {
+        renderEveningCloseSheetBody();
+        showToast('Tomorrow already has 3 top outcomes. Unpin one first, or send this plan to the week.');
+        return;
+      }
+      if (ecStoredPinned(r, tomorrow)) delete d.choices[id];
+      else d.choices[id] = 'tomorrow';
+    }
+    renderEveningCloseSheetBody();
+  }
+
+  function ecToggleWeek(id) {
+    const d = ecDraft();
+    const r = state.reminders.find((x) => x.id === id);
+    if (!r) return;
+    ecRemember(d, r);
+    if (d.choices[id] === 'week') delete d.choices[id];
+    else d.choices[id] = 'week';
+    renderEveningCloseSheetBody();
+  }
+
+  // Applies the draft once, then records the close. A plan edited elsewhere after it was chosen is left
+  // alone, so the close never overwrites a newer change. The top-three rule is checked again here.
+  function ecCommit() {
+    if (state.openSheetKind !== 'evening_close') return;
+    const today = todayIso();
+    const tomorrow = shiftIsoDate(today, 1);
+    const d = state.ecDraft && state.ecDraft.day === today ? state.ecDraft : { choices: {}, seen: {}, committing: false };
+    if (d.committing) return;
+    d.committing = true;
+
+    const picked = [];
+    let skipped = 0;
+    for (const [id, c] of Object.entries(d.choices)) {
+      const r = state.reminders.find((x) => x.id === id);
+      if (!r || r.deleted || r.completed || (id in d.seen && Number(r.updatedAt || 0) !== d.seen[id])) {
+        skipped += 1;
+        continue;
+      }
+      picked.push([r, c]);
+    }
+    // Unpin and week moves first, so tomorrow pins see the freed places.
+    picked.sort((a, b) => Number(a[1] === 'tomorrow') - Number(b[1] === 'tomorrow'));
+    if (picked.length) plRecordUndo(picked.map(([r]) => r), 'Evening close');
+    const nowTs = Date.now();
+    const applied = [];
+    const done = { tomorrow: 0, week: 0, unpin: 0 };
+    for (const [r, c] of picked) {
+      if (c === 'tomorrow') {
+        if (getTomorrowPinnedOutcomes(tomorrow).filter((x) => x.id !== r.id).length >= 3) {
+          skipped += 1;
+          continue;
+        }
+        r.planDate = tomorrow;
+        r.horizon = 'tomorrow';
+        r.isFocusOutcome = true;
+      } else if (c === 'week') {
+        r.horizon = 'week';
+        r.planDate = shiftIsoDate(today, 3);
+        r.isFocusOutcome = false;
+      } else if (c === 'unpin') {
+        r.isFocusOutcome = false;
+      } else {
+        continue;
+      }
+      r.updatedAt = nowTs;
+      applied.push(r);
+      done[c] += 1;
+    }
+    if (applied.length) plStampUndo(applied);
+
+    const rec = getDayRecord(today, true);
+    rec.closedAt = nowTs;
+    rec.updatedAt = nowTs;
+    state.dailyScores[today] = normalizeDayScoreRecord(rec, today);
+    const sc = computeDayScore(today);
+    const pinnedCount = getTomorrowPinnedOutcomes(tomorrow).length;
+    markNotificationsChecked((n) => n && (n.openEveningClose || String(n.tag || '').startsWith('cmd-evening-')));
+    state.ecDraft = null;
+    saveLocalState();
+    closeActiveSheet();
+    renderAll();
+    syncAll().catch(() => {});
+
+    const parts = [];
+    if (done.tomorrow) parts.push(`${done.tomorrow} moved to tomorrow`);
+    if (done.week) parts.push(`${done.week} moved to the week`);
+    if (done.unpin) parts.push(`${done.unpin} unpinned`);
+    if (skipped) parts.push(`${skipped} skipped because ${skipped === 1 ? 'it' : 'they'} changed or the limit was reached`);
+    showToast(
+      `Day closed at ${sc.total}%. ${parts.length ? `${parts.join(', ')}.` : 'No plans moved.'} ${pinnedCount} of 3 top outcomes set for tomorrow.`,
+      { undo: applied.length > 0 }
+    );
+  }
+
+  function renderEveningCloseSheetBody() {
+    const titleWrap = document.getElementById('sheet-title-wrap');
+    const body = document.getElementById('sheet-body');
+    if (!titleWrap || !body) return;
+    const focusKey = w4FocusKey(body);
+    const keepScroll = body.scrollTop;
+
+    const now = Date.now();
+    const today = todayIso();
+    const tomorrow = shiftIsoDate(today, 1);
+    const weekIso = shiftIsoDate(today, 3);
+    const prefs = normalizeNotifPrefs(state.notifPrefs);
+    const pCfg = normalizePrayerConfig(state.prayerConfig);
+    const pToday = computeShiaPrayerTimesForDate(today, pCfg);
+    const maghribOffset = Number(prefs.eveningMaghribOffsetMin || 30);
+    const maghribTriggerTs = Number(pToday?.maghrib?.epochMs || 0)
+      ? Number(pToday.maghrib.epochMs) + maghribOffset * 60000
+      : 0;
+    const maghribTargetTime = maghribTriggerTs
+      ? new Date(maghribTriggerTs).toTimeString().slice(0, 5)
+      : `${String(prefs.eveningHour).padStart(2, '0')}:00`;
+
+    const rec = getDayRecord(today, false);
+    const sc = computeDayScore(today);
+    const closedTimeStr = rec.closedAt ? plClock(rec.closedAt) : '';
+
+    const completedTodayCount = state.reminders.filter((r) => {
+      if (r.deleted || !r.completed) return false;
+      const doneIso = epochToIsoLocal(r.completedAt || r.updatedAt || 0);
+      return doneIso === today || r.planDate === today;
+    }).length;
+    const model = plModel(now);
+    const openTodayCount = model.buckets.today.length;
+
+    const d = ecDraft(today);
+    const candidates = ecCandidates(now, today, tomorrow, d);
+    const pinnedAfter = ecPinnedCount(tomorrow, d);
+    const tmLoad = ecTomorrowLoad(model, tomorrow, d);
+    const tmPct = Math.min(100, Math.round((tmLoad / 240) * 100));
+    const draftParts = ecDraftSummary(d);
     const scheduleHours = [17, 18, 19, 20, 21, 22, 23];
 
     titleWrap.innerHTML = `
-      <div>
-        <strong style="font-size:15px">🌙 60-Second Evening Close (${esc(today)})</strong>
-        <div style="font-size:11px;color:var(--text-muted)">
-          Log today's 100% Discipline Score &amp; pin up to 3 Top Outcomes for tomorrow · ${completedTodayCount} completed today${
-            closedTimeStr ? ` · Closed at ${esc(closedTimeStr)}` : ''
-          }
-        </div>
+      <div class="pl-sheet-title">
+        <h2 class="pl-sheet-h" id="sheet-heading">Evening close</h2>
+        <p class="pl-sheet-sub">${esc(plShortDate(today))} · ${closedTimeStr ? `Closed at <span class="tabular">${esc(closedTimeStr)}</span>` : 'About a minute'}</p>
       </div>
     `;
 
-    body.innerHTML = `
-      <div class="ec-sheet-card">
-        <div class="ec-schedule-bar">
-          <div>
-            <div style="font-size:12.5px;font-weight:800;color:var(--brass-bright)">🔔 Evening Trigger Schedule</div>
-            <div style="font-size:11px;color:var(--text-muted)">
-              ${
-                prefs.eveningMode === 'fixed'
-                  ? `Fires at fixed ${String(prefs.eveningHour).padStart(2, '0')}:00 local time`
-                  : `Fires at Maghrib + ${maghribOffset}m (${esc(pToday?.maghrib?.time24 || 'sunset')}, triggers ${esc(maghribTargetTime)})`
-              }
+    const rowsHtml = candidates
+      .map((r) => {
+        const c = d.choices[r.id] || '';
+        const isPinned = ecIsPinned(r, tomorrow, d);
+        const inWeek = c === 'week';
+        const where =
+          c === 'tomorrow'
+            ? 'Moves to tomorrow as a top outcome'
+            : c === 'week'
+              ? `Moves to ${plShortDate(weekIso)}`
+              : c === 'unpin'
+                ? 'Unpinned when you close'
+                : isPinned
+                  ? 'Top outcome for tomorrow'
+                  : r.planDate === tomorrow || r.horizon === 'tomorrow'
+                    ? 'Tomorrow'
+                    : isCarriedOverItem(r, now)
+                      ? `Earlier, ${plShortDate(itemIsoDate(r)) || 'no date'}`
+                      : 'Today';
+        return `
+          <div class="ec-row${isPinned ? ' is-pinned' : ''}${inWeek ? ' is-week' : ''}${c ? ' is-changed' : ''}">
+            <div class="ec-row-copy">
+              <span class="ec-row-title">${esc(r.title)}</span>
+              <span class="ec-row-meta tabular">${esc(where)} · ${esc(plDur(r.estMin || 20))}</span>
+            </div>
+            <div class="ec-row-acts" role="group" aria-label="${esc(r.title)}">
+              <button type="button" class="ec-choice ec-pin-btn${isPinned ? ' active' : ''}" data-ec-pin-tmrw="${esc(r.id)}" aria-pressed="${isPinned}">${plIcon('star', 'sm')}<span>Tomorrow</span></button>
+              <button type="button" class="ec-choice ec-pin-btn${inWeek ? ' active' : ''}" data-ec-defer-week="${esc(r.id)}" aria-pressed="${inWeek}">${plIcon('calendar', 'sm')}<span>Week</span></button>
             </div>
           </div>
-          <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap">
-            <button type="button" class="mini-chip ${prefs.eveningMode !== 'fixed' ? 'active' : ''}" data-ec-mode="maghrib">🌙 Maghrib + ${maghribOffset}m</button>
-            <button type="button" class="mini-chip ${prefs.eveningMode === 'fixed' ? 'active' : ''}" data-ec-mode="fixed">🕒 Fixed</button>
+        `;
+      })
+      .join('');
+
+    body.innerHTML = `
+      <dl class="pl-evidence ec-summary">
+        <div><dt>Finished today</dt><dd class="tabular">${completedTodayCount}</dd></div>
+        <div><dt>Still open today</dt><dd class="tabular">${openTodayCount}</dd></div>
+        <div><dt>Score so far</dt><dd class="tabular">${sc.total}%</dd></div>
+      </dl>
+
+      <section class="ec-sec" aria-labelledby="ec-score-h">
+        <div class="pl-sec-head"><h3 id="ec-score-h">1. Check today's score</h3><span class="pl-sec-count tabular">${sc.total}%</span></div>
+        <p class="ec-score-line tabular">50% start, +${sc.doEarned}% from do's, ${sc.dontLost ? `-${sc.dontLost}%` : '0%'} from don'ts. Choices save as you tap.</p>
+        ${scHabitListsHtml(rec, 'data-ec-habit', 'ec', sc, false, 'h4')}
+      </section>
+
+      <section class="ec-sec" aria-labelledby="ec-plans-h">
+        <div class="pl-sec-head"><h3 id="ec-plans-h">2. Set up tomorrow</h3><span class="pl-sec-count tabular" id="ec-pin-count">${pinnedAfter} of 3 top outcomes</span></div>
+        <div class="ec-load">
+          <div class="ec-load-top"><span>${esc(plDayLabel(tomorrow))}, ${esc(plShortDate(tomorrow))}${draftParts.length ? ' after closing' : ''}</span><span class="tabular">${esc(plDur(tmLoad))} of 4h</span></div>
+          <div class="pl-load-bar${tmLoad > 240 ? ' is-over' : ''}" aria-hidden="true"><i style="width:${tmPct}%"></i></div>
+        </div>
+        <p class="pl-quiet">Choose up to 3 top outcomes for tomorrow, or send a plan to the week. Nothing moves until you close the day. Plans you skip stay where they are.</p>
+        ${candidates.length ? `<div class="pl-rows ec-rows">${rowsHtml}</div>` : '<p class="pl-quiet">Nothing is open for today or tomorrow.</p>'}
+      </section>
+
+      <section class="ec-sec" aria-labelledby="ec-time-h">
+        <div class="pl-sec-head"><h3 id="ec-time-h">Evening reminder</h3></div>
+        <div class="ec-schedule-bar">
+          <p class="pl-quiet">${
+            prefs.eveningMode === 'fixed'
+              ? `Reminds you at <span class="tabular">${String(prefs.eveningHour).padStart(2, '0')}:00</span> local time.`
+              : `Reminds you ${maghribOffset} min after Maghrib (<span class="tabular">${esc(pToday?.maghrib?.time24 || 'sunset')}</span>), at <span class="tabular">${esc(maghribTargetTime)}</span>.`
+          }</p>
+          <div class="pr-chips" role="group" aria-labelledby="ec-time-h">
+            <button type="button" class="pl-chip pr-chip${prefs.eveningMode !== 'fixed' ? ' is-on' : ''}" data-ec-mode="maghrib" aria-pressed="${prefs.eveningMode !== 'fixed'}">${prefs.eveningMode !== 'fixed' ? plIcon('check', 'sm') : ''}After Maghrib</button>
+            <button type="button" class="pl-chip pr-chip${prefs.eveningMode === 'fixed' ? ' is-on' : ''}" data-ec-mode="fixed" aria-pressed="${prefs.eveningMode === 'fixed'}">${prefs.eveningMode === 'fixed' ? plIcon('check', 'sm') : ''}Fixed time</button>
             ${
               prefs.eveningMode === 'fixed'
-                ? `<select id="ec-evening-hour-sel" class="ec-schedule-select" aria-label="Evening Close fixed hour">
+                ? `<label class="sr-only" for="ec-evening-hour-sel">Reminder time</label>
+                  <select id="ec-evening-hour-sel" class="pl-input ec-schedule-select tabular">
                     ${scheduleHours
-                      .map(
-                        (hr) =>
-                          `<option value="${hr}" ${Number(prefs.eveningHour) === hr ? 'selected' : ''}>${String(hr).padStart(2, '0')}:00</option>`
-                      )
+                      .map((hr) => `<option value="${hr}" ${Number(prefs.eveningHour) === hr ? 'selected' : ''}>${String(hr).padStart(2, '0')}:00</option>`)
                       .join('')}
                   </select>`
                 : ''
             }
           </div>
         </div>
-      </div>
+      </section>
 
-      <div class="ec-sheet-card" style="margin-top:10px">
-        <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap">
-          <div style="font-size:13px;font-weight:800">🛡️ Today's 100% Discipline Score</div>
-          <div class="tabular" style="font-size:16px;font-weight:900;color:${
-            sc.total >= 80 ? 'var(--emerald)' : sc.total >= 50 ? 'var(--brass-bright)' : 'var(--crimson)'
-          }">${sc.total}% <span style="font-size:11px;font-weight:600;color:var(--text-muted)">(50% + ${sc.doEarned}% Do - ${sc.dontLost}% Slip)</span></div>
+      <div class="pl-sheet-foot ec-foot">
+        <p class="pl-summary tabular">Logs <strong>${sc.total}%</strong> for ${esc(plShortDate(today))}. ${draftParts.length ? `On close: ${esc(draftParts.join(', '))}.` : 'No plans move.'}</p>
+        <button type="button" class="pl-btn primary block" data-ec-complete="1">${rec.closedAt ? 'Close the day again' : 'Close the day'}</button>
+        <div class="pl-foot-row">
+          <button type="button" class="pl-btn secondary" data-ec-open-score="1">Open score</button>
+          <button type="button" class="pl-btn secondary" data-act="sheet-cancel">Not now</button>
         </div>
-        <div class="score-two-col" style="margin-top:4px">
-          <div class="habit-col-box">
-            <div style="display:flex;justify-content:space-between;align-items:center;gap:6px;font-size:12px;font-weight:800;color:var(--emerald)">
-              <span>✅ 5 Daily Do's</span>
-              <span class="tabular">+${sc.doEarned}% / 50%</span>
-            </div>
-            ${DAILY_DOS.map((d) => {
-              const val = rec.dos?.[d.id] || 'none';
-              return `
-                <div class="habit-compact-row">
-                  <div style="font-size:12.5px;font-weight:700">${d.icon} ${esc(d.short || d.label)}</div>
-                  <div class="habit-seg-btns">
-                    <button type="button" class="h-seg-btn ${val === 'none' ? 'active-amber' : ''}" data-ec-habit="do:${d.id}:none">0%</button>
-                    <button type="button" class="h-seg-btn ${val === 'half' ? 'active-amber' : ''}" data-ec-habit="do:${d.id}:half">+5%</button>
-                    <button type="button" class="h-seg-btn ${val === 'full' ? 'active-emerald' : ''}" data-ec-habit="do:${d.id}:full">+10%</button>
-                  </div>
-                </div>
-              `;
-            }).join('')}
-          </div>
-          <div class="habit-col-box">
-            <div style="display:flex;justify-content:space-between;align-items:center;gap:6px;font-size:12px;font-weight:800;color:var(--crimson)">
-              <span>🛡️ 5 Daily Don'ts</span>
-              <span class="tabular">${sc.dontKept}% / 50%</span>
-            </div>
-            ${DAILY_DONTS.map((dn) => {
-              const val = rec.donts?.[dn.id] || 'intact';
-              return `
-                <div class="habit-compact-row">
-                  <div style="font-size:12.5px;font-weight:700">${dn.icon} ${esc(dn.short || dn.label)}</div>
-                  <div class="habit-seg-btns">
-                    <button type="button" class="h-seg-btn ${val === 'intact' ? 'active-emerald' : ''}" data-ec-habit="dont:${dn.id}:intact">Kept</button>
-                    <button type="button" class="h-seg-btn ${val === 'half' ? 'active-amber' : ''}" data-ec-habit="dont:${dn.id}:half">-5%</button>
-                    <button type="button" class="h-seg-btn ${val === 'slip' ? 'active-crimson' : ''}" data-ec-habit="dont:${dn.id}:slip">-10%</button>
-                  </div>
-                </div>
-              `;
-            }).join('')}
-          </div>
-        </div>
-      </div>
-
-      <div class="ec-sheet-card" style="margin-top:10px">
-        <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap">
-          <div>
-            <div style="font-size:13px;font-weight:800">★ Pin Tomorrow Top Outcomes (${pinnedTomorrow.length} / 3)</div>
-            <div style="font-size:11px;color:var(--text-muted)">Pick only your top 1-3 outcomes for tomorrow (${esc(tomorrow)}). Park anything non-urgent to Week — never bulk-dump carried-over tasks.</div>
-          </div>
-        </div>
-        ${
-          tmrwCandidates.length > 0
-            ? `<div style="display:flex;flex-direction:column;gap:6px;margin-top:4px">
-                ${tmrwCandidates
-                  .map((r) => {
-                    const isPinned = pinnedIds.has(r.id);
-                    const whereTag =
-                      r.planDate === tomorrow || r.horizon === 'tomorrow'
-                        ? 'Tmrw'
-                        : isCarriedOverItem(r, now)
-                        ? 'Carried'
-                        : 'Today';
-                    return `
-                      <div class="ec-tmrw-row ${isPinned ? 'is-pinned' : ''}">
-                        <div style="display:flex;align-items:center;gap:6px;min-width:0;flex:1">
-                          <span class="mini-chip">${whereTag}</span>
-                          <span class="ec-tmrw-title">${esc(r.title)}</span>
-                        </div>
-                        <div style="display:flex;align-items:center;gap:5px;flex-shrink:0">
-                          <button type="button" class="ec-pin-btn ${isPinned ? 'active' : ''}" data-ec-pin-tmrw="${esc(r.id)}">${
-                            isPinned ? '★ Top Outcome' : '☆ Pin Tmrw'
-                          }</button>
-                          <button type="button" class="ec-pin-btn" data-ec-defer-week="${esc(r.id)}">Week</button>
-                        </div>
-                      </div>
-                    `;
-                  })
-                  .join('')}
-              </div>`
-            : `<div style="font-size:11.5px;color:var(--text-muted)">No open Today or Tomorrow candidates — tomorrow is clean!</div>`
-        }
-      </div>
-
-      <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;margin-top:12px">
-        <button type="button" class="t-act-btn primary" data-ec-complete="1">✓ Complete Evening Close (${sc.total}% · ${pinnedTomorrow.length}/3 Outcomes)</button>
-        <button type="button" class="t-act-btn" data-ec-open-score="1">🛡️ Full 100% Score View</button>
       </div>
     `;
+    body.scrollTop = keepScroll;
+    w4Refocus(body, focusKey);
   }
 
   function openEveningCloseSheet() {
+    plCloseMenu(false);
     state.openClusterSheetId = '';
     state.openTaskWorkbenchId = '';
     state.openSheetKind = 'evening_close';
-    document.getElementById('sheet-dialog')?.classList.remove('is-composer-sheet');
+    state.ecDraft = null; // every visit starts from the saved plans
+    const dialog = document.getElementById('sheet-dialog');
+    dialog?.classList.remove('is-composer-sheet');
+    dialog?.setAttribute('data-sheet-kind', 'evening');
     const backdrop = document.getElementById('sheet-backdrop');
     if (!backdrop) return;
+    ecDraft();
     renderEveningCloseSheetBody();
+    const body = document.getElementById('sheet-body');
+    if (body) body.scrollTop = 0;
     backdrop.hidden = false;
   }
 
@@ -14036,7 +14416,7 @@
         // Actions chosen in a phone menu sheet or the Verify sheet close it first so a second tap cannot repeat them.
         const plSheetKind = actBtn.closest('#sheet-dialog')?.getAttribute('data-sheet-kind') || '';
         if (plSheetKind === 'menu' || plSheetKind === 'verify') {
-          if (['open-move', 'open-workbench', 'open-verify', 'dl-share', 'dl-nudge', 'delete', 'whatsapp', 'person-digest'].includes(act)) closeActiveSheet({ restoreFocus: false, keepOpener: true });
+          if (['open-move', 'open-workbench', 'open-verify', 'dl-share', 'dl-nudge', 'delete', 'whatsapp', 'person-digest', 'sc-reset-ask'].includes(act)) closeActiveSheet({ restoreFocus: false, keepOpener: true });
           else if (!['sheet-cancel', 'verify-complete'].includes(act)) closeActiveSheet();
         }
         if (plHandleAct(act, actBtn)) return;
@@ -14401,10 +14781,34 @@
     document.addEventListener('pointerdown', (e) => {
       const pop = document.getElementById('pl-popover');
       if (!pop || pop.hidden) return;
-      if (pop.contains(e.target) || e.target.closest?.('[data-act="open-plan-tools"], [data-act="open-row-menu"]')) return;
+      if (pop.contains(e.target) || e.target.closest?.('[data-act="open-plan-tools"], [data-act="open-row-menu"], [data-act="sc-menu"], [data-act="open-dl-menu"]')) return;
       plCloseMenu(false);
     });
     window.addEventListener('resize', () => plCloseMenu(false));
+    // Score choices are radio groups: arrow keys, Home and End move the choice like native radios.
+    document.addEventListener('keydown', (e) => {
+      const radio = e.target?.closest?.('.sc-seg [role="radio"]');
+      if (!radio || !['ArrowLeft', 'ArrowRight', 'ArrowUp', 'ArrowDown', 'Home', 'End'].includes(e.key)) return;
+      const radios = [...radio.closest('[role="radiogroup"]').querySelectorAll('[role="radio"]')];
+      let i = radios.indexOf(radio);
+      if (e.key === 'Home') i = 0;
+      else if (e.key === 'End') i = radios.length - 1;
+      else i = (i + (e.key === 'ArrowLeft' || e.key === 'ArrowUp' ? -1 : 1) + radios.length) % radios.length;
+      e.preventDefault();
+      radios[i].focus({ preventScroll: true });
+      radios[i].click();
+    });
+    // Score and Prayers drawers stay open or closed across the periodic re-render.
+    document.addEventListener(
+      'toggle',
+      (e) => {
+        const d = e.target;
+        if (!d || d.tagName !== 'DETAILS' || !d.hasAttribute('data-w4-drawer')) return;
+        state.w4Open = state.w4Open || {};
+        state.w4Open[d.getAttribute('data-w4-drawer')] = d.open;
+      },
+      true
+    );
     document.getElementById('cmd-stage')?.addEventListener('scroll', () => plCloseMenu(false), { passive: true });
     plBindWeekDrag(document.getElementById('cmd-stage'));
     // Remember which domain cards are open so a re-render keeps the user's place.
@@ -14722,66 +15126,16 @@
       }
       const ecPinBtn = e.target.closest('[data-ec-pin-tmrw]');
       if (ecPinBtn) {
-        const rId = ecPinBtn.getAttribute('data-ec-pin-tmrw') || '';
-        const item = state.reminders.find((r) => r.id === rId);
-        if (item) {
-          const tomorrow = shiftIsoDate(todayIso(), 1);
-          const alreadyPinnedTomorrow =
-            Boolean(item.isFocusOutcome) &&
-            (item.planDate === tomorrow || item.horizon === 'tomorrow');
-          if (alreadyPinnedTomorrow) {
-            item.isFocusOutcome = false;
-          } else {
-            const existingPinned = getTomorrowPinnedOutcomes(tomorrow);
-            if (existingPinned.length >= 3) {
-              showToast('Max 3 Tomorrow Top Outcomes — unpin one first or move extra items to Week.');
-              return;
-            }
-            item.planDate = tomorrow;
-            item.horizon = 'tomorrow';
-            item.isFocusOutcome = true;
-          }
-          item.updatedAt = Date.now();
-          saveLocalState();
-          renderAll();
-          renderEveningCloseSheetBody();
-          syncAll().catch(() => {});
-        }
+        ecTogglePin(ecPinBtn.getAttribute('data-ec-pin-tmrw') || '');
         return;
       }
       const ecWeekBtn = e.target.closest('[data-ec-defer-week]');
       if (ecWeekBtn) {
-        const rId = ecWeekBtn.getAttribute('data-ec-defer-week') || '';
-        const item = state.reminders.find((r) => r.id === rId);
-        if (item) {
-          item.horizon = 'week';
-          item.planDate = shiftIsoDate(todayIso(), 3);
-          item.isFocusOutcome = false;
-          item.updatedAt = Date.now();
-          saveLocalState();
-          renderAll();
-          renderEveningCloseSheetBody();
-          syncAll().catch(() => {});
-        }
+        ecToggleWeek(ecWeekBtn.getAttribute('data-ec-defer-week') || '');
         return;
       }
       if (e.target.closest('[data-ec-complete]')) {
-        const today = todayIso();
-        const tomorrow = shiftIsoDate(today, 1);
-        const rec = getDayRecord(today, true);
-        rec.closedAt = Date.now();
-        rec.updatedAt = Date.now();
-        state.dailyScores[today] = normalizeDayScoreRecord(rec, today);
-        const sc = computeDayScore(today);
-        const pinnedCount = getTomorrowPinnedOutcomes(tomorrow).length;
-        markNotificationsChecked(
-          (n) => n && (n.openEveningClose || String(n.tag || '').startsWith('cmd-evening-'))
-        );
-        saveLocalState();
-        closeActiveSheet();
-        renderAll();
-        syncAll().catch(() => {});
-        showToast(`✓ Evening Close saved (${sc.total}% · ${pinnedCount}/3 Tomorrow Top Outcomes)`);
+        ecCommit();
         return;
       }
       if (e.target.closest('[data-ec-open-score]')) {
