@@ -1071,8 +1071,17 @@
     clusterPickerRowId: '',
     activeInlineClusterId: '',
     activeInlineSlotId: '',
-    carriedExpanded: false,
     lastBulkTriageUndo: null,
+    earlierDeferredVisit: false, // session only: "Leave for later" never changes a record
+    plReview: null,
+    plPreview: null,
+    plMove: null,
+    plWeekOffset: 0,
+    plOpenDrawer: '',
+    plDoneQuery: '',
+    plOpenDomains: {},
+    plLiveNotice: null,
+    wbDraft: null,
     openClusterSheetId: '',
     openTaskWorkbenchId: '',
     openSheetKind: '', // '' | 'cluster' | 'roster' | 'notifications' | 'workbench' | 'new_plan' | 'text_setup'
@@ -1369,7 +1378,36 @@
     } catch {}
   }
 
+  // Sync pill truth: a local write marks unsynced changes until a sync round trip succeeds.
+  var syncWriteGen = 0;
+  var syncAckGen = 0;
+  var syncMergingIncoming = false;
+
+  function setSyncPill(kind) {
+    const btn = document.getElementById('btn-sync-now');
+    const dot = document.getElementById('sync-dot');
+    const lbl = document.getElementById('sync-label');
+    if (!btn) return;
+    if (kind === 'ok') {
+      btn.hidden = true;
+      btn.removeAttribute('data-sync-state');
+      return;
+    }
+    const map = {
+      saving: ['Saving', 'sync-dot saving', 'Saving your changes'],
+      offline: ['Saved on this device', 'sync-dot warn', 'Offline. Changes are saved on this device and sync when you reconnect. Tap to retry.'],
+      failed: ['Sync failed · Retry', 'sync-dot fail', 'Sync failed. Your changes are saved on this device. Tap to retry.']
+    };
+    const m = map[kind] || map.failed;
+    btn.hidden = false;
+    btn.setAttribute('data-sync-state', kind);
+    btn.setAttribute('aria-label', m[2]);
+    if (lbl) lbl.textContent = m[0];
+    if (dot) dot.className = m[1];
+  }
+
   function saveLocalState() {
+    if (!syncMergingIncoming) syncWriteGen += 1;
     state.updatedAt = Date.now();
     for (const [iso, rec] of Object.entries(state.dailyScores)) {
       state.dailyScores[iso] = normalizeDayScoreRecord(rec, iso);
@@ -1634,7 +1672,7 @@
             const title = stTitles[nextStatus] || `👤 ${who} updated task`;
             const body = `${rem.title}${nextNote ? ` · 💬 "${nextNote}"` : ''}`;
             playTaskChime();
-            showToast(`${title}: ${rem.title.slice(0, 36)}`);
+            showInlineNotice(`${title}: ${rem.title.slice(0, 60)}`);
             showLocalSwNotification({
               title,
               body,
@@ -3251,13 +3289,16 @@
     updateAppBadgeCount(!allowAutoSeeded);
   }
 
+  // Alert setup lives behind the bell; there is no standing setup banner in the agenda.
   function updatePushHudState() {
-    const thisArmed = isThisDevicePushEnabled();
-    const banner = document.getElementById('planner-push-banner');
-    if (banner) {
-      banner.hidden = thisArmed || Boolean(state.pushBannerDismissed);
-    }
+    const bell = document.getElementById('btn-push-toggle');
+    if (bell) bell.classList.toggle('needs-setup', !isThisDevicePushEnabled());
     updateAppBadgeCount(false);
+  }
+
+  function getPushPermissionState() {
+    if (!('Notification' in window) || !('serviceWorker' in navigator)) return 'unsupported';
+    return Notification.permission || 'default';
   }
 
   function buildTaskNotificationPayload(item) {
@@ -4007,7 +4048,7 @@
           const title = `${p.icon} ${p.label} in ${cfg.preRemindMin} min · ${p.time24}`;
           const body = `${p.arabic} at ${p.time24} in ${cfg.locationName}. ${p.windowNote}`;
           playPrayerChime();
-          showToast(`${title} (${cfg.locationName})`);
+          showInlineNotice(`${title} (${cfg.locationName})`);
           showLocalSwNotification({
             title,
             body,
@@ -4127,7 +4168,7 @@
 
       const notif = buildTaskNotificationPayload(item);
       playTaskChime();
-      showToast(notif.title);
+      showInlineNotice(notif.title);
       showLocalSwNotification(notif);
     }
 
@@ -4842,6 +4883,10 @@
       showToast('Image file is too small');
       return false;
     }
+    if (navigator.onLine === false) {
+      showToast('Scanning needs a connection. Type the plan instead; it saves on this device.');
+      return false;
+    }
 
     state.imageScanning = true;
     updateScanControlsUi();
@@ -5018,6 +5063,10 @@
       showToast('Pair this device first (6-digit code) to transcribe voice notes');
       return;
     }
+    if (navigator.onLine === false) {
+      showToast('Voice notes need a connection. Type the plan instead; it saves on this device.');
+      return;
+    }
     if (!navigator.mediaDevices?.getUserMedia || typeof MediaRecorder === 'undefined') {
       document.getElementById('capture-audio-file')?.click();
       return;
@@ -5093,6 +5142,7 @@
   }
 
   async function triggerDraftDecomposition() {
+    if (state.aiDecomposeBusy) return;
     const rawText = String(
       document.getElementById('capture-input')?.value || state.draft.text || ''
     ).trim();
@@ -5256,16 +5306,88 @@
     return newItem;
   }
 
+  var captureSubmitGuard = { sig: '', at: 0 };
+
+  // Dates that cannot exist (31/02, 2026-13-45) are caught before saving instead of being rolled into odd dates.
+  function isRealCalendarDate(y, m, d) {
+    if (!(m >= 1 && m <= 12 && d >= 1)) return false;
+    return d <= new Date(y, m, 0).getDate();
+  }
+
+  function findImpossibleDate(text) {
+    const s = String(text || '');
+    let m;
+    const iso = /\b(\d{4})-(\d{1,2})-(\d{1,2})\b/g;
+    while ((m = iso.exec(s))) {
+      if (!isRealCalendarDate(Number(m[1]), Number(m[2]), Number(m[3]))) return m[0];
+    }
+    const dm = /(^|[^\d$.,/])(\d{1,2})\/(\d{1,2})(?:\/(\d{2,4}))?(?![\d/])/g;
+    while ((m = dm.exec(s))) {
+      const d = Number(m[2]);
+      const mo = Number(m[3]);
+      if (mo < 1 || mo > 12 || d < 1 || d > 31) continue; // ratios such as 10/20 are not dates
+      let y = m[4] ? Number(m[4]) : 2028; // without a year, 29/02 is allowed
+      if (y < 100) y += 2000;
+      if (!isRealCalendarDate(y, mo, d)) return m[0].slice(m[1].length);
+    }
+    return '';
+  }
+  const CAPTURE_DRAFT_KEY = 'theo_cmd_capture_draft_v1';
+
+  function persistCaptureDraft(text) {
+    try {
+      const v = String(text || '');
+      if (v.trim()) localStorage.setItem(CAPTURE_DRAFT_KEY, v.slice(0, 1500));
+      else localStorage.removeItem(CAPTURE_DRAFT_KEY);
+    } catch {}
+  }
+
+  function restoreCaptureDraft() {
+    try {
+      const saved = localStorage.getItem(CAPTURE_DRAFT_KEY) || '';
+      const inp = document.getElementById('capture-input');
+      if (!saved.trim() || !inp || inp.value.trim()) return;
+      inp.value = saved;
+      state.draft.text = saved;
+      inp.dispatchEvent(new Event('input', { bubbles: true }));
+    } catch {}
+  }
+
+  function clearCaptureDraft() {
+    state.draft = createEmptyDraft();
+    const inp = document.getElementById('capture-input');
+    if (inp) {
+      inp.value = '';
+      inp.style.height = 'auto';
+    }
+    persistCaptureDraft('');
+    renderLiveAdvisorDrawer();
+  }
+
   async function addTaskFromDraft(sendWhatsAppImmediately = false, keepFocus = false) {
     const capDomVal = document.getElementById('capture-input')?.value || '';
     if (capDomVal && !state.draft.text) {
       state.draft.text = capDomVal;
     }
     const rawText = state.draft.text.trim();
+    const badDate = findImpossibleDate(rawText);
+    if (badDate) {
+      renderLiveAdvisorDrawer();
+      showToast(`"${badDate}" is not a valid date. Check the date and try again.`);
+      document.getElementById('capture-input')?.focus({ preventScroll: true });
+      return;
+    }
     if (!rawText) {
+      // A repeated Enter or tap right after a save is ignored instead of opening the full form.
+      if (Date.now() - captureSubmitGuard.at < 2000) return;
       openNewPlanSheet();
       return;
     }
+    // Duplicate-submit guard: a double Enter, double tap or repeated submit of the same text saves once.
+    const submitNow = Date.now();
+    const submitSig = rawText.toLowerCase();
+    if (captureSubmitGuard.sig === submitSig && submitNow - captureSubmitGuard.at < 2000) return;
+    captureSubmitGuard = { sig: submitSig, at: submitNow };
 
     const planned = planDraftWithEngine(rawText);
     const itemsToCreate = (planned.items || []).filter(
@@ -5323,6 +5445,9 @@
       inp.value = '';
       inp.style.height = 'auto';
     }
+    try {
+      if ((localStorage.getItem(CAPTURE_DRAFT_KEY) || '').trim() === rawText) persistCaptureDraft('');
+    } catch {}
 
     saveLocalState();
     renderAll();
@@ -5342,19 +5467,19 @@
     if (sendWhatsAppImmediately && createdItems[0]?.isDelegated) {
       dispatchWhatsAppDelegation(createdItems[0].id);
     } else if (createdItems.length > 1) {
-      showToast(`Planned ${createdItems.length} items into your schedule`);
+      showToast(`Added ${createdItems.length} plans`);
     } else {
       const first = createdItems[0];
-      const targetCluster = CLUSTERS.find((c) => c.id === first.category) || CLUSTERS[3];
-      const whenSummary = first.planDate
-        ? ` · ${formatIsoFriendly(first.planDate, false)}${first.daySlot ? ` (${first.daySlot})` : ''}`
-        : first.matureAt
-          ? ' · Wait timer armed'
-          : '';
+      const where =
+        isHoldOrTimerRecord(first) && Number(first.matureAt || 0) > Date.now()
+          ? `a wait timer until ${plUnlockText(first.matureAt)}`
+          : first.planDate
+            ? `${plDayWord(first.planDate)}, ${plSlotOf(first)}`
+            : 'Someday';
       showToast(
         first.isDelegated
-          ? `Assigned to ${first.assigneeName}${whenSummary}`
-          : `Planned in ${targetCluster.shortLabel}${whenSummary}`
+          ? `Assigned to ${first.assigneeName} for ${where}. Not sent yet.`
+          : `Added to ${where}`
       );
     }
   }
@@ -5490,73 +5615,6 @@
       );
     }
     return newItem;
-  }
-
-  function autoPlanTodayHorizon() {
-    const now = Date.now();
-    const tIso = todayIso();
-    const tomIso = shiftIsoDate(tIso, 1);
-    let promoted = 0;
-    let rebalanced = 0;
-
-    for (const r of state.reminders) {
-      if (!r || r.completed || r.deleted) continue;
-      if (r.category === 'ideas' || r.category === 'want_to_do' || r.kind === 'parked') continue;
-      const targetAt = Number(r.matureAt || r.dueAt || 0);
-      const isReady =
-        (isHoldOrTimerRecord(r) && targetAt > 0 && now >= targetAt) ||
-        r.delegationStatus === 'done';
-      if (isReady && (r.planDate !== tIso || r.horizon !== 'today')) {
-        r.horizon = 'today';
-        r.planDate = tIso;
-        r.updatedAt = now;
-        promoted++;
-      }
-      if (!r.daySlot || !['morning', 'afternoon', 'evening'].includes(r.daySlot)) {
-        r.daySlot =
-          r.category === 'family' || r.category === 'want_to_do'
-            ? 'evening'
-            : r.category === 'people' || r.category === 'verify' || r.category === 'payments'
-              ? 'afternoon'
-              : 'morning';
-        r.updatedAt = now;
-        rebalanced++;
-      }
-    }
-
-    const todayItems = state.reminders
-      .filter((r) => !r.completed && !r.deleted && matchesPlanDateFilter(r, tIso, now))
-      .sort((a, b) => {
-        const scoreItem = (x) =>
-          (x.isFocusOutcome ? 100 : 0) +
-          (x.priority === 'p1' ? 50 : x.priority === 'p2' ? 25 : 0) +
-          (isReadyNowItem(x, now) ? 40 : 0) +
-          (x.hasAlarm ? 15 : 0);
-        return scoreItem(b) - scoreItem(a);
-      });
-
-    let totalMin = todayItems.reduce((s, r) => s + Number(r.estMin || 20), 0);
-    if (totalMin > 240) {
-      for (let i = todayItems.length - 1; i >= 0 && totalMin > 240; i--) {
-        const it = todayItems[i];
-        if (it.priority === 'p1' || it.isFocusOutcome || it.hasAlarm || isReadyNowItem(it, now)) continue;
-        it.planDate = tomIso;
-        it.horizon = 'tomorrow';
-        it.updatedAt = now;
-        totalMin -= Number(it.estMin || 20);
-        rebalanced++;
-      }
-    }
-
-    saveLocalState();
-    state.planningMode = 'day';
-    renderAll();
-    syncAll().catch(() => {});
-    showToast(
-      promoted > 0 || rebalanced > 0
-        ? `Balanced Today (${promoted} promoted, ${rebalanced} slotted)`
-        : "Today's plan is balanced across your prayer windows"
-    );
   }
 
   function getDelegationMagicUrl(item) {
@@ -5747,12 +5805,16 @@
 
   async function runSingleSync(newlyDelegatedItem = null) {
     const syncBtn = document.getElementById('btn-sync-now');
-    const dot = document.getElementById('sync-dot');
-    const lbl = document.getElementById('sync-label');
     if (isHeadlessQuarantine()) {
       if (syncBtn) syncBtn.hidden = true;
       return;
     }
+    if (navigator.onLine === false) {
+      setSyncPill('offline');
+      return;
+    }
+    const genAtStart = syncWriteGen;
+    if (genAtStart !== syncAckGen) setSyncPill('saving');
     let syncedOk = false;
 
     // 1. Try Local Bridge if reachable
@@ -5780,12 +5842,16 @@
         if (res.ok) {
           const data = await res.json();
           if (data?.personalLedger) {
-            mergeIncomingLedger(data.personalLedger, true);
+            syncMergingIncoming = true;
+            try {
+              mergeIncomingLedger(data.personalLedger, true);
+            } finally {
+              syncMergingIncoming = false;
+            }
           }
           syncedOk = true;
-          if (syncBtn) syncBtn.hidden = true;
-          if (dot) dot.className = 'sync-dot';
-          if (lbl) lbl.textContent = 'Bridge';
+          syncAckGen = Math.max(syncAckGen, genAtStart);
+          setSyncPill('ok');
         }
       } catch {
         state.bridgeOrigin = '';
@@ -5809,11 +5875,16 @@
       if (getRes.ok) {
         const store = await getRes.json();
         const docs = store?.docs || store || {};
-        if (docs.personal_ledger) {
-          mergeIncomingLedger(docs.personal_ledger, false);
-        }
-        if (docs.delegated_tasks && typeof docs.delegated_tasks === 'object') {
-          mergeDelegatedCloudStatus(docs.delegated_tasks);
+        syncMergingIncoming = true;
+        try {
+          if (docs.personal_ledger) {
+            mergeIncomingLedger(docs.personal_ledger, false);
+          }
+          if (docs.delegated_tasks && typeof docs.delegated_tasks === 'object') {
+            mergeDelegatedCloudStatus(docs.delegated_tasks);
+          }
+        } finally {
+          syncMergingIncoming = false;
         }
         const migMetaAtStart = getPlannerMigrationMeta();
         const oldDevToRetire =
@@ -5970,18 +6041,15 @@
             }
           }
           syncedOk = true;
-          if (syncBtn) syncBtn.hidden = true;
-          if (dot) dot.className = state.bridgeOrigin ? 'sync-dot' : 'sync-dot cloud';
-          if (lbl) lbl.textContent = state.bridgeOrigin ? 'Bridge+Cloud' : 'Cloud Live';
+          syncAckGen = Math.max(syncAckGen, genAtStart);
+          setSyncPill('ok');
           requestBackgroundRender();
         }
       }
     } catch {}
 
     if (!syncedOk && !navigator.webdriver) {
-      if (syncBtn) syncBtn.hidden = false;
-      if (dot) dot.className = 'sync-dot warn';
-      if (lbl) lbl.textContent = 'Offline';
+      setSyncPill(navigator.onLine === false ? 'offline' : 'failed');
     }
   }
 
@@ -6007,15 +6075,16 @@
       nameEl.textContent = nxt.label;
       timeEl.textContent = nxt.time24;
       if (cdEl) cdEl.textContent = `in ${cd}`;
+      // Prayer badges are an exception signal: shown only when a prayer is imminent or just entered.
       if (dockPrayerBadge) {
-        dockPrayerBadge.hidden = false;
+        dockPrayerBadge.hidden = !isImminent;
         dockPrayerBadge.textContent = nxt.time24;
-        dockPrayerBadge.className = `dock-pill ${isImminent ? 'emerald' : 'steel'} tabular`;
+        dockPrayerBadge.className = 'dock-pill emerald tabular';
       }
       if (topPrayerBadge) {
-        topPrayerBadge.hidden = false;
+        topPrayerBadge.hidden = !isImminent;
         topPrayerBadge.textContent = `${nxt.label} ${nxt.time24}`;
-        topPrayerBadge.className = `hud-nav-badge ${isImminent ? 'emerald' : 'steel'} tabular`;
+        topPrayerBadge.className = 'hud-nav-badge emerald tabular';
       }
       btn.classList.toggle('imminent', isImminent);
       btn.title = `Shia Prayer Times (${today.locationName} · Day #${today.dayOfYear})\nFajr: ${today.fajr.time24}  |  Dohor: ${today.dhuhr.time24}  |  Maghrib: ${today.maghrib.time24}\nNext: ${nxt.label} (${nxt.arabic}) at ${nxt.time24} (in ${cd})\nClick to open Prayer Times tab`;
@@ -6043,29 +6112,41 @@
       const sign = todaySc.netDelta >= 0 ? `+${todaySc.netDelta}%` : `${todaySc.netDelta}%`;
       scoreDeltaEl.textContent = `50% ${sign}`;
     }
-    if (dockScoreEl) {
-      dockScoreEl.textContent = `${todaySc.total}%`;
-    }
-    if (topScoreEl) {
-      topScoreEl.textContent = `${todaySc.total}%`;
+    // Score badge is a quiet dot only after Maghrib while today's close is still open.
+    const tIso = todayIso();
+    const closeDue =
+      Date.now() >= computeShiaPrayerTimesForDate(tIso).maghrib.epochMs &&
+      !(Number(getDayRecord(tIso, false)?.closedAt || 0) > 0);
+    for (const el of [dockScoreEl, topScoreEl]) {
+      if (!el) continue;
+      el.hidden = !closeDue;
+      el.textContent = '';
+      el.classList.add('is-dot');
+      el.setAttribute('aria-label', closeDue ? 'Evening close is open' : '');
     }
   }
 
+  // Capture preview: every inferred field is a labelled, editable chip. Nothing saves or sends until Add.
   function renderLiveAdvisorDrawer() {
     const drawer = document.getElementById('live-advisor-drawer');
     const submitBtn = document.getElementById('capture-submit-btn');
     const decBtn = document.getElementById('btn-ai-decompose');
+    const form = document.getElementById('capture-form');
 
     const text = String(state.draft.text || '').trim();
+    form?.classList.toggle('has-draft', Boolean(text));
     const wordCount = text ? text.split(/\s+/).filter(Boolean).length : 0;
     if (decBtn) {
       decBtn.hidden = wordCount < 3;
       const lbl = decBtn.querySelector('span');
-      if (lbl) lbl.textContent = state.aiDecomposeBusy ? 'Thinking…' : 'Break Down';
+      if (lbl) lbl.textContent = state.aiDecomposeBusy ? 'Breaking down' : 'Break down';
       decBtn.disabled = Boolean(state.aiDecomposeBusy);
+      decBtn.classList.toggle('is-busy', Boolean(state.aiDecomposeBusy));
     }
 
+    const capInput = document.getElementById('capture-input');
     if (!text) {
+      capInput?.removeAttribute('aria-invalid');
       if (submitBtn) submitBtn.textContent = 'Plan';
       if (drawer) {
         drawer.hidden = true;
@@ -6073,6 +6154,28 @@
       }
       return;
     }
+
+    const badDate = findImpossibleDate(text);
+    if (badDate) {
+      capInput?.setAttribute('aria-invalid', 'true');
+      capInput?.setAttribute('aria-describedby', 'capture-date-error');
+      if (submitBtn) submitBtn.textContent = 'Plan';
+      if (drawer) {
+        drawer.hidden = false;
+        drawer.innerHTML = `
+          <div class="adv-preview-col">
+            <div class="adv-error" id="capture-date-error" role="alert">
+              ${plIcon('alert')}
+              <div><strong>Check the date: "${esc(badDate)}" is not a real date.</strong><span>Edit it above or remove it. Nothing is saved until the date is valid.</span></div>
+            </div>
+            <div class="adv-head-tools"><button type="button" class="adv-tool-btn" data-clear-capture-draft="1">Cancel draft</button></div>
+          </div>
+        `;
+      }
+      return;
+    }
+    capInput?.removeAttribute('aria-invalid');
+    capInput?.removeAttribute('aria-describedby');
 
     const planned = planDraftWithEngine(text);
     const items = Array.isArray(planned.items) ? planned.items : [];
@@ -6085,6 +6188,22 @@
       return;
     }
 
+    const isDecomposed = Boolean(
+      state.draft.decomposedItems && state.draft.decomposedForText === text
+    );
+    const headTools = `
+      <div class="adv-head-tools">
+        ${
+          isDecomposed
+            ? `<button type="button" class="adv-tool-btn" data-retry-decompose="1"${state.aiDecomposeBusy ? ' disabled' : ''}>Retry</button>
+               <button type="button" class="adv-tool-btn" data-undo-decompose="1">Undo breakdown</button>`
+            : ''
+        }
+        <button type="button" class="adv-tool-btn" id="btn-advisor-open-details">Details</button>
+        <button type="button" class="adv-tool-btn" data-clear-capture-draft="1" aria-label="Cancel this draft">Cancel</button>
+      </div>
+    `;
+
     const scanMeta = state.draft.scanMeta;
     const scanBannerHtml = scanMeta
       ? `
@@ -6092,16 +6211,16 @@
         <div class="capture-scan-strip-main">
           ${scanMeta.thumbDataUrl ? `<img class="capture-scan-thumb" src="${esc(scanMeta.thumbDataUrl)}" alt="Scanned image preview">` : ''}
           <div class="capture-scan-copy">
-            <strong style="font-size:11.5px;color:var(--text-primary)">Scanned Draft — confirm $ amount &amp; date before tapping Plan</strong>
-            <div style="display:flex;align-items:center;gap:4px;flex-wrap:wrap">
-              ${scanMeta.amount ? `<span class="t-pill amt">${esc(scanMeta.amount)}</span>` : ''}
-              ${scanMeta.counterparty ? `<span class="t-pill">${esc(scanMeta.counterparty)}</span>` : ''}
-              ${scanMeta.dateHint ? `<span class="t-pill">${esc(scanMeta.dateHint)}</span>` : ''}
-              <span class="t-pill">${esc(scanMeta.confidence || 'medium')} conf</span>
+            <strong>Scanned draft. Check the amount and date before adding.</strong>
+            <div class="adv-chip-row">
+              ${scanMeta.amount ? `<span class="adv-fact tabular">${esc(scanMeta.amount)}</span>` : ''}
+              ${scanMeta.counterparty ? `<span class="adv-fact">${esc(scanMeta.counterparty)}</span>` : ''}
+              ${scanMeta.dateHint ? `<span class="adv-fact">${esc(scanMeta.dateHint)}</span>` : ''}
+              <span class="adv-fact">${esc(scanMeta.confidence || 'medium')} confidence</span>
             </div>
           </div>
         </div>
-        <button type="button" class="mini-chip" data-clear-scan-draft="1" aria-label="Clear scanned draft">Clear ✕</button>
+        <button type="button" class="adv-tool-btn" data-clear-scan-draft="1" aria-label="Clear scanned draft">Clear scan</button>
       </div>
     `
       : '';
@@ -6121,37 +6240,34 @@
         <div class="adv-preview-col">
           ${scanBannerHtml}
           <div class="adv-preview-head">
-            <span class="adv-preview-title">Detected ${visibleEntries.length} plan${visibleEntries.length === 1 ? '' : 's'} from text</span>
-            <div class="adv-chip-row">
-              ${
-                excludedCount > 0
-                  ? `<button type="button" class="adv-chip-btn" data-reset-excluded="1">Restore ${excludedCount} excluded</button>`
-                  : ''
-              }
-              <button type="button" class="mini-chip" id="btn-advisor-open-details">Details…</button>
-            </div>
+            <span class="adv-preview-title">${visibleEntries.length} plan${visibleEntries.length === 1 ? '' : 's'} found. Check them before adding.</span>
+            ${headTools}
           </div>
+          ${
+            excludedCount > 0
+              ? `<button type="button" class="adv-tool-btn" data-reset-excluded="1">Restore ${excludedCount} removed</button>`
+              : ''
+          }
           <div class="adv-multi-list">
             ${visibleEntries
               .map(({ it, idx }) => {
-                const cMeta = CLUSTERS.find((c) => c.id === it.category) || CLUSTERS[3];
-                const bMeta = BHFIRMS_BUS.find((b) => b.id === it.buId);
-                const wStr = it.planDate ? formatIsoFriendly(it.planDate, false) : 'Someday';
-                const sStr = it.horizon === 'backlog' ? '' : it.daySlot === 'afternoon' ? 'Afternoon' : it.daySlot === 'evening' ? 'Evening' : 'Morning';
+                const wStr = it.planDate ? plDayLabel(it.planDate) : 'Someday';
+                const sStr = it.horizon === 'backlog' ? '' : PL_SLOT_NAMES[plSlotOf(it)] || '';
                 const stepsLen = Array.isArray(it.checklist) ? it.checklist.length : 0;
                 return `
                   <div class="adv-multi-row">
                     <div class="adv-multi-row-main">
-                      <span class="t-pill tabular" style="border-color:var(--border-mid)">${idx + 1}</span>
-                      <strong style="font-size:12.5px;color:var(--text-primary)">${esc(it.title)}</strong>
-                      <span class="t-pill">${esc(bMeta ? bMeta.short : cMeta.shortLabel)}</span>
-                      ${it.assigneeName ? `<span class="t-pill person">@${esc(it.assigneeName)}</span>` : ''}
-                      ${it.amount > 0 ? `<span class="t-pill amt">$${fmtInt(it.amount)}</span>` : ''}
-                      <span class="t-pill tabular">${esc(wStr)}${sStr ? ` · ${esc(sStr)}` : ''}</span>
-                      <span class="t-pill tabular">${Number(it.estMin || 20)}m</span>
-                      ${stepsLen > 0 ? `<span class="t-pill steps tabular">${stepsLen} steps</span>` : ''}
+                      <strong class="adv-multi-title">${esc(it.title)}</strong>
+                      <span class="adv-multi-meta">
+                        <span>${esc(plUnitLabel(it))}</span>
+                        ${it.assigneeName ? `<span>@${esc(it.assigneeName)}, not sent</span>` : ''}
+                        ${it.amount > 0 ? `<span class="tabular">$${fmtInt(it.amount)}</span>` : ''}
+                        <span class="tabular">${esc(wStr)}${sStr ? `, ${esc(sStr.toLowerCase())}` : ''}</span>
+                        <span class="tabular">${esc(plDur(it.estMin || 20))}</span>
+                        ${stepsLen > 0 ? `<span class="tabular">${stepsLen} steps</span>` : ''}
+                      </span>
                     </div>
-                    <button type="button" class="mini-chip" data-exclude-multi="${idx}" aria-label="Exclude item ${idx + 1}">✕</button>
+                    <button type="button" class="adv-x-btn" data-exclude-multi="${idx}" aria-label="Remove ${esc(it.title)} from this batch">${plIcon('x')}</button>
                   </div>
                 `;
               })
@@ -6166,17 +6282,23 @@
     const clusterMeta = CLUSTERS.find((c) => c.id === it.category) || CLUSTERS[3];
     const buMeta = BHFIRMS_BUS.find((b) => b.id === it.buId);
     const pSched = computeShiaPrayerTimesForDate(it.planDate || todayIso());
-    const slotTextMap = {
-      morning: `Morning · Fajr ${pSched.fajr.time24}..Dohor`,
-      afternoon: `Afternoon · Dohor ${pSched.dhuhr.time24}..Maghrib`,
-      evening: `Evening · After ${pSched.maghrib.time24}`
-    };
+    const slot = plSlotOf(it);
+    const slotText = {
+      morning: `Morning, after Fajr ${pSched.fajr.time24}`,
+      afternoon: `Afternoon, after Dohor ${pSched.dhuhr.time24}`,
+      evening: `Evening, after Maghrib ${pSched.maghrib.time24}`
+    }[slot];
     const steps = Array.isArray(it.checklist) ? it.checklist : [];
+    const alarmAt = Number(it.dueAt || it.matureAt || 0);
+    const pushOn = isThisDevicePushEnabled();
 
     if (submitBtn) {
       submitBtn.textContent = it.isDelegated ? 'Assign Plan' : 'Add Plan';
     }
     if (!drawer) return;
+
+    const chip = (attr, key, value, active, label) =>
+      `<button type="button" class="adv-chip-btn${active ? ' active' : ''}" ${attr} aria-label="${esc(label)}: ${esc(value)}. Change"><span class="adv-k">${esc(key)}</span><span class="adv-v">${value}</span></button>`;
 
     drawer.hidden = false;
     drawer.innerHTML = `
@@ -6184,42 +6306,56 @@
         ${scanBannerHtml}
         <div class="adv-preview-head">
           <span class="adv-preview-title">${esc(it.title)}</span>
-          <button type="button" class="mini-chip" id="btn-advisor-open-details">Notes &amp; Steps…</button>
+          ${headTools}
         </div>
         <div class="adv-chip-row">
-          <button type="button" class="adv-chip-btn ${state.draft.clusterOverride ? 'active' : ''}" data-cycle-draft-cluster="1" aria-label="Change category">${esc(clusterMeta.shortLabel)}</button>
-          <button type="button" class="adv-chip-btn ${state.draft.buOverride ? 'active' : ''}" data-cycle-draft-bu="1" aria-label="Change business unit">${esc(buMeta ? buMeta.short : 'Personal')}</button>
-          <button type="button" class="adv-chip-btn ${state.draft.whenOverride ? 'active' : ''}" data-cycle-draft-when="1" aria-label="Change date">${esc(it.timingLabel || (it.planDate ? formatIsoFriendly(it.planDate, false) : 'Someday'))}</button>
-          ${
-            it.horizon !== 'backlog'
-              ? `<button type="button" class="adv-chip-btn ${state.draft.daySlotOverride ? 'active' : ''}" data-cycle-draft-slot="1" aria-label="Change prayer time window">${esc(slotTextMap[it.daySlot || 'morning'])}</button>`
-              : ''
-          }
-          <button type="button" class="adv-chip-btn ${state.draft.estMinOverride ? 'active' : ''}" data-cycle-draft-est="1" aria-label="Change duration">${Number(it.estMin || 20)}m</button>
-          <button type="button" class="adv-chip-btn ${it.assigneeName ? 'active' : ''}" data-pick-draft-person="1" aria-label="Assign team member">${it.assigneeName ? `@${esc(it.assigneeName)}` : '+ Delegate'}</button>
-          ${it.amount > 0 ? `<span class="t-pill amt">$${fmtInt(it.amount)}</span>` : ''}
-          ${it.isHold ? `<span class="t-pill timer">Wait Timer</span>` : ''}
-          ${
-            it.autoDeferredReason && !state.draft.keepTodayOverride
-              ? `<button type="button" class="adv-chip-btn" data-keep-today="1" aria-label="Keep scheduled for Today">${esc(it.autoDeferredReason)} · Keep Today</button>`
-              : ''
-          }
+          ${chip('data-cycle-draft-when="1"', 'Date', esc(it.timingLabel || (it.planDate ? plDayLabel(it.planDate) : 'Someday')), Boolean(state.draft.whenOverride), 'Date')}
+          ${it.horizon !== 'backlog' ? chip('data-cycle-draft-slot="1"', 'Window', `<span class="tabular">${esc(slotText)}</span>`, Boolean(state.draft.daySlotOverride), 'Prayer window') : ''}
+          ${chip('data-cycle-draft-est="1"', 'Length', `<span class="tabular">${esc(plDur(it.estMin || 20))}</span>`, Boolean(state.draft.estMinOverride), 'Length')}
+          ${chip('data-cycle-draft-bu="1"', 'Unit', esc(buMeta ? buMeta.short : 'Personal'), Boolean(state.draft.buOverride), 'Business unit')}
+          ${chip('data-cycle-draft-cluster="1"', 'Type', esc(clusterMeta.shortLabel), Boolean(state.draft.clusterOverride), 'Type')}
           ${
             it.assigneeName
-              ? `<button type="button" class="mini-chip wa-btn" id="btn-add-and-whatsapp">📲 Assign &amp; WhatsApp</button>`
+              ? `<button type="button" class="adv-chip-btn active" data-pick-draft-person="1" aria-label="Person: ${esc(it.assigneeName)}, not notified. Change"><span class="adv-k">Person</span><span class="adv-v">@${esc(it.assigneeName)}</span><span class="adv-note">not notified</span></button>`
+              : `<button type="button" class="adv-chip-btn" data-pick-draft-person="1"><span class="adv-k">Person</span><span class="adv-v">Add</span></button>`
+          }
+          ${it.amount > 0 ? `<span class="adv-fact tabular">$${fmtInt(it.amount)}</span>` : ''}
+          ${
+            it.hasAlarm && alarmAt > 0
+              ? `<span class="adv-fact"><span class="adv-k">${it.isHold ? 'Wait until' : 'Alert'}</span><span class="tabular">${esc(plDayWord(epochToIsoLocal(alarmAt)))} ${esc(plClock(alarmAt))}</span></span>${
+                  pushOn
+                    ? ''
+                    : `<button type="button" class="adv-chip-btn is-setup" data-adv-enable-push="1">Turn on alerts for this device</button>`
+                }`
               : ''
           }
           ${
-            it.isTheoCandidate
-              ? `<button type="button" class="adv-chip-btn theo" data-hand-to-theo="1" aria-label="Hand task brief to THEO">⚡ Hand to THEO</button>`
+            it.autoDeferredReason && !state.draft.keepTodayOverride
+              ? `<button type="button" class="adv-chip-btn" data-keep-today="1"><span class="adv-k">${esc(it.autoDeferredReason)}</span><span class="adv-v">Keep today</span></button>`
               : ''
           }
         </div>
         ${
+          it.assigneeName || it.isTheoCandidate
+            ? `<div class="adv-chip-row adv-external-row">
+                ${
+                  it.assigneeName
+                    ? `<button type="button" class="adv-tool-btn is-external" id="btn-add-and-whatsapp">Assign and open WhatsApp${plIcon('external', 'sm')}</button>`
+                    : ''
+                }
+                ${
+                  it.isTheoCandidate
+                    ? `<button type="button" class="adv-tool-btn is-external" data-hand-to-theo="1">Hand to THEO${plIcon('external', 'sm')}</button>`
+                    : ''
+                }
+              </div>`
+            : ''
+        }
+        ${
           steps.length > 0
             ? `<div class="adv-steps-preview">${steps
                 .slice(0, 6)
-                .map((st, sIdx) => `<span class="adv-step-pill">${sIdx + 1}. ${esc(st.text)}</span>`)
+                .map((st, sIdx) => `<span class="adv-step-pill"><span class="tabular">${sIdx + 1}</span> ${esc(st.text)}</span>`)
                 .join('')}</div>`
             : ''
         }
@@ -6517,80 +6653,1934 @@
   }
 
   /* ============================================================================
-     TAB 1: EXECUTIVE PLANNING (7-DAY STRIP + 2X4 MATRIX + HORIZON BOARD + BU BOARD)
+     TAB 1: PLANNING: TODAY-FIRST DAY, SEVEN DATED LOADS, DOMAINS, DONE HISTORY,
+     EARLIER-PLAN REVIEW, PREVIEWED BULK ACTIONS, MOVE SHEET, UNDO & ROW MENUS
      ============================================================================ */
-  function buildSevenDayHorizonStripHtml(activeItems, now = Date.now()) {
-    const baseIso = todayIso();
-    const selDate =
-      state.selectedPlanDate && state.selectedPlanDate !== 'all' ? state.selectedPlanDate : 'all';
-    const dayCells = [];
+  const PL_BUDGET_MIN = 240;
+  const PL_SLOTS = ['morning', 'afternoon', 'evening'];
+  const PL_SLOT_NAMES = { morning: 'Morning', afternoon: 'Afternoon', evening: 'Evening' };
+  const PL_DOW = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'];
+  const PL_DOW_LONG = ['Sunday', 'Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday'];
+  const PL_MON = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
+  const PL_UNDO_FIELDS = [
+    'planDate',
+    'horizon',
+    'kind',
+    'hasAlarm',
+    'dueAt',
+    'matureAt',
+    'daySlot',
+    'isFocusOutcome',
+    'completed',
+    'completedAt',
+    'delegationStatus'
+  ];
+  const PL_ICON_PATHS = {
+    chevron: '<path d="M6 9l6 6 6-6"/>',
+    left: '<path d="M15 6l-6 6 6 6"/>',
+    right: '<path d="M9 6l6 6-6 6"/>',
+    more: '<circle cx="5" cy="12" r="1.4"/><circle cx="12" cy="12" r="1.4"/><circle cx="19" cy="12" r="1.4"/>',
+    check: '<path d="M5 12.5l4.5 4.5L19 7.5"/>',
+    plus: '<path d="M12 5v14M5 12h14"/>',
+    undo: '<path d="M9 14L4 9l5-5"/><path d="M4 9h10.5a5.5 5.5 0 0 1 0 11H11"/>',
+    tools: '<path d="M4 7h10M18 7h2M4 17h4M12 17h8"/><circle cx="16" cy="7" r="2"/><circle cx="10" cy="17" r="2"/>',
+    star: '<path d="M12 3.5l2.6 5.3 5.9.9-4.3 4.1 1 5.8L12 16.9l-5.2 2.7 1-5.8L3.5 9.7l5.9-.9z"/>',
+    move: '<rect x="3.5" y="5" width="13" height="15" rx="2"/><path d="M3.5 10h13M14 15h7M18 12l3 3-3 3"/>',
+    calendar: '<rect x="3.5" y="5" width="17" height="15" rx="2.5"/><path d="M3.5 10h17M8 3v4M16 3v4"/>',
+    balance: '<path d="M12 4v16M6 20h12M5 8h14M5 8l-2.5 6a2.5 2.5 0 0 0 5 0zM19 8l-2.5 6a2.5 2.5 0 0 0 5 0z"/>',
+    park: '<rect x="4" y="4" width="16" height="5" rx="1.5"/><path d="M5.5 9v9a2 2 0 0 0 2 2h9a2 2 0 0 0 2-2V9M10 13h4"/>',
+    top: '<path d="M12 19V8M6.5 13.5L12 8l5.5 5.5M5 4h14"/>',
+    list: '<path d="M9 6h11M9 12h11M9 18h11"/><path d="M4.5 6h.01M4.5 12h.01M4.5 18h.01"/>',
+    people: '<circle cx="9" cy="8" r="3.5"/><path d="M2.5 20a6.5 6.5 0 0 1 13 0M16 4.5a3.5 3.5 0 0 1 0 7M18 14.5a6.5 6.5 0 0 1 3.5 5.5"/>',
+    edit: '<path d="M4 20h4L19 9l-4-4L4 16z"/><path d="M14 6l4 4"/>',
+    trash: '<path d="M4 7h16M10 11v6M14 11v6M6 7l1 13h10l1-13M9 7V4h6v3"/>',
+    external: '<path d="M14 4h6v6M20 4l-9 9"/><path d="M18 14v5a1 1 0 0 1-1 1H5a1 1 0 0 1-1-1V7a1 1 0 0 1 1-1h5"/>',
+    clock: '<circle cx="12" cy="12" r="8.5"/><path d="M12 7.5V12l3 2"/>',
+    moon: '<path d="M20 14.5A8 8 0 0 1 9.5 4a8 8 0 1 0 10.5 10.5z"/>',
+    search: '<circle cx="11" cy="11" r="6.5"/><path d="M16 16l4 4"/>',
+    form: '<path d="M4 6h16M4 12h10M4 18h13"/>',
+    link: '<path d="M10 14a4 4 0 0 0 5.66 0l3-3a4 4 0 0 0-5.66-5.66l-1 1"/><path d="M14 10a4 4 0 0 0-5.66 0l-3 3a4 4 0 0 0 5.66 5.66l1-1"/>',
+    x: '<path d="M6 6l12 12M18 6L6 18"/>',
+    alert: '<path d="M12 4l9 16H3z"/><path d="M12 10v4M12 17h.01"/>',
+    verify: '<path d="M12 3l7 3v5c0 4.5-3 7.8-7 9-4-1.2-7-4.5-7-9V6z"/><path d="M8.5 12l2.5 2.5 4.5-5"/>',
+    mic: '<rect x="9" y="3" width="6" height="11" rx="3"/><path d="M5 11a7 7 0 0 0 14 0M12 18v3"/>',
+    sun: '<circle cx="12" cy="12" r="4"/><path d="M12 2v2M12 20v2M4.9 4.9l1.4 1.4M17.7 17.7l1.4 1.4M2 12h2M20 12h2M4.9 19.1l1.4-1.4M17.7 6.3l1.4-1.4"/>'
+  };
 
-    for (let i = 0; i < 7; i++) {
-      const iso = shiftIsoDate(baseIso, i);
-      const [yy, mm, dd] = iso.split('-').map(Number);
-      const dObj = new Date(yy, mm - 1, dd, 12, 0, 0);
-      const dayName =
-        i === 0
-          ? 'Today'
-          : i === 1
-            ? 'Tomorrow'
-            : dObj.toLocaleDateString('en-US', { weekday: 'short' });
-      const dateShort = dObj.toLocaleDateString('en-US', { month: 'short', day: 'numeric' });
-      const dayItems = activeItems.filter((r) => matchesPlanDateFilter(r, iso, now));
-      const dayCount = dayItems.length;
-      const dayMins = dayItems.reduce((sum, r) => sum + Number(r.estMin || 20), 0);
-      const isSelected = selDate === iso;
+  function plIcon(name, cls = '') {
+    return `<svg class="pl-i${cls ? ` ${cls}` : ''}" viewBox="0 0 24 24" aria-hidden="true" focusable="false">${PL_ICON_PATHS[name] || ''}</svg>`;
+  }
 
-      dayCells.push(`
-        <button type="button" class="horizon-day-cell ${isSelected ? 'active' : ''} ${i === 0 ? 'is-today-cell' : ''}" data-plan-date="${iso}" role="tab" aria-selected="${isSelected ? 'true' : 'false'}">
-          <span class="horizon-day-copy">
-            <span class="horizon-day-name">${esc(dayName)}</span>
-            <span class="horizon-day-meta">${esc(dateShort)}${dayMins > 0 ? ` · <span class="horizon-day-load tabular">${esc(fmtDurationShort(dayMins))}</span>` : ''}</span>
-          </span>
-          <span class="horizon-day-count ${dayCount > 0 ? 'has-items' : 'is-zero'} tabular">${dayCount}</span>
-        </button>
-      `);
+  function plDur(mins) {
+    const m = Math.max(0, Math.round(Number(mins || 0)));
+    if (m < 60) return `${m} min`;
+    const h = Math.floor(m / 60);
+    const r = m % 60;
+    return r ? `${h}h ${String(r).padStart(2, '0')}` : `${h}h`;
+  }
+
+  function plIsoDateObj(iso) {
+    const [y, m, d] = String(iso || '').split('-').map(Number);
+    return new Date(y || 1970, (m || 1) - 1, d || 1, 12, 0, 0);
+  }
+
+  function plShortDate(iso) {
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(String(iso || ''))) return '';
+    const d = plIsoDateObj(iso);
+    return `${PL_DOW[d.getDay()]} ${d.getDate()} ${PL_MON[d.getMonth()]}`;
+  }
+
+  function plDayMonth(iso) {
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(String(iso || ''))) return '';
+    const d = plIsoDateObj(iso);
+    return `${d.getDate()} ${PL_MON[d.getMonth()]}`;
+  }
+
+  function plDayLabel(iso) {
+    const t = todayIso();
+    if (iso === t) return 'Today';
+    if (iso === shiftIsoDate(t, 1)) return 'Tomorrow';
+    return plShortDate(iso);
+  }
+
+  function plDayWord(iso) {
+    const t = todayIso();
+    if (iso === t) return 'today';
+    if (iso === shiftIsoDate(t, 1)) return 'tomorrow';
+    return plShortDate(iso);
+  }
+
+  function plTitleFor(iso) {
+    const t = todayIso();
+    if (iso === t) return `Today, ${plShortDate(iso)}`;
+    if (iso === shiftIsoDate(t, 1)) return `Tomorrow, ${plShortDate(iso)}`;
+    const d = plIsoDateObj(iso);
+    return `${PL_DOW_LONG[d.getDay()]} ${plDayMonth(iso)}`;
+  }
+
+  function plDiffDays(a, b) {
+    return Math.round((plIsoDateObj(a).getTime() - plIsoDateObj(b).getTime()) / 86400000);
+  }
+
+  function plAgo(iso) {
+    const n = plDiffDays(todayIso(), iso);
+    if (n <= 0) return '';
+    return n === 1 ? 'yesterday' : `${n} days ago`;
+  }
+
+  function plClock(ms) {
+    const d = new Date(Number(ms || 0));
+    return `${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')}`;
+  }
+
+  function plSlotOf(r) {
+    if (PL_SLOTS.includes(r?.daySlot)) return r.daySlot;
+    return r?.category === 'family' || r?.category === 'want_to_do' ? 'evening' : 'morning';
+  }
+
+  function plSelectedIso() {
+    const s = state.selectedPlanDate;
+    return s && s !== 'all' && /^\d{4}-\d{2}-\d{2}$/.test(s) ? s : todayIso();
+  }
+
+  function plBucket(r, now, tIso) {
+    if (matchesPlanDateFilter(r, tIso, now)) return 'today';
+    if (isCarriedOverItem(r, now)) return 'earlier';
+    const t = Number(r.matureAt || r.dueAt || 0);
+    if (isHoldOrTimerRecord(r) && t > now) return 'waiting';
+    const iso = itemIsoDate(r);
+    if (iso && iso > tIso && r.kind !== 'parked') return 'upcoming';
+    return 'someday';
+  }
+
+  // One partition of every active plan: today + earlier + upcoming + waiting + someday = total.
+  function plModel(now = Date.now()) {
+    const tIso = todayIso();
+    const active = state.reminders.filter((r) => r && !r.completed && !r.deleted);
+    const buckets = { today: [], earlier: [], upcoming: [], waiting: [], someday: [] };
+    for (const r of active) buckets[plBucket(r, now, tIso)].push(r);
+    const completed = state.reminders.filter((r) => r && r.completed && !r.deleted);
+    const ready = buckets.today.filter((r) => isReadyNowItem(r, now));
+    const plannedToday = buckets.today.reduce((s, r) => s + Number(r.estMin || 20), 0);
+    return { now, tIso, active, buckets, completed, ready, plannedToday, total: active.length };
+  }
+
+  function plItemsOn(iso, model) {
+    if (iso === model.tIso) return model.buckets.today;
+    // Future dates list only dated plans; holds stay in their own drawer so nothing shows twice.
+    return model.active.filter(
+      (r) => matchesPlanDateFilter(r, iso, model.now) && plBucket(r, model.now, model.tIso) === 'upcoming'
+    );
+  }
+
+  function plLoadOn(iso, model) {
+    return plItemsOn(iso, model).reduce((s, r) => s + Number(r.estMin || 20), 0);
+  }
+
+  function plPriRank(r) {
+    return { p1: 0, p2: 1, p3: 2 }[r?.priority || 'p3'] ?? 2;
+  }
+
+  function plEarlierSorted(list) {
+    return [...list].sort(
+      (a, b) =>
+        plPriRank(a) - plPriRank(b) ||
+        String(itemIsoDate(a) || '9999').localeCompare(String(itemIsoDate(b) || '9999')) ||
+        Number(a.createdAt || 0) - Number(b.createdAt || 0)
+    );
+  }
+
+  function plNextPrayer(now = Date.now()) {
+    const tIso = todayIso();
+    const s = computeShiaPrayerTimesForDate(tIso);
+    const list = [
+      ['Fajr', s.fajr],
+      ['Dohor', s.dhuhr],
+      ['Maghrib', s.maghrib]
+    ];
+    for (const [label, p] of list) {
+      if (p && p.epochMs > now) {
+        return { label, time24: p.time24, inMin: Math.max(1, Math.round((p.epochMs - now) / 60000)), tomorrow: false };
+      }
     }
+    const t = computeShiaPrayerTimesForDate(shiftIsoDate(tIso, 1));
+    return {
+      label: 'Fajr',
+      time24: t.fajr.time24,
+      inMin: Math.max(1, Math.round((t.fajr.epochMs - now) / 60000)),
+      tomorrow: true
+    };
+  }
 
-    const isAllSelected = selDate === 'all';
-    const totalAllMins = activeItems.reduce((sum, r) => sum + Number(r.estMin || 20), 0);
+  function plCurrentSlot(now, iso) {
+    const s = computeShiaPrayerTimesForDate(iso);
+    if (now < s.dhuhr.epochMs) return 'morning';
+    if (now < s.maghrib.epochMs) return 'afternoon';
+    return 'evening';
+  }
+
+  function plEveningCloseTime(iso) {
+    const prefs = normalizeNotifPrefs(state.notifPrefs);
+    if (prefs.eveningMode === 'fixed') return `${String(prefs.eveningHour).padStart(2, '0')}:00`;
+    const s = computeShiaPrayerTimesForDate(iso);
+    return plClock(s.maghrib.epochMs + Number(prefs.eveningMaghribOffsetMin || 0) * 60000);
+  }
+
+  function plUnlockText(t) {
+    return `${plDayWord(epochToIsoLocal(t))} ${plClock(t)}`;
+  }
+
+  function plUnitLabel(r) {
+    const bu = BHFIRMS_BUS.find((b) => b.id === r.buId);
+    if (bu) return bu.short;
+    const cl = CLUSTERS.find((c) => c.id === r.category) || CLUSTERS[3];
+    return cl.shortLabel;
+  }
+
+  function plMetaHtml(item, now, opts = {}) {
+    const bits = [];
+    const t = Number(item.matureAt || item.dueAt || 0);
+    const hold = isHoldOrTimerRecord(item);
+    if (item.hasAlarm && t > 0 && !hold && !item.completed) {
+      const due = now >= t;
+      bits.push(`<span class="pl-meta-time${due ? ' is-due' : ''} tabular">${due ? 'Due ' : ''}${esc(plClock(t))}</span>`);
+    }
+    bits.push(`<span>${esc(plUnitLabel(item))}</span>`);
+    if (item.priority === 'p1') bits.push('<span class="pl-meta-pri is-p1">Critical</span>');
+    else if (item.priority === 'p2') bits.push('<span class="pl-meta-pri">High</span>');
+    if (item.assigneeName) bits.push(`<span class="pl-meta-person">@${esc(item.assigneeName)}</span>`);
+    if (Number(item.amount) > 0) bits.push(`<span class="tabular">$${fmtInt(item.amount)}</span>`);
+    const steps = Array.isArray(item.checklist) ? item.checklist : [];
+    if (steps.length) bits.push(`<span class="tabular">${steps.filter((s) => s.done).length}/${steps.length} steps</span>`);
+    if (hold && t > now && !item.completed) {
+      bits.push(`<span class="pl-meta-hold">${plIcon('clock', 'sm')}Unlocks ${esc(plUnlockText(t))}</span>`);
+    }
+    if (opts.showDate) {
+      const iso = itemIsoDate(item);
+      if (iso) bits.push(`<span class="tabular">${esc(plShortDate(iso))}${plAgo(iso) ? `, ${esc(plAgo(iso))}` : ''}</span>`);
+    }
+    if (opts.done) {
+      bits.push(`<span class="tabular">Done ${esc(plClock(item.completedAt || item.updatedAt || now))}</span>`);
+    }
+    bits.push(`<span class="tabular">${esc(plDur(item.estMin || 20))}</span>`);
+    return `<span class="pl-row-meta">${bits.join('')}</span>`;
+  }
+
+  function plRowHtml(item, now, opts = {}) {
+    const id = esc(item.id);
+    const title = esc(item.title);
+    const star = item.isFocusOutcome
+      ? `<span class="pl-star" role="img" aria-label="Focus">${plIcon('star')}</span>`
+      : '';
+    if (!item.completed && isReadyNowItem(item, now)) {
+      const why =
+        item.delegationStatus === 'done'
+          ? `${esc(item.assigneeName || 'Staff')} reported done`
+          : `Hold matured ${esc(plClock(item.matureAt || item.dueAt || now))}`;
+      return `
+        <div class="pl-row is-ready" data-row-id="${id}">
+          <span class="pl-ready-tag">${plIcon('verify')}<span>Ready</span></span>
+          <button type="button" class="pl-row-main" data-act="open-verify" data-id="${id}">
+            <span class="pl-row-title">${star}${title}</span>
+            <span class="pl-row-meta"><span>${why}</span><span>${esc(plUnitLabel(item))}</span>${Number(item.amount) > 0 ? `<span class="tabular">$${fmtInt(item.amount)}</span>` : ''}<span class="tabular">${esc(plDur(item.estMin || 20))}</span></span>
+          </button>
+          <button type="button" class="pl-verify-btn" data-act="open-verify" data-id="${id}" aria-label="Verify ${title}">Verify</button>
+        </div>
+      `;
+    }
+    const done = Boolean(item.completed);
+    const futureHold = isHoldOrTimerRecord(item) && Number(item.matureAt || item.dueAt || 0) > now;
+    const drag = opts.draggable && !done && !futureHold ? ` draggable="true" data-drag-id="${id}"` : '';
+    const rowAction = done
+      ? `<button type="button" class="pl-row-btn" data-act="toggle-done" data-id="${id}" aria-label="Reopen ${title}">Reopen</button>`
+      : futureHold
+        ? ''
+        : `<button type="button" class="pl-row-btn" data-act="open-move" data-id="${id}" aria-label="Move ${title}">Move</button>`;
     return `
-      <div class="horizon-week-strip" role="tablist" aria-label="Plan Dates">
-        <button type="button" class="horizon-day-cell ${isAllSelected ? 'active' : ''}" data-plan-date="all" role="tab" aria-selected="${isAllSelected ? 'true' : 'false'}">
-          <span class="horizon-day-copy">
-            <span class="horizon-day-name">All Plans</span>
-            <span class="horizon-day-meta">All Dates${totalAllMins > 0 ? ` · <span class="horizon-day-load tabular">${esc(fmtDurationShort(totalAllMins))}</span>` : ''}</span>
-          </span>
-          <span class="horizon-day-count ${activeItems.length > 0 ? 'has-items' : 'is-zero'} tabular">${activeItems.length}</span>
+      <div class="pl-row${done ? ' is-done' : ''}${futureHold ? ' is-holding' : ''}" data-row-id="${id}"${drag}>
+        <button type="button" class="pl-check" role="checkbox" aria-checked="${done}" data-act="toggle-done" data-id="${id}" aria-label="${done ? 'Reopen' : 'Complete'} ${title}"><span class="pl-check-ring">${plIcon('check')}</span></button>
+        <button type="button" class="pl-row-main" data-act="open-workbench" data-id="${id}">
+          <span class="pl-row-title">${star}${title}</span>
+          ${plMetaHtml(item, now, opts)}
         </button>
-        ${dayCells.join('')}
+        ${rowAction}
+        <button type="button" class="pl-row-more" data-act="open-row-menu" data-id="${id}" aria-haspopup="menu" aria-label="More actions for ${title}">${plIcon('more')}</button>
       </div>
     `;
   }
 
-  function syncHorizonStripScroll(root, prevScrollLeft = 0) {
-    if (!root) return;
-    const strip = root.querySelector('.horizon-week-strip');
-    if (!strip) {
-      state.scrollSelectedDateIntoView = false;
-      return;
+  function plRowsHtml(list, now, opts = {}) {
+    return list.length ? `<div class="pl-rows">${list.map((r) => plRowHtml(r, now, opts)).join('')}</div>` : '';
+  }
+
+  function plSortForDay(list) {
+    return [...list].sort(
+      (a, b) =>
+        Number(Boolean(a.completed)) - Number(Boolean(b.completed)) ||
+        plPriRank(a) - plPriRank(b) ||
+        Number(a.dueAt || a.createdAt || 0) - Number(b.dueAt || b.createdAt || 0)
+    );
+  }
+
+  function plReadySectionHtml(model) {
+    if (!model.ready.length) return '';
+    return `
+      <section class="pl-sec pl-ready" id="pl-ready" aria-labelledby="pl-ready-h">
+        <div class="pl-sec-head"><h2 id="pl-ready-h">Ready to verify</h2><span class="pl-sec-count tabular">${model.ready.length}</span></div>
+        ${plRowsHtml(model.ready, model.now)}
+      </section>
+    `;
+  }
+
+  function plEarlierCardHtml(model, variant) {
+    const list = model.buckets.earlier;
+    const n = list.length;
+    if (!n) return '';
+    const label = `${n} earlier plan${n === 1 ? '' : 's'}`;
+    const oldest = list.map((r) => itemIsoDate(r)).filter(Boolean).sort()[0] || model.tIso;
+    if (state.earlierDeferredVisit) {
+      return `
+        <div class="pl-earlier is-quiet" id="pl-earlier">
+          <span class="tabular">${label}</span>
+          <button type="button" class="pl-link-btn" data-act="open-earlier-review">Review</button>
+        </div>
+      `;
     }
-    if (prevScrollLeft > 0) {
-      strip.scrollLeft = prevScrollLeft;
+    if (variant === 'compact') {
+      return `
+        <div class="pl-earlier is-compact" id="pl-earlier">
+          <div class="pl-earlier-copy"><strong class="tabular">${label}</strong><span>since ${esc(plDayMonth(oldest))}</span></div>
+          <div class="pl-earlier-acts">
+            <button type="button" class="pl-btn ghost sm" data-act="defer-earlier">Leave for later</button>
+            <button type="button" class="pl-btn primary sm" data-act="open-earlier-review" aria-label="Review ${label}">Review ${n}</button>
+          </div>
+        </div>
+      `;
     }
-    if (state.scrollSelectedDateIntoView) {
-      state.scrollSelectedDateIntoView = false;
-      const activeCell = strip.querySelector('.horizon-day-cell.active');
-      if (activeCell && strip.scrollWidth > strip.clientWidth + 2) {
-        const stripRect = strip.getBoundingClientRect();
-        const cellRect = activeCell.getBoundingClientRect();
-        if (cellRect.left < stripRect.left) {
-          strip.scrollLeft = Math.max(0, strip.scrollLeft - (stripRect.left - cellRect.left));
-        } else if (cellRect.right > stripRect.right) {
-          strip.scrollLeft += cellRect.right - stripRect.right;
+    const mins = list.reduce((s, r) => s + Number(r.estMin || 20), 0);
+    const peek = plEarlierSorted(list).slice(0, 3);
+    return `
+      <section class="pl-earlier is-rich" id="pl-earlier" aria-labelledby="pl-earlier-h">
+        <h2 class="pl-earlier-title tabular" id="pl-earlier-h">${label}</h2>
+        <div class="pl-earlier-acts">
+          <button type="button" class="pl-btn primary" data-act="open-earlier-review">Review ${n} plan${n === 1 ? '' : 's'}</button>
+          <button type="button" class="pl-btn ghost" data-act="defer-earlier">Leave for later</button>
+        </div>
+        <p class="pl-earlier-note">Choose what belongs today. Nothing moves until you confirm.</p>
+        <ul class="pl-earlier-peek" aria-label="Most urgent earlier plans">
+          ${peek
+            .map(
+              (r) =>
+                `<li><span class="pl-peek-title">${esc(r.title)}</span><span class="pl-peek-meta tabular">${esc(plUnitLabel(r))} · ${esc(plShortDate(itemIsoDate(r)))}</span></li>`
+            )
+            .join('')}
+        </ul>
+        <p class="pl-earlier-foot tabular">From ${esc(plDayMonth(oldest))} · ${esc(plDur(mins))} in total</p>
+      </section>
+    `;
+  }
+
+  function plComingUpHtml(model) {
+    const by = {};
+    for (const r of model.buckets.upcoming) {
+      const iso = itemIsoDate(r);
+      if (!iso) continue;
+      if (!by[iso]) by[iso] = { n: 0, m: 0 };
+      by[iso].n += 1;
+      by[iso].m += Number(r.estMin || 20);
+    }
+    const dates = Object.keys(by).sort().slice(0, 5);
+    const lines = dates.map(
+      (iso) => `
+        <button type="button" class="pl-line" data-plan-date="${iso}">
+          <span class="pl-line-l">${esc(plDayLabel(iso))}</span>
+          <span class="pl-line-r tabular">${by[iso].n} plan${by[iso].n === 1 ? '' : 's'} · ${esc(plDur(by[iso].m))}${plIcon('right', 'sm')}</span>
+        </button>
+      `
+    );
+    if (!dates.length) {
+      lines.push('<div class="pl-line is-static"><span class="pl-line-l">Nothing dated in the coming days</span></div>');
+    }
+    if (model.buckets.waiting.length) {
+      lines.push(`
+        <button type="button" class="pl-line" data-act="open-week-drawer" data-drawer="holds">
+          <span class="pl-line-l">Holds and timers</span>
+          <span class="pl-line-r tabular">${model.buckets.waiting.length} waiting${plIcon('right', 'sm')}</span>
+        </button>
+      `);
+    }
+    if (model.buckets.someday.length) {
+      lines.push(`
+        <button type="button" class="pl-line" data-act="open-week-drawer" data-drawer="someday">
+          <span class="pl-line-l">Someday and ideas</span>
+          <span class="pl-line-r tabular">${model.buckets.someday.length}${plIcon('right', 'sm')}</span>
+        </button>
+      `);
+    }
+    const np = plNextPrayer(model.now);
+    lines.push(`
+      <button type="button" class="pl-line pl-prayer-line" data-open-prayer="1">
+        <span class="pl-line-l">Next prayer · ${esc(np.label)}</span>
+        <span class="pl-line-r tabular">${esc(np.time24)}${np.tomorrow ? ' tomorrow' : ''} · in ${esc(plDur(np.inMin))}${plIcon('right', 'sm')}</span>
+      </button>
+    `);
+    lines.push(`
+      <button type="button" class="pl-line" data-plan-date="all">
+        <span class="pl-line-l">All dates</span>
+        <span class="pl-line-r tabular">${model.total} plan${model.total === 1 ? '' : 's'}${plIcon('right', 'sm')}</span>
+      </button>
+    `);
+    return `
+      <section class="pl-sec pl-coming" id="pl-coming" aria-labelledby="pl-coming-h">
+        <div class="pl-sec-head"><h2 id="pl-coming-h">Coming up</h2></div>
+        <div class="pl-lines">${lines.join('')}</div>
+      </section>
+    `;
+  }
+
+  function plSlotFormHtml(slot, iso) {
+    const name = PL_SLOT_NAMES[slot];
+    return `
+      <form class="pl-inline-form" data-inline-slot-form="${slot}" data-slot-date="${esc(iso)}">
+        <label class="sr-only" for="pl-slot-input-${slot}">New plan for ${name.toLowerCase()}</label>
+        <input type="text" class="pl-inline-input" id="pl-slot-input-${slot}" data-slot-inline-input="${slot}" enterkeyhint="done" placeholder="Plan for ${name.toLowerCase()}, ${esc(plDayWord(iso))}" required>
+        <button type="submit" class="pl-btn primary sm">Add</button>
+        <button type="button" class="pl-btn ghost sm" data-toggle-slot-add="${slot}">Cancel</button>
+      </form>
+    `;
+  }
+
+  function plPeriodsHtml(iso, model, opts = {}) {
+    const isToday = iso === model.tIso;
+    const p = computeShiaPrayerTimesForDate(iso);
+    const wins = {
+      morning: `Fajr ${p.fajr.time24} to Dohor ${p.dhuhr.time24}`,
+      afternoon: `Dohor ${p.dhuhr.time24} to Maghrib ${p.maghrib.time24}`,
+      evening: `After Maghrib ${p.maghrib.time24}`
+    };
+    const cur = isToday ? plCurrentSlot(model.now, iso) : '';
+    const items = plItemsOn(iso, model).filter((r) => !isReadyNowItem(r, model.now));
+    const graceDone = isToday
+      ? model.completed.filter((r) => isRecentlyCompleted(r, model.now) && (itemIsoDate(r) === iso || !itemIsoDate(r)))
+      : [];
+    let html = '';
+    for (const s of PL_SLOTS) {
+      const list = plSortForDay([...items, ...graceDone].filter((r) => plSlotOf(r) === s));
+      const mins = list.filter((r) => !r.completed).reduce((t, r) => t + Number(r.estMin || 20), 0);
+      const past = isToday && PL_SLOTS.indexOf(s) < PL_SLOTS.indexOf(cur);
+      const composerOpen = state.activeInlineSlotId === s;
+      if (!list.length && past && !composerOpen) continue;
+      const name = PL_SLOT_NAMES[s];
+      html += `
+        <section class="pl-period${list.length ? '' : ' is-empty'}${s === cur ? ' is-now' : ''}" data-period="${s}" aria-labelledby="pl-p-${s}">
+          <div class="pl-period-head">
+            <h3 id="pl-p-${s}"><span class="pl-period-name">${name}</span><span class="pl-period-window tabular">${esc(wins[s])}</span></h3>
+            ${mins ? `<span class="pl-period-load tabular">${esc(plDur(mins))}</span>` : ''}
+            ${list.length && !composerOpen ? `<button type="button" class="pl-period-add" data-toggle-slot-add="${s}" aria-label="Add a plan to ${name.toLowerCase()}">${plIcon('plus')}</button>` : ''}
+          </div>
+          ${s === cur ? `<div class="pl-now"><span class="tabular">Now ${esc(plClock(model.now))}</span></div>` : ''}
+          ${plRowsHtml(list, model.now, { draggable: opts.draggable })}
+          ${
+            composerOpen
+              ? plSlotFormHtml(s, iso)
+              : list.length
+                ? ''
+                : `<button type="button" class="pl-insert" data-toggle-slot-add="${s}">${plIcon('plus')}<span>Add to ${name.toLowerCase()}</span></button>`
+          }
+          ${
+            s === 'evening' && isToday
+              ? `<div class="pl-close-row"><button type="button" class="pl-btn secondary" data-open-evening-close="1">${plIcon('moon')}<span>Evening close</span><span class="pl-btn-hint tabular">from ${esc(plEveningCloseTime(iso))}</span></button></div>`
+              : ''
+          }
+        </section>
+      `;
+    }
+    return html;
+  }
+
+  function plDoneTodayHtml(model) {
+    const list = model.completed
+      .filter((r) => epochToIsoLocal(r.completedAt || r.updatedAt || 0) === model.tIso && !isRecentlyCompleted(r, model.now))
+      .sort((a, b) => Number(b.completedAt || 0) - Number(a.completedAt || 0));
+    if (!list.length) return '';
+    return `
+      <details class="pl-drawer" data-drawer="done-today">
+        <summary><span>Done today</span><span class="pl-drawer-n tabular">${list.length}</span>${plIcon('chevron', 'pl-drawer-chev')}</summary>
+        ${plRowsHtml(list, model.now, { done: true })}
+      </details>
+    `;
+  }
+
+  function plOverloadHtml(model) {
+    const over = model.plannedToday - PL_BUDGET_MIN;
+    if (over <= 0) return '';
+    return `
+      <div class="pl-over" role="status">
+        ${plIcon('alert')}
+        <div class="pl-over-copy"><strong class="tabular">Over 4h by ${esc(plDur(over))}</strong><span>Smart balance previews what can move while high priority, pinned, timed and held plans stay.</span></div>
+        <button type="button" class="pl-btn secondary sm" data-act="preview-smart-balance">Preview balance</button>
+      </div>
+    `;
+  }
+
+  function plEmptyDayHtml(iso, model) {
+    if (iso === model.tIso) {
+      return `
+        <section class="pl-empty" id="pl-empty" aria-labelledby="pl-empty-h">
+          <h2 id="pl-empty-h">Nothing planned yet</h2>
+          <button type="button" class="pl-example" data-example-text="Call Karim tomorrow after Dohor">Call Karim tomorrow after Dohor</button>
+          <p>Write plans the way you say them. Date, prayer window and person appear for you to check before anything saves.</p>
+        </section>
+      `;
+    }
+    return `
+      <div class="pl-empty is-day" id="pl-empty">
+        <h2>Nothing on ${esc(plShortDate(iso))}</h2>
+        <p class="tabular">4h available.</p>
+      </div>
+    `;
+  }
+
+  function plDayBodyHtml(model) {
+    const iso = plSelectedIso();
+    if (iso !== model.tIso) {
+      const items = plItemsOn(iso, model);
+      return `${items.length ? '' : plEmptyDayHtml(iso, model)}${plPeriodsHtml(iso, model)}${plComingUpHtml(model)}`;
+    }
+    const todayEmpty =
+      model.buckets.today.length === 0 && !model.completed.some((r) => isRecentlyCompleted(r, model.now));
+    const earlierN = model.buckets.earlier.length;
+    let html = plReadySectionHtml(model);
+    html += plEarlierCardHtml(model, todayEmpty ? 'rich' : 'compact');
+    html += plLiveNoticeHtml(model.now);
+    html += plOverloadHtml(model);
+    if (todayEmpty && earlierN === 0) html += plEmptyDayHtml(iso, model) + plPeriodsHtml(iso, model);
+    else if (!todayEmpty) html += plPeriodsHtml(iso, model);
+    html += plDoneTodayHtml(model);
+    html += plComingUpHtml(model);
+    return html;
+  }
+
+  function plAllDatesHtml(model) {
+    const b = model.buckets;
+    const groups = [];
+    groups.push({ key: 'today', title: 'Today', list: plSortForDay(b.today) });
+    groups.push({ key: 'earlier', title: 'Earlier', list: plEarlierSorted(b.earlier), showDate: true });
+    const byDate = {};
+    for (const r of b.upcoming) {
+      const iso = itemIsoDate(r);
+      (byDate[iso] = byDate[iso] || []).push(r);
+    }
+    for (const iso of Object.keys(byDate).sort()) {
+      groups.push({ key: iso, title: plDayLabel(iso), list: plSortForDay(byDate[iso]), iso });
+    }
+    groups.push({ key: 'waiting', title: 'Holds and timers', list: b.waiting });
+    groups.push({ key: 'someday', title: 'Someday and ideas', list: b.someday });
+    const parts = [
+      `${b.today.length} today`,
+      `${b.earlier.length} earlier`,
+      `${b.upcoming.length} coming up`,
+      b.waiting.length ? `${b.waiting.length} waiting` : '',
+      b.someday.length ? `${b.someday.length} someday` : ''
+    ].filter(Boolean);
+    const sections = groups
+      .filter((g) => g.list.length)
+      .map((g) => {
+        const mins = g.list.reduce((s, r) => s + Number(r.estMin || 20), 0);
+        return `
+          <section class="pl-sec pl-all-group" data-all-group="${esc(g.key)}">
+            <div class="pl-sec-head"><h2>${esc(g.title)} <span class="pl-sec-count tabular">${g.list.length}</span></h2><span class="pl-sec-meta tabular">${esc(plDur(mins))}</span></div>
+            ${plRowsHtml(g.list, model.now, { showDate: g.showDate })}
+          </section>
+        `;
+      })
+      .join('');
+    return `
+      <div class="pl-reconcile tabular" id="pl-reconcile"><strong>${model.total} plan${model.total === 1 ? '' : 's'}</strong><span>${parts.join(' + ')}</span></div>
+      ${sections || '<div class="pl-empty"><h2>No active plans</h2><p>Add one above.</p></div>'}
+    `;
+  }
+
+  function plWeekHtml(model) {
+    const offset = Math.max(0, Number(state.plWeekOffset || 0));
+    const start = shiftIsoDate(model.tIso, offset * 7);
+    const end = shiftIsoDate(start, 6);
+    const days = Array.from({ length: 7 }, (_, i) => shiftIsoDate(start, i));
+    const sel = days.includes(plSelectedIso()) ? plSelectedIso() : days[0];
+    const cells = days
+      .map((iso) => {
+        const items = plItemsOn(iso, model);
+        const load = items.reduce((s, r) => s + Number(r.estMin || 20), 0);
+        const over = load > PL_BUDGET_MIN;
+        const pct = Math.min(100, Math.round((load / 360) * 100));
+        const d = plIsoDateObj(iso);
+        return `
+          <button type="button" role="tab" class="pl-week-day${over ? ' is-over' : ''}${iso === model.tIso ? ' is-today' : ''}" data-plan-date="${iso}" data-drop-date="${iso}" aria-selected="${iso === sel}" tabindex="${iso === sel ? 0 : -1}" aria-label="${esc(plTitleFor(iso))}, ${esc(load ? `${plDur(load)} planned` : 'nothing planned')}${over ? ', over 4h' : ''}">
+            <span class="pl-wd-name">${iso === model.tIso ? 'Today' : PL_DOW[d.getDay()]}</span>
+            <span class="pl-wd-date tabular">${esc(plDayMonth(iso))}</span>
+            <span class="pl-wd-bar" aria-hidden="true"><i style="width:${pct}%"></i><b></b></span>
+            <span class="pl-wd-load tabular">${load ? esc(plDur(load)) : 'Free'}${items.length ? ` · ${items.length}` : ''}</span>
+            ${over ? '<span class="pl-tag warn">Over</span>' : ''}
+          </button>
+        `;
+      })
+      .join('');
+    const selLoad = plLoadOn(sel, model);
+    const selItems = plItemsOn(sel, model);
+    const drawers = [
+      { id: 'holds', title: 'Holds and timers', list: model.buckets.waiting, hint: 'Each unlocks on its own; Ready items move to Today.' },
+      {
+        id: 'someday',
+        title: 'Someday and ideas',
+        list: model.buckets.someday,
+        hint: 'Parked, undated and idea plans. Move one to give it a date.'
+      }
+    ];
+    return `
+      <div class="pl-week-nav">
+        <button type="button" class="pl-icon-btn" data-act="week-shift" data-delta="-1" aria-label="Previous week" ${offset <= 0 ? 'disabled' : ''}>${plIcon('left')}</button>
+        <span class="pl-week-range tabular">${esc(plDayMonth(start))} to ${esc(plDayMonth(end))}</span>
+        <button type="button" class="pl-icon-btn" data-act="week-shift" data-delta="1" aria-label="Next week">${plIcon('right')}</button>
+        ${offset ? '<button type="button" class="pl-btn ghost sm" data-act="week-shift" data-delta="0">This week</button>' : ''}
+      </div>
+      <div class="pl-week" role="tablist" aria-label="Days of the week">${cells}</div>
+      <section class="pl-week-agenda" aria-labelledby="pl-week-sel-h">
+        <div class="pl-sec-head"><h2 id="pl-week-sel-h">${esc(plTitleFor(sel))}</h2><span class="pl-sec-meta tabular">${selLoad ? `${esc(plDur(selLoad))} of 4h` : '4h free'}</span></div>
+        ${sel === model.tIso ? plReadySectionHtml(model) : ''}
+        ${selItems.length ? '' : '<p class="pl-quiet">Nothing planned. Add to a prayer window below or move a plan here.</p>'}
+        ${plPeriodsHtml(sel, model, { draggable: true })}
+      </section>
+      ${drawers
+        .map(
+          (dr) => `
+        <details class="pl-drawer" data-drawer="${dr.id}"${state.plOpenDrawer === dr.id ? ' open' : ''}>
+          <summary><span>${esc(dr.title)}</span><span class="pl-drawer-n tabular">${dr.list.length}</span>${plIcon('chevron', 'pl-drawer-chev')}</summary>
+          <p class="pl-drawer-hint">${esc(dr.hint)}</p>
+          ${dr.list.length ? plRowsHtml(dr.list, model.now, { draggable: true, showDate: dr.id === 'someday' }) : '<p class="pl-quiet">Nothing here.</p>'}
+        </details>
+      `
+        )
+        .join('')}
+    `;
+  }
+
+  const PL_DOMAINS = [
+    { id: 'manufacturing', title: 'Manufacturing & Construction', short: 'WTC · Mfg', match: (r) => r.buId === 'manufacturing' },
+    { id: 'hospitality', title: 'Hospitality & Resorts', short: 'Resorts', match: (r) => r.buId === 'hospitality' },
+    { id: 'trading', title: 'Trading', short: 'Korri · Trading', match: (r) => r.buId === 'trading' },
+    { id: 'realestate_ins', title: 'Real Estate & Insurance', short: 'RE · Ins', match: (r) => r.buId === 'realestate_ins' },
+    {
+      id: 'holding',
+      title: 'Holding & Finance',
+      short: 'Holding',
+      match: (r) => r.buId === 'holding' || (!r.buId && (r.category === 'work' || r.category === 'payments'))
+    },
+    { id: 'tech', title: 'Platform & Tech', short: 'Tech', match: (r) => r.buId === 'tech' },
+    { id: 'people', title: 'People & Follow-ups', short: 'People', match: (r) => !r.buId && r.category === 'people' },
+    {
+      id: 'personal',
+      title: 'Family, Personal & Ideas',
+      short: 'Personal',
+      match: (r) =>
+        !r.buId &&
+        ['family', 'ideas', 'want_to_do', 'verify', 'shipping'].includes(r.category)
+    }
+  ];
+
+  function plDomainsHtml(model) {
+    const allNonDeleted = state.reminders.filter((r) => r && !r.deleted);
+    const entries = PL_DOMAINS.map((dom) => ({
+      dom,
+      items: model.active.filter(dom.match),
+      freq: allNonDeleted.filter(dom.match).length
+    }))
+      .filter((e) => e.items.length > 0)
+      .sort((a, b) => b.items.length - a.items.length || b.freq - a.freq);
+    if (!entries.length) {
+      return '<div class="pl-empty"><h2>No active plans</h2><p>Plans you add are grouped by business unit here.</p></div>';
+    }
+    const open = state.plOpenDomains || {};
+    return entries
+      .map(({ dom, items }) => {
+        const mins = items.reduce((s, r) => s + Number(r.estMin || 20), 0);
+        const earlierN = items.filter((r) => isCarriedOverItem(r, model.now)).length;
+        const todayN = items.filter((r) => matchesPlanDateFilter(r, model.tIso, model.now)).length;
+        const sorted = [...items].sort(
+          (a, b) =>
+            ['today', 'earlier', 'upcoming', 'waiting', 'someday'].indexOf(plBucket(a, model.now, model.tIso)) -
+              ['today', 'earlier', 'upcoming', 'waiting', 'someday'].indexOf(plBucket(b, model.now, model.tIso)) ||
+            plPriRank(a) - plPriRank(b)
+        );
+        return `
+          <details class="bu-plan-card pl-domain" data-domain="${dom.id}"${open[dom.id] ? ' open' : ''}>
+            <summary>
+              <span class="pl-domain-title">${esc(dom.title)}</span>
+              <span class="pl-domain-meta tabular">${items.length} plan${items.length === 1 ? '' : 's'} · ${esc(plDur(mins))}${todayN ? ` · ${todayN} today` : ''}${earlierN ? ` · ${earlierN} earlier` : ''}</span>
+              ${plIcon('chevron', 'pl-drawer-chev')}
+            </summary>
+            ${plRowsHtml(sorted, model.now, { showDate: true })}
+            <form class="pl-inline-form" data-inline-bu-form="${dom.id}">
+              <label class="sr-only" for="pl-bu-input-${dom.id}">New plan for ${esc(dom.title)}</label>
+              <input type="text" class="pl-inline-input" id="pl-bu-input-${dom.id}" enterkeyhint="done" placeholder="Add a plan to ${esc(dom.short)}" required>
+              <button type="submit" class="pl-btn primary sm">Add</button>
+            </form>
+          </details>
+        `;
+      })
+      .join('');
+  }
+
+  function plDoneHtml(model) {
+    const q = String(state.plDoneQuery || '').trim().toLowerCase();
+    const list = model.completed
+      .filter(
+        (r) =>
+          !q ||
+          [r.title, r.notes, r.assigneeName, plUnitLabel(r)].some((v) => String(v || '').toLowerCase().includes(q))
+      )
+      .sort(
+        (a, b) =>
+          Number(b.completedAt || b.updatedAt || 0) - Number(a.completedAt || a.updatedAt || 0)
+      );
+    const groups = {};
+    for (const r of list) {
+      const iso = epochToIsoLocal(r.completedAt || r.updatedAt || 0) || 'unknown';
+      (groups[iso] = groups[iso] || []).push(r);
+    }
+    const yIso = shiftIsoDate(model.tIso, -1);
+    const sections = Object.keys(groups)
+      .sort()
+      .reverse()
+      .map(
+        (iso) => `
+        <section class="pl-sec pl-done-group" data-done-date="${esc(iso)}">
+          <div class="pl-sec-head"><h2>${esc(iso === model.tIso ? 'Today' : iso === yIso ? 'Yesterday' : iso === 'unknown' ? 'Earlier' : plShortDate(iso))}</h2><span class="pl-sec-count tabular">${groups[iso].length}</span></div>
+          ${plRowsHtml(groups[iso], model.now, { done: true })}
+        </section>
+      `
+      )
+      .join('');
+    return `
+      <div class="pl-search">
+        ${plIcon('search')}
+        <label class="sr-only" for="pl-done-search">Search done plans</label>
+        <input type="search" id="pl-done-search" value="${esc(state.plDoneQuery || '')}" placeholder="Search done plans" autocomplete="off" enterkeyhint="search">
+      </div>
+      ${
+        sections ||
+        `<div class="pl-empty"><h2>${q ? 'No matches' : 'Nothing done yet'}</h2><p>${
+          q ? 'Try another word.' : 'Completed plans appear here grouped by day. Reopen returns a plan to a visible date.'
+        }</p></div>`
+      }
+    `;
+  }
+
+  function plRenderHead(model) {
+    const head = document.getElementById('planning-head');
+    if (!head) return;
+    head.hidden = state.activeTab !== 'planning';
+    if (head.hidden) return;
+    const isAll = state.selectedPlanDate === 'all' && state.planningMode === 'day';
+    const iso = plSelectedIso();
+    const isToday = !isAll && iso === model.tIso;
+    let title;
+    let load;
+    if (isAll) {
+      title = 'All dates';
+      load = `<span class="tabular">${model.total} plans across all dates</span>`;
+    } else {
+      title = plTitleFor(iso);
+      const planned = plLoadOn(iso, model);
+      const over = planned - PL_BUDGET_MIN;
+      if (!planned) {
+        load = '<span>Nothing scheduled · <span class="tabular">4h</span> available</span>';
+      } else {
+        const pct = Math.min(100, Math.round((planned / PL_BUDGET_MIN) * 100));
+        load = `
+          <span class="pl-load-bar${over > 0 ? ' is-over' : ''}" role="img" aria-label="${esc(plDur(planned))} of 4h"><i style="width:${pct}%"></i></span>
+          <span><strong class="tabular">${esc(plDur(planned))}</strong> planned of <span class="tabular">4h</span> · ${
+            over > 0
+              ? `<span class="pl-over-word tabular">Over by ${esc(plDur(over))}</span>`
+              : `<span class="tabular">${esc(plDur(PL_BUDGET_MIN - planned))}</span> free`
+          }</span>
+        `;
+      }
+      if (isToday) {
+        const np = plNextPrayer(model.now);
+        load += `<button type="button" class="pl-prayer-link" data-open-prayer="1">${esc(np.label)} <span class="tabular">${esc(np.time24)}</span>${np.tomorrow ? ' tomorrow' : ''} · in <span class="tabular">${esc(plDur(np.inMin))}</span></button>`;
+        const focus = model.buckets.today.filter((r) => r.isFocusOutcome);
+        if (focus.length) {
+          load += `<button type="button" class="pl-focus-link" data-act="jump-focus" data-id="${esc(focus[0].id)}">${plIcon('star')}<span>${esc(focus[0].title)}</span>${focus.length > 1 ? `<span class="tabular">+${focus.length - 1}</span>` : ''}</button>`;
         }
       }
     }
+    const undo = state.lastBulkTriageUndo
+      ? `<button type="button" class="pl-btn secondary sm pl-undo-chip" data-act="undo-bulk-triage" aria-label="Undo ${esc(state.lastBulkTriageUndo.label || 'last change')}">${plIcon('undo')}<span class="pl-lbl">Undo</span></button>`
+      : '';
+    const back =
+      !isToday && (state.planningMode === 'day' || state.planningMode === 'week')
+        ? `<button type="button" class="pl-btn ghost sm" data-act="go-today">${plIcon('left')}<span>Today</span></button>`
+        : '';
+    head.innerHTML = `
+      <div class="pl-head-in">
+        <div class="pl-head-main">
+          <h1 class="pl-date-title" id="plan-date-title">
+            <button type="button" class="pl-date-btn" data-act="open-date-picker" aria-haspopup="dialog"><span class="pl-date-text">${esc(title)}</span><span class="pl-date-chev" aria-hidden="true">${plIcon('chevron')}</span><span class="sr-only">, choose a date</span></button>
+          </h1>
+          <div class="pl-load" id="plan-load">${load}</div>
+        </div>
+        <div class="pl-head-actions">
+          ${back}${undo}
+          <button type="button" class="pl-btn secondary pl-tools-btn" id="btn-plan-tools" data-act="open-plan-tools" aria-haspopup="menu" aria-expanded="false" aria-label="Plan tools">${plIcon('tools')}<span class="pl-lbl">Plan tools</span></button>
+        </div>
+      </div>
+    `;
+  }
+
+  // Live alerts while the app is open appear as an inline status line, never as a notice floating over controls.
+  function showInlineNotice(text) {
+    const clean = String(text || '')
+      .replace(/\p{Extended_Pictographic}️?/gu, '')
+      .replace(/\s+[—–]\s+/g, ': ')
+      .replace(/\s{2,}/g, ' ')
+      .trim();
+    if (!clean) return;
+    state.plLiveNotice = { text: clean, at: Date.now() };
+    if (state.activeTab === 'planning' && !isFormControlFocused()) renderPlanningView();
+  }
+
+  function plLiveNoticeHtml(now) {
+    const n = state.plLiveNotice;
+    if (!n || now - n.at > 10 * 60000) return '';
+    return `
+      <div class="pl-live" id="pl-live">
+        ${plIcon('clock')}
+        <span class="pl-live-text" role="status">${esc(n.text)}</span>
+        <span class="pl-live-time tabular">${esc(plClock(n.at))}</span>
+        <button type="button" class="pl-icon-btn" data-act="dismiss-live" aria-label="Dismiss this alert">${plIcon('x')}</button>
+      </div>
+    `;
+  }
+
+  function renderPlanningView() {
+    const root = document.getElementById('view-planning');
+    if (!root) return;
+    const model = plModel();
+    const mode = normalizePlanningMode(state.planningMode);
+    state.planningMode = mode;
+    if (
+      state.selectedPlanDate &&
+      state.selectedPlanDate !== 'all' &&
+      (!/^\d{4}-\d{2}-\d{2}$/.test(state.selectedPlanDate) || state.selectedPlanDate === model.tIso)
+    ) {
+      state.selectedPlanDate = '';
+    }
+    if (state.selectedPlanDate === 'all' && mode !== 'day') state.selectedPlanDate = '';
+    plRenderHead(model);
+
+    const b = model.buckets;
+    const counts = {
+      today: b.today.length,
+      earlier: b.earlier.length,
+      upcoming: b.upcoming.length,
+      waiting: b.waiting.length,
+      someday: b.someday.length,
+      total: model.total,
+      done: model.completed.length,
+      ready: model.ready.length,
+      planned: model.plannedToday
+    };
+    for (const [k, v] of Object.entries(counts)) root.setAttribute(`data-count-${k}`, String(v));
+    root.setAttribute('data-plan-mode', mode);
+    root.setAttribute('data-selected-date', state.selectedPlanDate === 'all' ? 'all' : plSelectedIso());
+
+    const tabs = [
+      ['day', 'Day', counts.today],
+      ['week', 'Week', null],
+      ['domains', 'Domains', counts.total],
+      ['completed', 'Done', counts.done]
+    ];
+    const tabsHtml = `
+      <div class="pl-tabs" role="tablist" aria-label="Planning views">
+        ${tabs
+          .map(
+            ([id, label, n]) => `
+          <button type="button" role="tab" class="planning-mode-btn${mode === id ? ' active' : ''}" id="pl-tab-${id}" data-planning-mode="${id}" aria-selected="${mode === id}" aria-controls="pl-body" tabindex="${mode === id ? 0 : -1}">${label}${n !== null ? `<span class="pl-tab-n tabular">${n}</span>` : ''}</button>
+        `
+          )
+          .join('')}
+      </div>
+    `;
+    let body;
+    if (mode === 'week') body = plWeekHtml(model);
+    else if (mode === 'domains') body = plDomainsHtml(model);
+    else if (mode === 'completed') body = plDoneHtml(model);
+    else if (state.selectedPlanDate === 'all') body = plAllDatesHtml(model);
+    else body = plDayBodyHtml(model);
+    root.innerHTML = `${tabsHtml}<div class="pl-body" id="pl-body" role="tabpanel" aria-labelledby="pl-tab-${mode}" data-mode="${mode}">${mode === 'day' && state.selectedPlanDate !== 'all' && plSelectedIso() === model.tIso ? '' : plLiveNoticeHtml(model.now)}${body}</div>`;
+  }
+
+  /* ---------- Undo, moves & toggles ---------- */
+  function plRecordUndo(items, label) {
+    state.lastBulkTriageUndo = {
+      label,
+      at: Date.now(),
+      items: items.filter(Boolean).map((r) => {
+        const snap = { id: r.id, updatedAt: Number(r.updatedAt || 0) };
+        for (const f of PL_UNDO_FIELDS) snap[f] = r[f] === undefined ? null : r[f];
+        return snap;
+      })
+    };
+  }
+
+  // Record each plan's updatedAt right after an action so Undo never overwrites a later edit.
+  function plStampUndo(items) {
+    const undo = state.lastBulkTriageUndo;
+    if (!undo) return;
+    undo.after = {};
+    for (const it of items) if (it) undo.after[it.id] = Number(it.updatedAt || 0);
+  }
+
+  function plRearmTimer(item) {
+    cancelCloudTimerPush(item.id)
+      .catch(() => {})
+      .then(() => {
+        if (!item.completed && !item.deleted && (item.dueAt || item.matureAt)) {
+          return scheduleCloudTimerPush(item, null, true);
+        }
+        return null;
+      })
+      .catch(() => {});
+  }
+
+  function plRestoreUndo() {
+    const undo = state.lastBulkTriageUndo;
+    if (!undo || !Array.isArray(undo.items)) return false;
+    const nowTs = Date.now();
+    let restored = 0;
+    let skipped = 0;
+    for (const snap of undo.items) {
+      const target = state.reminders.find((r) => r.id === snap.id);
+      if (!target) continue;
+      if (undo.after && undo.after[snap.id] !== undefined && Number(target.updatedAt || 0) !== undo.after[snap.id]) {
+        skipped += 1;
+        continue;
+      }
+      restored += 1;
+      for (const f of Object.keys(snap)) {
+        if (f === 'id' || f === 'updatedAt') continue;
+        if (snap[f] === null) delete target[f];
+        else target[f] = snap[f];
+      }
+      target.updatedAt = Math.max(nowTs, Number(snap.updatedAt || 0) + 1);
+      if (state.recentlyCompletedUntil) delete state.recentlyCompletedUntil[target.id];
+      plRearmTimer(target);
+    }
+    state.lastBulkTriageUndo = null;
+    saveLocalState();
+    renderAll();
+    syncAll().catch(() => {});
+    showToast(
+      skipped && !restored
+        ? 'Nothing undone: the plan changed after that action'
+        : skipped
+          ? `Undone for ${restored}; ${skipped} changed since and stay as they are`
+          : `Undone: ${undo.label || 'last change'}`
+    );
+    return true;
+  }
+
+  // iso: 'YYYY-MM-DD' moves the date, '' parks with no date, null keeps the date.
+  function plMoveItem(item, iso, slot) {
+    if (!item) return;
+    const beforeDue = Number(item.dueAt || 0);
+    if (iso === '') {
+      item.planDate = '';
+      item.horizon = 'backlog';
+      item.kind = 'parked';
+      item.hasAlarm = false;
+      item.dueAt = 0;
+      item.matureAt = 0;
+    } else if (iso) {
+      item.planDate = iso;
+      item.horizon = horizonFromIso(iso);
+      if (item.kind === 'parked') item.kind = 'task';
+      if (item.hasAlarm && beforeDue > 0 && !isHoldOrTimerRecord(item)) {
+        const d = new Date(beforeDue);
+        const [yy, mm, dd] = iso.split('-').map(Number);
+        item.dueAt = new Date(yy, mm - 1, dd, d.getHours(), d.getMinutes(), 0, 0).getTime();
+      }
+    }
+    if (slot && PL_SLOTS.includes(slot)) item.daySlot = slot;
+    item.updatedAt = Date.now();
+  }
+
+  function plAfterMoves(items, toastMsg, focusId = '') {
+    plStampUndo(items);
+    saveLocalState();
+    renderAll();
+    for (const it of items) plRearmTimer(it);
+    syncAll().catch(() => {});
+    showToast(toastMsg, { undo: true });
+    plFlashRows(items.map((it) => it.id));
+    const target =
+      (focusId && document.querySelector(`#view-planning [data-act="open-workbench"][data-id="${CSS.escape(focusId)}"]`)) ||
+      document.querySelector('#view-planning [data-act="open-earlier-review"]') ||
+      document.querySelector('#planning-head [data-act="open-date-picker"]');
+    if (target) {
+      target.focus({ preventScroll: true });
+      if (focusId && target.closest('.pl-row')) {
+        target.scrollIntoView({ block: 'center', behavior: plReducedMotion() ? 'auto' : 'smooth' });
+      }
+    }
+  }
+
+  function plReducedMotion() {
+    return Boolean(window.matchMedia && window.matchMedia('(prefers-reduced-motion: reduce)').matches);
+  }
+
+  function plFlashRows(ids) {
+    for (const id of ids) {
+      const row = document.querySelector(`#view-planning .pl-row[data-row-id="${CSS.escape(id)}"]`);
+      if (!row) continue;
+      row.classList.add('is-flash');
+      setTimeout(() => row.classList.remove('is-flash'), 900);
+    }
+  }
+
+  function plToggleDone(item) {
+    plRecordUndo([item], item.completed ? 'Reopen' : 'Complete');
+    if (!item.completed && (item.recur === 'daily' || item.recur === 'weekly')) {
+      const deltaMs = item.recur === 'weekly' ? 7 * 86400000 : 86400000;
+      const base = Math.max(Date.now(), Number(item.dueAt || item.matureAt || Date.now()));
+      item.dueAt = base + deltaMs;
+      if (item.matureAt) item.matureAt = base + deltaMs;
+      item.completed = false;
+      item.updatedAt = Date.now();
+      plStampUndo([item]);
+      saveLocalState();
+      renderAll();
+      plRearmTimer(item);
+      syncAll().catch(() => {});
+      showToast(`Done for now. Repeats ${item.recur === 'weekly' ? 'in 7 days' : 'tomorrow'}`, { undo: true });
+      return;
+    }
+    const nowTs = Date.now();
+    item.completed = !item.completed;
+    let msg;
+    if (item.completed) {
+      item.completedAt = nowTs;
+      if (item.isDelegated) item.delegationStatus = 'verified';
+      // Keep the checked row in place for 2.2s so neighbouring rows never shift under a thumb.
+      if (!state.recentlyCompletedUntil) state.recentlyCompletedUntil = {};
+      const graceUntil = nowTs + 2200;
+      for (const k of Object.keys(state.recentlyCompletedUntil)) {
+        if (Number(state.recentlyCompletedUntil[k] || 0) > nowTs) state.recentlyCompletedUntil[k] = graceUntil;
+        else delete state.recentlyCompletedUntil[k];
+      }
+      state.recentlyCompletedUntil[item.id] = graceUntil;
+      if (recentlyCompletedTimer) clearTimeout(recentlyCompletedTimer);
+      recentlyCompletedTimer = setTimeout(() => {
+        const tNow = Date.now();
+        for (const k of Object.keys(state.recentlyCompletedUntil || {})) {
+          if (Number(state.recentlyCompletedUntil[k] || 0) <= tNow) delete state.recentlyCompletedUntil[k];
+        }
+        requestBackgroundRender();
+      }, 2260);
+      msg = item.delegationStatus === 'verified' ? `Verified: ${item.title}` : `Completed: ${item.title}`;
+    } else {
+      item.completedAt = 0;
+      if (state.recentlyCompletedUntil) delete state.recentlyCompletedUntil[item.id];
+      // Reopen lands somewhere visible: plans dated before today come back to Today.
+      const iso = itemIsoDate(item);
+      const tIso = todayIso();
+      if (iso && iso < tIso && !isHoldOrTimerRecord(item)) {
+        item.planDate = tIso;
+        item.horizon = 'today';
+        if (item.kind === 'parked') item.kind = 'task';
+      }
+      const where = itemIsoDate(item);
+      msg = where ? `Reopened on ${plDayWord(where)}` : 'Reopened under Someday';
+    }
+    item.updatedAt = nowTs;
+    plStampUndo([item]);
+    saveLocalState();
+    renderAll();
+    plRearmTimer(item);
+    syncAll().catch(() => {});
+    showToast(msg, { undo: true });
+  }
+
+  /* ---------- Sheets, menus & previews ---------- */
+  function plOpenSheet(kind, titleHtml, bodyHtml, opts = {}) {
+    plCloseMenu(false);
+    const backdrop = document.getElementById('sheet-backdrop');
+    const dialog = document.getElementById('sheet-dialog');
+    const titleWrap = document.getElementById('sheet-title-wrap');
+    const body = document.getElementById('sheet-body');
+    if (!backdrop || !dialog || !titleWrap || !body) return;
+    state.openClusterSheetId = '';
+    state.openTaskWorkbenchId = '';
+    state.openSheetKind = `pl_${kind}`;
+    dialog.classList.remove('is-composer-sheet');
+    dialog.setAttribute('data-sheet-kind', kind);
+    titleWrap.innerHTML = `
+      <div class="pl-sheet-title">
+        <h2 class="pl-sheet-h" id="sheet-heading">${titleHtml}</h2>
+        ${opts.sub ? `<p class="pl-sheet-sub">${opts.sub}</p>` : ''}
+      </div>
+    `;
+    body.innerHTML = bodyHtml;
+    backdrop.hidden = false;
+    body.scrollTop = 0;
+    if (opts.focus) {
+      setTimeout(() => {
+        const el = body.querySelector(opts.focus);
+        if (el) el.focus({ preventScroll: true });
+      }, 40);
+    }
+  }
+
+  let plMenuOpener = null;
+  function plOpenMenu(anchor, title, itemsHtml) {
+    if (window.innerWidth < 744) {
+      plOpenSheet('menu', esc(title), `<div class="pl-menu-list" role="menu" aria-label="${esc(title)}">${itemsHtml}</div>`, {
+        focus: '[role="menuitem"]:not([disabled])'
+      });
+      return;
+    }
+    const pop = document.getElementById('pl-popover');
+    if (!pop) return;
+    plCloseMenu(false);
+    pop.innerHTML = `<div class="pl-menu-list" role="menu" aria-label="${esc(title)}">${itemsHtml}</div>`;
+    pop.hidden = false;
+    const r = anchor.getBoundingClientRect();
+    const w = pop.offsetWidth;
+    const h = pop.offsetHeight;
+    const left = Math.min(window.innerWidth - w - 8, Math.max(8, r.right - w));
+    let top = r.bottom + 6;
+    if (top + h > window.innerHeight - 8) top = Math.max(8, r.top - h - 6);
+    pop.style.left = `${left}px`;
+    pop.style.top = `${top}px`;
+    plMenuOpener = anchor;
+    anchor.setAttribute('aria-expanded', 'true');
+    pop.querySelector('[role="menuitem"]:not([disabled])')?.focus({ preventScroll: true });
+  }
+
+  function plCloseMenu(restoreFocus) {
+    const pop = document.getElementById('pl-popover');
+    if (!pop || pop.hidden) return false;
+    pop.hidden = true;
+    pop.innerHTML = '';
+    const opener = plMenuOpener;
+    plMenuOpener = null;
+    if (opener) {
+      opener.setAttribute('aria-expanded', 'false');
+      if (restoreFocus && opener.isConnected) opener.focus({ preventScroll: true });
+    }
+    return true;
+  }
+
+  function plMenuItem(o) {
+    const attrs = Object.entries(o.attrs || {})
+      .map(([k, v]) => ` ${k}="${esc(v)}"`)
+      .join('');
+    return `
+      <button type="button" role="menuitem" class="pl-menu-item${o.danger ? ' is-danger' : ''}${o.current ? ' is-current' : ''}"${attrs}${o.disabled ? ' disabled' : ''}>
+        ${plIcon(o.icon || 'right')}
+        <span class="pl-menu-label">${esc(o.label)}</span>
+        ${o.hint ? `<span class="pl-menu-hint tabular">${esc(o.hint)}</span>` : ''}
+        ${o.external ? `<span class="pl-menu-ext" aria-label="Opens outside Planner">${plIcon('external', 'sm')}</span>` : ''}
+      </button>
+    `;
+  }
+
+  function plToolsMenuHtml() {
+    const model = plModel();
+    const n = model.buckets.earlier.length;
+    return [
+      plMenuItem({ icon: 'balance', label: 'Smart balance', hint: 'Preview', attrs: { id: 'btn-auto-plan-today', 'data-act': 'preview-smart-balance' } }),
+      plMenuItem({ icon: 'list', label: 'Review earlier plans', hint: String(n), attrs: { 'data-act': 'open-earlier-review' }, disabled: !n }),
+      plMenuItem({ icon: 'top', label: 'Pull top 3 earlier', hint: 'Preview', attrs: { 'data-act': 'preview-pull-top3' }, disabled: !n }),
+      plMenuItem({ icon: 'park', label: 'Park earlier older than 7 days', hint: 'Preview', attrs: { 'data-act': 'preview-park-stale' }, disabled: !n }),
+      '<div class="pl-menu-sep" role="separator"></div>',
+      plMenuItem({ icon: 'calendar', label: 'All dates', hint: String(model.total), attrs: { 'data-plan-date': 'all' } }),
+      plMenuItem({ icon: 'moon', label: 'Evening close', attrs: { 'data-open-evening-close': '1' } }),
+      plMenuItem({ icon: 'people', label: 'Delegate a task', attrs: { id: 'btn-goto-delegation-studio' } }),
+      plMenuItem({ icon: 'form', label: 'Full plan form', attrs: { 'data-open-new-plan': '1' } }),
+      plMenuItem({ icon: 'mic', label: 'Voice, scan and shortcuts', attrs: { 'data-act': 'open-text-setup' } })
+    ].join('');
+  }
+
+  function plRowMenuHtml(item) {
+    const now = Date.now();
+    const id = item.id;
+    const slot = plSlotOf(item);
+    const futureHold = isHoldOrTimerRecord(item) && Number(item.matureAt || item.dueAt || 0) > now;
+    const isTheo =
+      item.buId === 'tech' ||
+      (window.PlannerEngine?.routeDomainAndPerson?.(item.title || '')?.isTheoCandidate ?? false);
+    const parts = [];
+    if (item.completed) {
+      parts.push(plMenuItem({ icon: 'undo', label: 'Reopen', attrs: { 'data-act': 'toggle-done', 'data-id': id } }));
+    } else if (futureHold) {
+      parts.push(plMenuItem({ icon: 'clock', label: 'Wait 24 hours more', attrs: { 'data-act': 'snooze-1d', 'data-id': id } }));
+      parts.push(plMenuItem({ icon: 'clock', label: 'Wait 3 days more', attrs: { 'data-act': 'snooze-3d', 'data-id': id } }));
+      parts.push(plMenuItem({ icon: 'verify', label: 'Ready now', attrs: { 'data-act': 'release-now', 'data-id': id } }));
+    } else {
+      parts.push(plMenuItem({ icon: 'move', label: 'Move', hint: 'Date and window', attrs: { 'data-act': 'open-move', 'data-id': id } }));
+      for (const s of PL_SLOTS) {
+        parts.push(
+          plMenuItem({
+            icon: s === 'evening' ? 'moon' : 'sun',
+            label: s === slot ? `${PL_SLOT_NAMES[s]} (current)` : `Move to ${PL_SLOT_NAMES[s].toLowerCase()}`,
+            attrs: { 'data-act': 'set-day-slot', 'data-id': id, 'data-slot': s },
+            disabled: s === slot,
+            current: s === slot
+          })
+        );
+      }
+      if (itemIsoDate(item) !== shiftIsoDate(todayIso(), 1)) {
+        parts.push(plMenuItem({ icon: 'calendar', label: 'Move to tomorrow', attrs: { 'data-act': 'set-horizon', 'data-id': id, 'data-horizon': 'tomorrow' } }));
+      }
+      parts.push(
+        plMenuItem({
+          icon: 'star',
+          label: item.isFocusOutcome ? 'Unpin focus' : 'Pin as focus',
+          attrs: { 'data-act': 'toggle-focus-outcome', 'data-id': id }
+        })
+      );
+    }
+    parts.push(plMenuItem({ icon: 'edit', label: 'Edit details', attrs: { 'data-act': 'open-workbench', 'data-id': id } }));
+    if (!item.completed && item.assigneeName) {
+      parts.push(plMenuItem({ icon: 'people', label: `Send to ${item.assigneeName} on WhatsApp`, attrs: { 'data-act': 'whatsapp', 'data-id': id }, external: true }));
+    }
+    if (!item.completed && isTheo) {
+      parts.push(plMenuItem({ icon: 'link', label: 'Hand to THEO', attrs: { 'data-act': 'hand-to-theo', 'data-id': id }, external: true }));
+    }
+    parts.push('<div class="pl-menu-sep" role="separator"></div>');
+    parts.push(plMenuItem({ icon: 'trash', label: 'Delete', danger: true, attrs: { 'data-act': 'delete', 'data-id': id } }));
+    return parts.join('');
+  }
+
+  function plOpenDatePicker() {
+    const model = plModel();
+    const sel = state.selectedPlanDate === 'all' ? 'all' : plSelectedIso();
+    const opts = [];
+    for (let i = 0; i < 14; i++) {
+      const iso = shiftIsoDate(model.tIso, i);
+      const items = plItemsOn(iso, model);
+      const load = items.reduce((s, r) => s + Number(r.estMin || 20), 0);
+      opts.push(`
+        <button type="button" class="pl-day-opt" data-plan-date="${iso}" aria-pressed="${sel === iso}">
+          <span class="pl-opt-l"><strong>${esc(plDayLabel(iso))}</strong>${i < 2 ? `<span>${esc(plShortDate(iso))}</span>` : ''}</span>
+          <span class="pl-opt-r tabular">${items.length ? `${items.length} plan${items.length === 1 ? '' : 's'} · ${esc(plDur(load))}` : 'Free'}${load > PL_BUDGET_MIN ? ' <span class="pl-tag warn">Over</span>' : ''}</span>
+        </button>
+      `);
+    }
+    const earlierN = model.buckets.earlier.length;
+    const body = `
+      <div class="pl-opt-list">
+        <button type="button" class="pl-day-opt" data-plan-date="all" aria-pressed="${sel === 'all'}">
+          <span class="pl-opt-l"><strong>All dates</strong><span>Overview</span></span>
+          <span class="pl-opt-r tabular">${model.total} plan${model.total === 1 ? '' : 's'}</span>
+        </button>
+        ${
+          earlierN
+            ? `<button type="button" class="pl-day-opt" data-act="open-earlier-review"><span class="pl-opt-l"><strong>Earlier plans</strong><span>Before today</span></span><span class="pl-opt-r tabular">${earlierN} to review</span></button>`
+            : ''
+        }
+        ${opts.join('')}
+      </div>
+      <div class="pl-field">
+        <label for="pl-date-other">Another date</label>
+        <input type="date" id="pl-date-other" class="pl-input" min="${model.tIso}">
+      </div>
+    `;
+    plOpenSheet('date_picker', 'Choose a date', body, { focus: '.pl-day-opt[aria-pressed="true"]' });
+  }
+
+  function plOpenEarlierReview(preset = '') {
+    const model = plModel();
+    const list = plEarlierSorted(model.buckets.earlier);
+    if (!list.length) {
+      showToast('No earlier plans to review');
+      return;
+    }
+    state.plReview = { sel: {}, dest: model.tIso, slot: 'keep' };
+    if (preset === 'top3') list.slice(0, 3).forEach((r) => (state.plReview.sel[r.id] = true));
+    const dates = list.map((r) => itemIsoDate(r)).filter(Boolean).sort();
+    const destOpts = [];
+    for (let i = 0; i < 7; i++) {
+      const iso = shiftIsoDate(model.tIso, i);
+      destOpts.push(`<option value="${iso}">${esc(plDayLabel(iso))}${i < 2 ? `, ${esc(plShortDate(iso))}` : ''}</option>`);
+    }
+    destOpts.push('<option value="someday">Someday, no date</option>');
+    const body = `
+      <div class="pl-quick">
+        <button type="button" class="pl-chip" data-act="review-select-top3">${plIcon('top', 'sm')}Select top 3</button>
+        <button type="button" class="pl-chip" data-act="review-clear">Clear</button>
+        <button type="button" class="pl-chip" data-act="preview-park-stale">${plIcon('park', 'sm')}Park older than 7 days</button>
+      </div>
+      <div class="pl-pick-list" role="group" aria-label="Earlier plans, most urgent first">
+        ${list
+          .map(
+            (r) => `
+          <label class="pl-pick" data-pick-id="${esc(r.id)}">
+            <input type="checkbox" data-pick-input="${esc(r.id)}"${state.plReview.sel[r.id] ? ' checked' : ''}>
+            <span class="pl-pick-body"><span class="pl-row-title">${esc(r.title)}</span>${plMetaHtml(r, model.now, { showDate: true })}</span>
+          </label>
+        `
+          )
+          .join('')}
+      </div>
+      <div class="pl-sheet-foot">
+        <p class="pl-summary" id="pl-review-summary" aria-live="polite"></p>
+        <div class="pl-foot-row">
+          <label class="sr-only" for="pl-review-dest">Move selected plans to</label>
+          <select id="pl-review-dest" class="pl-input">${destOpts.join('')}</select>
+          <label class="sr-only" for="pl-review-slot">Prayer window</label>
+          <select id="pl-review-slot" class="pl-input">
+            <option value="keep">Keep their window</option>
+            <option value="morning">Morning</option>
+            <option value="afternoon">Afternoon</option>
+            <option value="evening">Evening</option>
+          </select>
+        </div>
+        <button type="button" class="pl-btn primary block" id="pl-review-apply" data-act="apply-earlier-review" disabled>Bring forward</button>
+      </div>
+    `;
+    plOpenSheet('earlier_review', `<span class="tabular">${list.length}</span> earlier plan${list.length === 1 ? '' : 's'}`, body, {
+      sub: `From ${esc(plDayMonth(dates[0]))} to ${esc(plDayMonth(dates[dates.length - 1]))}. Most urgent first. Nothing moves until you apply.`,
+      focus: preset === 'top3' ? '#pl-review-apply' : '[data-pick-input]'
+    });
+    plUpdateReviewSummary();
+  }
+
+  function plUpdateReviewSummary() {
+    const r = state.plReview;
+    const sumEl = document.getElementById('pl-review-summary');
+    const btn = document.getElementById('pl-review-apply');
+    if (!r || !sumEl || !btn) return;
+    const model = plModel();
+    const items = Object.keys(r.sel)
+      .filter((k) => r.sel[k])
+      .map((id) => state.reminders.find((x) => x.id === id))
+      .filter(Boolean);
+    const n = items.length;
+    const mins = items.reduce((s, it) => s + Number(it.estMin || 20), 0);
+    const alarms = items.filter((it) => it.hasAlarm && Number(it.dueAt) > 0).length;
+    if (!n) {
+      const free = r.dest === 'someday' ? 0 : Math.max(0, PL_BUDGET_MIN - plLoadOn(r.dest, model));
+      sumEl.innerHTML =
+        r.dest === 'someday'
+          ? 'Select plans to move to Someday.'
+          : `Select plans to bring forward. ${esc(plDayLabel(r.dest))} has <strong class="tabular">${esc(plDur(free))}</strong> free.`;
+      btn.disabled = true;
+      btn.textContent = 'Bring forward';
+      return;
+    }
+    if (r.dest === 'someday') {
+      sumEl.innerHTML = `<strong class="tabular">${n} selected · ${esc(plDur(mins))}.</strong> They move to Someday with no date.${alarms ? ` ${alarms} lose their alert time.` : ''}`;
+      btn.textContent = `Move ${n} to Someday`;
+    } else {
+      const after = plLoadOn(r.dest, model) + mins;
+      const over = after - PL_BUDGET_MIN;
+      sumEl.innerHTML = `<strong class="tabular">${n} selected · ${esc(plDur(mins))}.</strong> ${esc(plDayLabel(r.dest))} becomes <span class="tabular">${esc(plDur(after))}</span> of 4h, ${
+        over > 0 ? `<span class="pl-warn tabular">over by ${esc(plDur(over))}</span>` : `<span class="tabular">${esc(plDur(PL_BUDGET_MIN - after))}</span> free`
+      }.${alarms ? ` ${alarms} keep their alert time on the new date.` : ''}`;
+      btn.textContent = `Bring ${n} to ${plDayWord(r.dest)}`;
+    }
+    btn.disabled = false;
+  }
+
+  function plApplyEarlierReview() {
+    const r = state.plReview;
+    if (!r) return;
+    const items = Object.keys(r.sel)
+      .filter((k) => r.sel[k])
+      .map((id) => state.reminders.find((x) => x.id === id))
+      .filter(Boolean);
+    if (!items.length) return;
+    const dest = r.dest === 'someday' ? '' : r.dest;
+    plRecordUndo(items, `Move ${items.length} plan${items.length === 1 ? '' : 's'}`);
+    for (const it of items) plMoveItem(it, dest, r.slot === 'keep' ? '' : r.slot);
+    closeActiveSheet({ restoreFocus: false });
+    state.planningMode = 'day';
+    const where = dest ? plDayWord(dest) : 'Someday';
+    plAfterMoves(items, `Moved ${items.length} plan${items.length === 1 ? '' : 's'} to ${where}`, dest === todayIso() ? items[0].id : '');
+  }
+
+  function plOpenParkStalePreview() {
+    const model = plModel();
+    const cutoff = shiftIsoDate(model.tIso, -7);
+    const stale = plEarlierSorted(model.buckets.earlier).filter((r) => {
+      const iso = itemIsoDate(r);
+      return iso && iso <= cutoff;
+    });
+    const changes = [];
+    const kept = [];
+    for (const r of stale) {
+      if (r.hasAlarm && Number(r.dueAt) > 0) kept.push({ r, reason: `has a ${plClock(r.dueAt)} alert` });
+      else if (isHoldOrTimerRecord(r)) kept.push({ r, reason: 'hold or timer' });
+      else if (r.priority === 'p1') kept.push({ r, reason: 'critical priority' });
+      else if (r.priority === 'p2') kept.push({ r, reason: 'high priority' });
+      else if (r.isFocusOutcome) kept.push({ r, reason: 'pinned focus' });
+      else if (r.isDelegated) kept.push({ r, reason: `assigned to ${r.assigneeName || 'staff'}` });
+      else changes.push({ id: r.id, title: r.title, from: plShortDate(itemIsoDate(r)), to: 'Someday', date: '', slot: '' });
+    }
+    if (!changes.length) {
+      showToast(stale.length ? 'Older plans have alerts, holds or owners; nothing to park' : 'No earlier plans older than 7 days');
+      return;
+    }
+    state.plPreview = { kind: 'park', label: `Park ${changes.length}`, done: `Parked ${changes.length} plan${changes.length === 1 ? '' : 's'} under Someday`, changes };
+    plOpenBulkPreview(
+      `Park ${changes.length} older plan${changes.length === 1 ? '' : 's'}`,
+      `Plans dated ${esc(plDayMonth(cutoff))} or earlier move to Someday with no date. Details stay; open Week to find them.`,
+      kept,
+      `Park ${changes.length}`
+    );
+  }
+
+  function plSmartBalancePlan(model) {
+    const tIso = model.tIso;
+    const now = model.now;
+    const keepReason = (r) => {
+      if (isReadyNowItem(r, now)) return 'ready to verify';
+      if (isHoldOrTimerRecord(r)) return 'hold or timer';
+      if (r.priority === 'p1') return 'critical priority';
+      if (r.priority === 'p2') return 'high priority';
+      if (r.isFocusOutcome) return 'pinned focus';
+      if (r.hasAlarm && Number(r.dueAt) > 0) return `fixed time ${plClock(r.dueAt)}`;
+      if (r.isDelegated) return `assigned to ${r.assigneeName || 'staff'}`;
+      return '';
+    };
+    const kept = [];
+    const movable = [];
+    for (const r of model.buckets.today) {
+      const why = keepReason(r);
+      if (why) kept.push({ r, reason: why });
+      else movable.push(r);
+    }
+    const changes = new Map();
+    let total = model.plannedToday;
+    const dayLoads = {};
+    const loadOf = (iso) => (dayLoads[iso] === undefined ? (dayLoads[iso] = plLoadOn(iso, model)) : dayLoads[iso]);
+    const order = [...movable].sort(
+      (a, b) => Number(b.estMin || 20) - Number(a.estMin || 20) || Number(b.createdAt || 0) - Number(a.createdAt || 0)
+    );
+    for (const r of order) {
+      if (total <= PL_BUDGET_MIN) break;
+      const est = Number(r.estMin || 20);
+      let target = '';
+      for (let i = 1; i <= 6 && !target; i++) {
+        const iso = shiftIsoDate(tIso, i);
+        if (loadOf(iso) + est <= PL_BUDGET_MIN) target = iso;
+      }
+      if (!target) target = shiftIsoDate(tIso, 1);
+      dayLoads[target] = loadOf(target) + est;
+      total -= est;
+      changes.set(r.id, { id: r.id, title: r.title, from: 'Today', to: plDayLabel(target), date: target, slot: '' });
+    }
+    const p = computeShiaPrayerTimesForDate(tIso);
+    const cur = plCurrentSlot(now, tIso);
+    const remain = {
+      morning: Math.max(0, Math.round((p.dhuhr.epochMs - Math.max(now, p.fajr.epochMs)) / 60000)),
+      afternoon: Math.max(0, Math.round((p.maghrib.epochMs - Math.max(now, p.dhuhr.epochMs)) / 60000)),
+      evening: Infinity
+    };
+    const stay = movable.filter((r) => !changes.has(r.id));
+    const slotOf = (r) => changes.get(r.id)?.slot || plSlotOf(r);
+    for (const r of stay) {
+      const s = plSlotOf(r);
+      if (PL_SLOTS.indexOf(s) < PL_SLOTS.indexOf(cur)) {
+        changes.set(r.id, { id: r.id, title: r.title, from: PL_SLOT_NAMES[s], to: PL_SLOT_NAMES[cur], date: null, slot: cur });
+      } else if (!PL_SLOTS.includes(r.daySlot)) {
+        changes.set(r.id, { id: r.id, title: r.title, from: 'No window', to: PL_SLOT_NAMES[s], date: null, slot: s });
+      }
+    }
+    const stayingToday = model.buckets.today.filter((r) => !(changes.get(r.id)?.date));
+    for (let i = PL_SLOTS.indexOf(cur); i < 2; i++) {
+      const s = PL_SLOTS[i];
+      const next = PL_SLOTS[i + 1];
+      let load = stayingToday.filter((r) => slotOf(r) === s).reduce((t, r) => t + Number(r.estMin || 20), 0);
+      if (load <= remain[s]) continue;
+      const cands = stay
+        .filter((r) => slotOf(r) === s && !(changes.get(r.id)?.date))
+        .sort((a, b) => Number(b.estMin || 20) - Number(a.estMin || 20));
+      for (const r of cands) {
+        if (load <= remain[s]) break;
+        const prev = changes.get(r.id);
+        changes.set(r.id, { id: r.id, title: r.title, from: prev ? prev.from : PL_SLOT_NAMES[s], to: PL_SLOT_NAMES[next], date: null, slot: next });
+        load -= Number(r.estMin || 20);
+      }
+    }
+    return { changes: [...changes.values()].filter((c) => c.from !== c.to), kept, before: model.plannedToday, after: total, dayLoads };
+  }
+
+  function plOpenSmartBalancePreview() {
+    const model = plModel();
+    if (!model.buckets.today.length) {
+      plOpenSheet(
+        'bulk_preview',
+        'Smart balance',
+        `<p class="pl-sheet-p">Nothing is planned today, so there is nothing to balance.</p>${
+          model.buckets.earlier.length
+            ? '<div class="pl-sheet-foot"><button type="button" class="pl-btn primary block" data-act="open-earlier-review">Review earlier plans</button></div>'
+            : ''
+        }`,
+        { sub: 'Spreads today across the Fajr, Dohor and Maghrib windows and moves overflow to the next day with room.' }
+      );
+      return;
+    }
+    const plan = plSmartBalancePlan(model);
+    if (!plan.changes.length) {
+      plOpenSheet('bulk_preview', 'Smart balance', '<p class="pl-sheet-p">Today fits your 4h budget and its prayer windows. Nothing needs to change.</p>', {
+        sub: `${plDur(model.plannedToday)} planned of 4h.`
+      });
+      return;
+    }
+    const days = Object.entries(plan.dayLoads)
+      .filter(([iso]) => plan.changes.some((c) => c.date === iso))
+      .map(([iso, m]) => `${plDayLabel(iso)} becomes ${plDur(m)}${m > PL_BUDGET_MIN ? ' (over 4h)' : ''}`);
+    state.plPreview = {
+      kind: 'balance',
+      label: 'Smart balance',
+      done: `Balanced today: ${plan.changes.length} change${plan.changes.length === 1 ? '' : 's'}`,
+      changes: plan.changes,
+      totals: `Today ${plDur(plan.before)} to ${plDur(plan.after)} of 4h.${days.length ? ` ${days.join('. ')}.` : ''}`
+    };
+    plOpenBulkPreview(
+      'Smart balance',
+      'Only unprotected plans move. High priority, pinned, timed, held and assigned plans stay where they are.',
+      plan.kept,
+      `Apply ${plan.changes.length} change${plan.changes.length === 1 ? '' : 's'}`
+    );
+  }
+
+  function plOpenBulkPreview(title, sub, kept, applyLabel) {
+    const pv = state.plPreview;
+    if (!pv) return;
+    const keptHtml = kept.length
+      ? `
+        <div class="pl-kept">
+          <h3>Stays as is <span class="tabular">${kept.length}</span></h3>
+          <ul>${kept
+            .map((k) => `<li data-kept-id="${esc(k.r.id)}"><span>${esc(k.r.title)}</span><span class="pl-kept-why">${esc(k.reason)}</span></li>`)
+            .join('')}</ul>
+        </div>
+      `
+      : '';
+    const body = `
+      <div class="pl-change-list" role="list">
+        ${pv.changes
+          .map(
+            (c) => `
+          <div class="pl-change" role="listitem" data-change-id="${esc(c.id)}">
+            <span class="pl-change-title">${esc(c.title)}</span>
+            <span class="pl-change-to tabular">${esc(c.from)} <span class="pl-change-sep">to</span> ${esc(c.to)}</span>
+          </div>
+        `
+          )
+          .join('')}
+      </div>
+      ${keptHtml}
+      <div class="pl-sheet-foot">
+        ${pv.totals ? `<p class="pl-summary" id="pl-preview-summary">${esc(pv.totals)}</p>` : '<p class="pl-summary" id="pl-preview-summary">You can undo this right after applying.</p>'}
+        <div class="pl-foot-row">
+          <button type="button" class="pl-btn secondary" data-act="sheet-cancel">Cancel</button>
+          <button type="button" class="pl-btn primary" data-act="apply-bulk-preview">${esc(applyLabel)}</button>
+        </div>
+      </div>
+    `;
+    plOpenSheet('bulk_preview', esc(title), body, { sub: esc(sub), focus: '[data-act="apply-bulk-preview"]' });
+  }
+
+  function plApplyBulkPreview() {
+    const pv = state.plPreview;
+    if (!pv || !pv.changes.length) return;
+    const items = pv.changes.map((c) => state.reminders.find((r) => r.id === c.id)).filter(Boolean);
+    plRecordUndo(items, pv.label);
+    for (const c of pv.changes) {
+      const it = state.reminders.find((r) => r.id === c.id);
+      if (it) plMoveItem(it, c.date === null ? null : c.date, c.slot || '');
+    }
+    closeActiveSheet({ restoreFocus: false });
+    plAfterMoves(items, pv.done);
+  }
+
+  function plOpenMoveSheet(id) {
+    const item = state.reminders.find((r) => r.id === id);
+    if (!item) return;
+    const model = plModel();
+    const cur = itemIsoDate(item);
+    state.plMove = { id, date: cur && cur >= model.tIso ? cur : model.tIso, slot: plSlotOf(item) };
+    const est = Number(item.estMin || 20);
+    const opts = [];
+    for (let i = 0; i < 7; i++) {
+      const iso = shiftIsoDate(model.tIso, i);
+      const onDay = plItemsOn(iso, model).some((r) => r.id === item.id);
+      const after = plLoadOn(iso, model) + (onDay ? 0 : est);
+      const over = after - PL_BUDGET_MIN;
+      opts.push(`
+        <button type="button" class="pl-day-opt" data-act="move-pick-date" data-move-date="${iso}" aria-pressed="${state.plMove.date === iso}">
+          <span class="pl-opt-l"><strong>${esc(plDayLabel(iso))}</strong>${i < 2 ? `<span>${esc(plShortDate(iso))}</span>` : ''}</span>
+          <span class="pl-opt-r tabular">${over > 0 ? `<span class="pl-warn">Over by ${esc(plDur(over))}</span>` : `${esc(plDur(after))} of 4h`}</span>
+        </button>
+      `);
+    }
+    opts.push(`
+      <button type="button" class="pl-day-opt" data-act="move-pick-date" data-move-date="someday" aria-pressed="false">
+        <span class="pl-opt-l"><strong>Someday</strong><span>No date</span></span>
+        <span class="pl-opt-r">Park</span>
+      </button>
+    `);
+    const body = `
+      <div class="pl-opt-list" role="group" aria-label="Date">${opts.join('')}</div>
+      <div class="pl-field">
+        <label for="pl-move-other">Another date</label>
+        <input type="date" id="pl-move-other" class="pl-input" min="${model.tIso}">
+      </div>
+      <div class="pl-field">
+        <span class="pl-field-label" id="pl-move-slot-l">Prayer window</span>
+        <div class="pl-seg" role="group" aria-labelledby="pl-move-slot-l">
+          ${PL_SLOTS.map(
+            (s) => `<button type="button" data-act="move-pick-slot" data-move-slot="${s}" aria-pressed="${state.plMove.slot === s}">${PL_SLOT_NAMES[s]}</button>`
+          ).join('')}
+        </div>
+      </div>
+      <div class="pl-sheet-foot">
+        <p class="pl-summary" id="pl-move-summary" aria-live="polite"></p>
+        <button type="button" class="pl-btn primary block" id="pl-move-apply" data-act="apply-move">Move</button>
+      </div>
+    `;
+    plOpenSheet('move', 'Move plan', body, {
+      sub: `${esc(item.title)} · <span class="tabular">${esc(plDur(est))}</span>`,
+      focus: '.pl-day-opt[aria-pressed="true"]'
+    });
+    plUpdateMoveSummary();
+  }
+
+  function plUpdateMoveSummary() {
+    const mv = state.plMove;
+    const sumEl = document.getElementById('pl-move-summary');
+    const btn = document.getElementById('pl-move-apply');
+    if (!mv || !sumEl || !btn) return;
+    const item = state.reminders.find((r) => r.id === mv.id);
+    if (!item) return;
+    document.querySelectorAll('#sheet-body [data-move-date]').forEach((b) => {
+      b.setAttribute('aria-pressed', String(b.getAttribute('data-move-date') === mv.date));
+    });
+    document.querySelectorAll('#sheet-body [data-move-slot]').forEach((b) => {
+      b.setAttribute('aria-pressed', String(b.getAttribute('data-move-slot') === mv.slot));
+      b.disabled = mv.date === 'someday';
+    });
+    if (mv.date === 'someday') {
+      sumEl.innerHTML = `Parks with no date under Someday.${item.hasAlarm && Number(item.dueAt) > 0 ? ` Its ${esc(plClock(item.dueAt))} alert is removed.` : ''}`;
+      btn.textContent = 'Move to Someday';
+      return;
+    }
+    const model = plModel();
+    const onDay = plItemsOn(mv.date, model).some((r) => r.id === item.id);
+    const after = plLoadOn(mv.date, model) + (onDay ? 0 : Number(item.estMin || 20));
+    const over = after - PL_BUDGET_MIN;
+    sumEl.innerHTML = `${esc(plDayLabel(mv.date))}, ${esc(PL_SLOT_NAMES[mv.slot].toLowerCase())}. ${esc(plDayLabel(mv.date))} becomes <span class="tabular">${esc(plDur(after))}</span> of 4h${
+      over > 0 ? `, <span class="pl-warn tabular">over by ${esc(plDur(over))}</span>` : ''
+    }.${item.hasAlarm && Number(item.dueAt) > 0 ? ` Its ${esc(plClock(item.dueAt))} alert moves with it.` : ''}`;
+    btn.textContent = over > 0 ? 'Move anyway' : 'Move';
+  }
+
+  function plApplyMove() {
+    const mv = state.plMove;
+    if (!mv) return;
+    const item = state.reminders.find((r) => r.id === mv.id);
+    if (!item) return;
+    plRecordUndo([item], 'Move');
+    const beforeSnap = { title: item.title, category: item.category, buId: item.buId, assigneeName: item.assigneeName, daySlot: item.daySlot };
+    plMoveItem(item, mv.date === 'someday' ? '' : mv.date, mv.date === 'someday' ? '' : mv.slot);
+    recordRoutingCorrection(beforeSnap, item);
+    closeActiveSheet({ restoreFocus: false });
+    const where = mv.date === 'someday' ? 'Someday' : `${plDayWord(mv.date)}, ${PL_SLOT_NAMES[mv.slot].toLowerCase()}`;
+    plAfterMoves([item], `Moved to ${where}`, item.id);
+  }
+
+  function plOpenVerifySheet(id) {
+    const item = state.reminders.find((r) => r.id === id);
+    if (!item) return;
+    const now = Date.now();
+    const rows = [];
+    rows.push(['Unit', plUnitLabel(item)]);
+    if (Number(item.amount) > 0) rows.push(['Amount', `$${fmtInt(item.amount)}`]);
+    const t = Number(item.matureAt || item.dueAt || 0);
+    if (t) rows.push([item.delegationStatus === 'done' ? 'Due' : 'Hold matured', `${plDayLabel(epochToIsoLocal(t))} ${plClock(t)}`]);
+    if (item.assigneeName) rows.push(['Owner', `@${item.assigneeName}`]);
+    if (item.delegationStatus === 'done') rows.push(['Staff status', 'Reported done, waiting for your verification']);
+    const steps = Array.isArray(item.checklist) ? item.checklist : [];
+    if (steps.length) rows.push(['Checklist', `${steps.filter((s) => s.done).length} of ${steps.length} done`]);
+    const body = `
+      <dl class="pl-evidence">
+        ${rows.map(([k, v]) => `<div><dt>${esc(k)}</dt><dd class="tabular">${esc(v)}</dd></div>`).join('')}
+      </dl>
+      ${item.staffNote ? `<div class="pl-note"><span class="pl-field-label">Staff note</span><p>${esc(item.staffNote)}</p></div>` : ''}
+      ${item.notes ? `<div class="pl-note"><span class="pl-field-label">Notes</span><p>${esc(item.notes)}</p></div>` : ''}
+      <p class="pl-sheet-p">Verifying records this as complete by you. Nothing is sent to anyone.</p>
+      <div class="pl-sheet-foot">
+        <button type="button" class="pl-btn primary block" data-act="verify-complete" data-id="${esc(item.id)}">${plIcon('check')}<span>Verify and complete</span></button>
+        <div class="pl-foot-row">
+          ${item.delegationStatus === 'done' ? '' : `<button type="button" class="pl-btn secondary" data-act="snooze-1d" data-id="${esc(item.id)}">Wait 24h</button><button type="button" class="pl-btn secondary" data-act="snooze-3d" data-id="${esc(item.id)}">Wait 3 days</button>`}
+          <button type="button" class="pl-btn ghost" data-act="open-workbench" data-id="${esc(item.id)}">Details</button>
+          <button type="button" class="pl-btn ghost" data-act="sheet-cancel">Not yet</button>
+        </div>
+      </div>
+    `;
+    plOpenSheet('verify', esc(item.title), body, {
+      sub: `Ready to verify · ${esc(isHoldOrTimerRecord(item) && item.delegationStatus !== 'done' ? `waited until ${plClock(t || now)}` : `${item.assigneeName || 'Staff'} reported done`)}`,
+      focus: '[data-act="verify-complete"]'
+    });
+  }
+
+  // Planning-specific actions. Returns true when handled.
+  function plHandleAct(act, btn) {
+    const id = btn.getAttribute('data-id') || '';
+    switch (act) {
+      case 'open-date-picker':
+        plOpenDatePicker();
+        return true;
+      case 'go-today':
+        state.selectedPlanDate = '';
+        state.plWeekOffset = 0;
+        if (state.planningMode !== 'week') state.planningMode = 'day';
+        renderLiveAdvisorDrawer();
+        renderPlanningView();
+        document.querySelector('#planning-head [data-act="open-date-picker"]')?.focus({ preventScroll: true });
+        return true;
+      case 'open-plan-tools':
+        if (plMenuOpener === btn) plCloseMenu(true);
+        else plOpenMenu(btn, 'Plan tools', plToolsMenuHtml());
+        return true;
+      case 'open-row-menu': {
+        const item = state.reminders.find((r) => r.id === id);
+        if (!item) return true;
+        if (plMenuOpener === btn) plCloseMenu(true);
+        else plOpenMenu(btn, item.title, plRowMenuHtml(item));
+        return true;
+      }
+      case 'open-earlier-review':
+        closeActiveSheet({ restoreFocus: false, keepOpener: true });
+        plOpenEarlierReview();
+        return true;
+      case 'preview-pull-top3':
+        plOpenEarlierReview('top3');
+        return true;
+      case 'defer-earlier':
+        state.earlierDeferredVisit = true;
+        renderPlanningView();
+        document.querySelector('#pl-earlier [data-act="open-earlier-review"]')?.focus({ preventScroll: true });
+        return true;
+      case 'review-select-top3':
+      case 'review-clear': {
+        if (!state.plReview) return true;
+        const top = act === 'review-select-top3' ? plEarlierSorted(plModel().buckets.earlier).slice(0, 3).map((r) => r.id) : [];
+        state.plReview.sel = {};
+        for (const k of top) state.plReview.sel[k] = true;
+        document.querySelectorAll('#sheet-body [data-pick-input]').forEach((inp) => {
+          inp.checked = Boolean(state.plReview.sel[inp.getAttribute('data-pick-input')]);
+        });
+        plUpdateReviewSummary();
+        return true;
+      }
+      case 'apply-earlier-review':
+        plApplyEarlierReview();
+        return true;
+      case 'preview-park-stale':
+        closeActiveSheet({ restoreFocus: false, keepOpener: true });
+        plOpenParkStalePreview();
+        return true;
+      case 'preview-smart-balance':
+        plOpenSmartBalancePreview();
+        return true;
+      case 'apply-bulk-preview':
+        plApplyBulkPreview();
+        return true;
+      case 'open-move':
+        plOpenMoveSheet(id);
+        return true;
+      case 'move-pick-date':
+        if (state.plMove) {
+          state.plMove.date = btn.getAttribute('data-move-date') || todayIso();
+          plUpdateMoveSummary();
+        }
+        return true;
+      case 'move-pick-slot':
+        if (state.plMove) {
+          state.plMove.slot = btn.getAttribute('data-move-slot') || 'morning';
+          plUpdateMoveSummary();
+        }
+        return true;
+      case 'apply-move':
+        plApplyMove();
+        return true;
+      case 'open-verify':
+        plOpenVerifySheet(id);
+        return true;
+      case 'verify-complete': {
+        const item = state.reminders.find((r) => r.id === id);
+        if (!item) return true;
+        closeActiveSheet({ restoreFocus: false });
+        if (!item.completed) plToggleDone(item);
+        document.querySelector('#view-planning [data-act="open-verify"], #planning-head [data-act="open-date-picker"]')?.focus({ preventScroll: true });
+        return true;
+      }
+      case 'jump-focus': {
+        const el = document.querySelector(`#view-planning [data-act="open-workbench"][data-id="${CSS.escape(id)}"]`);
+        if (el) {
+          el.scrollIntoView({ block: 'center', behavior: plReducedMotion() ? 'auto' : 'smooth' });
+          el.focus({ preventScroll: true });
+          plFlashRows([id]);
+        }
+        return true;
+      }
+      case 'week-shift': {
+        const delta = Number(btn.getAttribute('data-delta') || 0);
+        state.plWeekOffset = delta === 0 ? 0 : Math.max(0, Number(state.plWeekOffset || 0) + delta);
+        const start = shiftIsoDate(todayIso(), state.plWeekOffset * 7);
+        state.selectedPlanDate = state.plWeekOffset ? start : '';
+        renderPlanningView();
+        document.querySelector('#view-planning .pl-week-day[aria-selected="true"]')?.focus({ preventScroll: true });
+        return true;
+      }
+      case 'open-week-drawer':
+        state.planningMode = 'week';
+        state.plWeekOffset = 0;
+        state.selectedPlanDate = '';
+        state.plOpenDrawer = btn.getAttribute('data-drawer') || '';
+        renderPlanningView();
+        setTimeout(() => {
+          const dr = document.querySelector(`#view-planning .pl-drawer[data-drawer="${CSS.escape(state.plOpenDrawer)}"]`);
+          dr?.scrollIntoView({ block: 'start', behavior: plReducedMotion() ? 'auto' : 'smooth' });
+          dr?.querySelector('summary')?.focus({ preventScroll: true });
+        }, 30);
+        return true;
+      case 'open-text-setup':
+        openTextAutomationSheet();
+        return true;
+      case 'sheet-cancel':
+        closeActiveSheet();
+        return true;
+      case 'dismiss-live':
+        state.plLiveNotice = null;
+        renderPlanningView();
+        document.querySelector('#planning-head [data-act="open-date-picker"]')?.focus({ preventScroll: true });
+        return true;
+      case 'undo-bulk-triage':
+        plRestoreUndo();
+        document.querySelector('#view-planning [data-act="open-earlier-review"], #planning-head [data-act="open-date-picker"]')?.focus({ preventScroll: true });
+        return true;
+      default:
+        return false;
+    }
+  }
+
+  // Desktop drag between days in Week. A move that would pass 4h opens the Move sheet to confirm.
+  function plBindWeekDrag(stage) {
+    if (!stage) return;
+    let dragId = '';
+    const clearDrop = () => stage.querySelectorAll('.pl-week-day.is-drop').forEach((el) => el.classList.remove('is-drop', 'is-drop-over'));
+    stage.addEventListener('dragstart', (e) => {
+      const row = e.target.closest?.('[data-drag-id]');
+      if (!row) return;
+      dragId = row.getAttribute('data-drag-id') || '';
+      try {
+        e.dataTransfer.effectAllowed = 'move';
+        e.dataTransfer.setData('text/plain', dragId);
+      } catch {}
+      row.classList.add('is-dragging');
+    });
+    stage.addEventListener('dragend', (e) => {
+      e.target.closest?.('[data-drag-id]')?.classList.remove('is-dragging');
+      clearDrop();
+      dragId = '';
+    });
+    stage.addEventListener('dragover', (e) => {
+      const day = e.target.closest?.('[data-drop-date]');
+      if (!day || !dragId) return;
+      e.preventDefault();
+      const item = state.reminders.find((r) => r.id === dragId);
+      if (!item) return;
+      const iso = day.getAttribute('data-drop-date');
+      const model = plModel();
+      const onDay = plItemsOn(iso, model).some((r) => r.id === item.id);
+      const after = plLoadOn(iso, model) + (onDay ? 0 : Number(item.estMin || 20));
+      clearDrop();
+      day.classList.add('is-drop');
+      day.classList.toggle('is-drop-over', after > PL_BUDGET_MIN);
+      day.setAttribute('data-drop-load', `${plDur(after)} of 4h`);
+    });
+    stage.addEventListener('drop', (e) => {
+      const day = e.target.closest?.('[data-drop-date]');
+      if (!day || !dragId) return;
+      e.preventDefault();
+      const iso = day.getAttribute('data-drop-date');
+      const item = state.reminders.find((r) => r.id === dragId);
+      clearDrop();
+      dragId = '';
+      if (!item) return;
+      const model = plModel();
+      const onDay = plItemsOn(iso, model).some((r) => r.id === item.id);
+      const after = plLoadOn(iso, model) + (onDay ? 0 : Number(item.estMin || 20));
+      if (after > PL_BUDGET_MIN) {
+        plOpenMoveSheet(item.id);
+        if (state.plMove) {
+          state.plMove.date = iso;
+          plUpdateMoveSummary();
+        }
+        return;
+      }
+      plRecordUndo([item], 'Move');
+      plMoveItem(item, iso, '');
+      state.selectedPlanDate = iso === todayIso() ? '' : iso;
+      plAfterMoves([item], `Moved to ${plDayWord(iso)}`, item.id);
+    });
   }
 
   function isRecentlyCompleted(r, now = Date.now()) {
@@ -6648,735 +8638,6 @@
     `;
   }
 
-  function buildCarriedOverTriageHtml(carriedItems) {
-    if (!carriedItems || carriedItems.length === 0) return '';
-    const sorted = [...carriedItems].sort((a, b) => {
-      const pOrder = { p1: 0, p2: 1, p3: 2 };
-      const pa = pOrder[a.priority || 'p3'] ?? 2;
-      const pb = pOrder[b.priority || 'p3'] ?? 2;
-      if (pa !== pb) return pa - pb;
-      return String(b.planDate || '').localeCompare(String(a.planDate || ''));
-    });
-    const dates = sorted.map((r) => itemIsoDate(r)).filter(Boolean).sort();
-    const oldestIso = dates[0] || '';
-    const oldestLabel = oldestIso ? formatIsoFriendly(oldestIso, false) : 'earlier';
-    const baseIso = todayIso();
-    const staleThreshold = shiftIsoDate(baseIso, -7);
-    const staleCount = sorted.filter((r) => {
-      const d = itemIsoDate(r);
-      return d && d <= staleThreshold;
-    }).length;
-
-    return `
-      <div class="carried-triage-card">
-        <div class="carried-triage-head">
-          <div>
-            <div class="carried-triage-title">
-              <span class="t-pill p2 tabular">${sorted.length}</span>
-              <span>${sorted.length} carried over from earlier dates</span>
-            </div>
-            <div class="carried-triage-sub">From ${esc(oldestLabel)} onward · Kept separate so Today stays focused</div>
-          </div>
-          <div class="carried-triage-actions">
-            <button type="button" class="mini-chip active" data-act="triage-pull-top3">Pull Top 3 to Today</button>
-            ${
-              staleCount > 0
-                ? `<button type="button" class="mini-chip" data-act="triage-park-stale">Park Stale (&gt;7d) (${staleCount})</button>`
-                : ''
-            }
-            <button type="button" class="mini-chip" data-act="toggle-carried-list">
-              ${state.carriedExpanded ? 'Hide List' : `Review (${sorted.length})`}
-            </button>
-          </div>
-        </div>
-        ${
-          state.carriedExpanded
-            ? `
-          <div class="carried-triage-list">
-            ${sorted
-              .map((it) => {
-                const cMeta = CLUSTERS.find((c) => c.id === it.category) || CLUSTERS[3];
-                const bMeta = BHFIRMS_BUS.find((b) => b.id === it.buId);
-                const rIso = itemIsoDate(it);
-                return `
-                  <div class="carried-item-row" data-row-id="${esc(it.id)}">
-                    <div class="carried-item-info" data-open-workbench="${esc(it.id)}" style="cursor:pointer">
-                      <span class="t-pill tabular">${esc(rIso ? formatIsoFriendly(rIso, false) : 'Old')}</span>
-                      <span class="t-pill">${esc(bMeta ? bMeta.short : cMeta.shortLabel)}</span>
-                      <span class="carried-item-title">${esc(it.title)}</span>
-                    </div>
-                    <div style="display:flex;align-items:center;gap:4px;flex-wrap:wrap">
-                      <button type="button" class="arch-slot-btn" data-act="set-horizon" data-id="${esc(it.id)}" data-horizon="today">Today</button>
-                      <button type="button" class="arch-slot-btn" data-act="set-horizon" data-id="${esc(it.id)}" data-horizon="tomorrow">Tmrw</button>
-                      <button type="button" class="arch-slot-btn" data-act="set-horizon" data-id="${esc(it.id)}" data-horizon="backlog">Someday</button>
-                      <button type="button" class="arch-slot-btn" data-act="toggle-done" data-id="${esc(it.id)}" aria-label="Mark complete">✓</button>
-                    </div>
-                  </div>
-                `;
-              })
-              .join('')}
-          </div>
-        `
-            : ''
-        }
-      </div>
-    `;
-  }
-
-  function renderArchitectTaskRowHtml(item, now = Date.now()) {
-    const isChecked = Boolean(item.completed);
-    const cl = CLUSTERS.find((c) => c.id === item.category) || CLUSTERS[3];
-    const buMeta = BHFIRMS_BUS.find((b) => b.id === item.buId);
-    const t = Number(item.matureAt || item.dueAt || 0);
-    const isReady = !isChecked && isReadyNowItem(item, now);
-    const steps = Array.isArray(item.checklist) ? item.checklist : [];
-    const doneSteps = steps.filter((s) => s.done).length;
-    const slot = ['morning', 'afternoon', 'evening'].includes(item.daySlot)
-      ? item.daySlot
-      : item.category === 'family' || item.category === 'want_to_do'
-        ? 'evening'
-        : 'morning';
-    const estMin = Number(item.estMin || 20);
-    const isTheo =
-      item.buId === 'tech' ||
-      (window.PlannerEngine?.routeDomainAndPerson?.(item.title || '')?.isTheoCandidate ?? false);
-
-    return `
-      <div class="arch-task-row ${isChecked ? 'is-checked' : ''}" data-row-id="${esc(item.id)}">
-        <div class="arch-task-left" data-open-workbench="${esc(item.id)}">
-          <button
-            type="button"
-            class="bento-micro-check ${isChecked ? 'checked' : ''}"
-            data-act="toggle-done"
-            data-id="${esc(item.id)}"
-            aria-label="${isChecked ? 'Reopen plan' : 'Complete plan'}"
-          >✓</button>
-          <button
-            type="button"
-            class="arch-star-btn ${item.isFocusOutcome ? 'active' : ''}"
-            data-act="toggle-focus-outcome"
-            data-id="${esc(item.id)}"
-            aria-label="${item.isFocusOutcome ? 'Remove from Top Outcomes' : 'Pin to Top Outcomes'}"
-          >${item.isFocusOutcome ? '★' : '☆'}</button>
-          <div class="arch-task-body">
-            <div class="arch-task-title">${esc(item.title)}</div>
-            <div class="arch-task-meta">
-              ${item.priority === 'p1' ? '<span class="t-pill p1">P1</span>' : item.priority === 'p2' ? '<span class="t-pill p2">P2</span>' : ''}
-              <span class="t-pill">${esc(buMeta ? buMeta.short : cl.shortLabel)}</span>
-              ${item.assigneeName ? `<span class="t-pill person">@${esc(item.assigneeName)}</span>` : ''}
-              ${item.amount > 0 ? `<span class="t-pill amt">$${fmtInt(item.amount)}</span>` : ''}
-              ${steps.length > 0 ? `<span class="t-pill steps tabular">${doneSteps}/${steps.length} steps</span>` : ''}
-              ${
-                t > 0 && (t > now || isReady)
-                  ? `<span class="t-pill ${isReady ? 'matured' : 'timer'} tabular">${isReady ? 'Ready' : esc(formatCountdown(t, now))}</span>`
-                  : ''
-              }
-              <span class="t-pill tabular">${estMin}m</span>
-            </div>
-          </div>
-        </div>
-        <div class="arch-task-actions">
-          <button type="button" class="arch-slot-btn ${slot === 'morning' ? 'active' : ''}" data-act="set-day-slot" data-id="${esc(item.id)}" data-slot="morning" aria-label="Move to Morning window">Morn</button>
-          <button type="button" class="arch-slot-btn ${slot === 'afternoon' ? 'active' : ''}" data-act="set-day-slot" data-id="${esc(item.id)}" data-slot="afternoon" aria-label="Move to Afternoon window">Aft</button>
-          <button type="button" class="arch-slot-btn ${slot === 'evening' ? 'active' : ''}" data-act="set-day-slot" data-id="${esc(item.id)}" data-slot="evening" aria-label="Move to Evening window">Eve</button>
-          <button type="button" class="arch-slot-btn" data-act="set-horizon" data-id="${esc(item.id)}" data-horizon="tomorrow" aria-label="Defer to Tomorrow">Tmrw</button>
-          ${
-            item.assigneeName
-              ? `<button type="button" class="arch-slot-btn" data-act="whatsapp" data-id="${esc(item.id)}" aria-label="Send via WhatsApp">WA</button>`
-              : isTheo
-                ? `<button type="button" class="arch-slot-btn" data-act="hand-to-theo" data-id="${esc(item.id)}" aria-label="Hand brief to THEO">THEO</button>`
-                : ''
-          }
-          <button type="button" class="arch-slot-btn" data-act="open-workbench" data-id="${esc(item.id)}" aria-label="Edit plan">✎</button>
-        </div>
-      </div>
-    `;
-  }
-
-  function renderPlanningView() {
-    const root = document.getElementById('view-planning');
-    if (!root) return;
-    const prevStripScrollLeft = root.querySelector('.horizon-week-strip')?.scrollLeft || 0;
-    try {
-      const now = Date.now();
-      const mode = normalizePlanningMode(state.planningMode);
-      state.planningMode = mode;
-
-      const allActive = state.reminders.filter((r) => r && !r.completed && !r.deleted);
-      const completed = state.reminders
-        .filter((r) => r && r.completed && !r.deleted)
-        .sort(
-          (a, b) =>
-            Number(b.completedAt || b.updatedAt || b.createdAt || 0) -
-            Number(a.completedAt || a.updatedAt || a.createdAt || 0)
-        );
-
-      const selDate =
-        state.selectedPlanDate && state.selectedPlanDate !== 'all' ? state.selectedPlanDate : 'all';
-      const baseIso = todayIso();
-      const targetDayIso = selDate !== 'all' ? selDate : baseIso;
-      const active =
-        selDate === 'all'
-          ? allActive
-          : allActive.filter((r) => matchesPlanDateFilter(r, selDate, now));
-
-      root.classList.toggle('is-radar-mode', mode === 'day');
-
-      const urgentItems = allActive.filter((r) => isReadyNowItem(r, now));
-      const carriedItems = allActive.filter((r) => isCarriedOverItem(r, now));
-      const todayFocusCount = allActive.filter((r) => matchesPlanDateFilter(r, baseIso, now)).length;
-
-      const toolbarHtml = `
-        <div class="planning-toolbar">
-          <div class="planning-mode-seg" role="tablist" aria-label="Planning View Mode">
-            <button type="button" class="planning-mode-btn ${mode === 'day' ? 'active' : ''}" data-planning-mode="day">
-              Day (${todayFocusCount})
-            </button>
-            <button type="button" class="planning-mode-btn ${mode === 'week' ? 'active' : ''}" data-planning-mode="week">
-              Week
-            </button>
-            <button type="button" class="planning-mode-btn ${mode === 'domains' ? 'active' : ''}" data-planning-mode="domains">
-              Domains (${allActive.length})
-            </button>
-            <button type="button" class="planning-mode-btn ${mode === 'completed' ? 'active' : ''}" data-planning-mode="completed">
-              Done (${completed.length})
-            </button>
-          </div>
-          <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap">
-            ${
-              selDate !== 'all'
-                ? `<button type="button" class="mini-chip active" data-plan-date="all" aria-label="Clear single-date filter">${esc(formatIsoFriendly(selDate, false))} (${active.length}) · Show All ✕</button>`
-                : ''
-            }
-            ${
-              state.lastBulkTriageUndo && Array.isArray(state.lastBulkTriageUndo.items) && state.lastBulkTriageUndo.items.length > 0
-                ? `<button type="button" class="mini-chip active" data-act="undo-bulk-triage">↺ Undo Triage</button>`
-                : ''
-            }
-            <button type="button" class="mini-chip" id="btn-auto-plan-today" aria-label="Balance today across prayer windows">
-              Smart Balance
-            </button>
-            <button type="button" class="mini-chip" id="btn-goto-delegation-studio">
-              Delegate
-            </button>
-            ${
-              urgentItems.length > 0
-                ? `<button type="button" class="mini-chip active" data-goto-tasks-filter="ready" style="border-color:var(--emerald);color:var(--emerald)">${urgentItems.length} Ready to Verify</button>`
-                : ''
-            }
-          </div>
-        </div>
-      `;
-
-      const weekStripHtml = buildSevenDayHorizonStripHtml(allActive, now);
-      const activeDateBarHtml =
-        selDate !== 'all'
-          ? `
-        <div class="active-date-context-bar">
-          <div class="active-date-bar-info">
-            <span class="active-date-dot" aria-hidden="true"></span>
-            <span class="active-date-bar-text">
-              <strong>${esc(formatIsoFriendly(selDate, true))}</strong>
-              <span class="active-date-bar-count tabular">${active.length} ${active.length === 1 ? 'plan' : 'plans'}</span>
-            </span>
-          </div>
-          <div class="active-date-bar-actions">
-            <button type="button" class="active-date-btn primary" data-open-new-plan-date="${esc(selDate)}">
-              + Add Plan
-            </button>
-            <button type="button" class="active-date-btn ghost" data-plan-date="all">
-              <span>Today</span><span aria-hidden="true">✕</span>
-            </button>
-          </div>
-        </div>
-      `
-          : '';
-
-      // LENS 4: COMPLETED HISTORY
-      if (mode === 'completed') {
-        root.innerHTML = `
-          ${weekStripHtml}
-          ${activeDateBarHtml}
-          ${toolbarHtml}
-          <div class="completed-archive-card" style="margin-top:0">
-            <div class="completed-archive-head" style="cursor:default">
-              <div style="display:flex;align-items:center;gap:8px">
-                <span style="display:inline-flex;align-items:center;justify-content:center;width:24px;height:24px;border-radius:6px;background:var(--emerald-soft);color:var(--emerald);font-weight:900;font-size:13px">✓</span>
-                <div>
-                  <div style="font-size:13.5px;font-weight:800;color:var(--text-primary)">
-                    Completed Plans (${completed.length})
-                  </div>
-                  <div style="font-size:11px;color:var(--text-muted)">
-                    Tap ✓ or Reopen on any item to return it to your active plan
-                  </div>
-                </div>
-              </div>
-              <button type="button" class="mini-chip" data-planning-mode="day">Back to Day</button>
-            </div>
-            <div class="completed-archive-body" style="max-height:none">
-              ${
-                completed.length > 0
-                  ? completed.map((it) => renderTickerRowHtml(it, now)).join('')
-                  : '<div style="padding:28px;text-align:center;color:var(--text-muted)">No completed plans yet.</div>'
-              }
-            </div>
-          </div>
-        `;
-        return;
-      }
-
-      // LENS 2: 4-COLUMN WEEK HORIZON
-      if (mode === 'week') {
-        const cols = [
-          { id: 'today', title: 'Today', sub: 'Focused actions & ready checks' },
-          { id: 'tomorrow', title: 'Tomorrow', sub: 'Queued for tomorrow' },
-          { id: 'week', title: 'This Week & Holds', sub: 'Upcoming weekdays & active timers' },
-          { id: 'backlog', title: 'Someday & Ideas', sub: 'Parked plans & concepts' }
-        ];
-
-        const colsHtml = cols
-          .map((col) => {
-            const colItems = active
-              .filter((r) => {
-                if (col.id === 'today' && isCarriedOverItem(r, now)) return false;
-                if (col.id === 'week' && selDate === 'all' && isCarriedOverItem(r, now)) return false;
-                return getEffectiveHorizon(r, now) === col.id;
-              })
-              .sort((a, b) => {
-                const pOrder = { p1: 0, p2: 1, p3: 2 };
-                const pa = pOrder[a.priority || 'p3'] ?? 2;
-                const pb = pOrder[b.priority || 'p3'] ?? 2;
-                if (pa !== pb) return pa - pb;
-                return String(a.planDate || '9999').localeCompare(String(b.planDate || '9999'));
-              });
-
-            const colMins = colItems.reduce((s, r) => s + Number(r.estMin || 20), 0);
-            const cardsHtml = colItems.length
-              ? colItems
-                  .map((it) => {
-                    const cl = CLUSTERS.find((c) => c.id === it.category) || CLUSTERS[3];
-                    const t = Number(it.matureAt || it.dueAt || 0);
-                    const isReady = isReadyNowItem(it, now);
-                    const steps = Array.isArray(it.checklist) ? it.checklist : [];
-                    const doneSteps = steps.filter((s) => s.done).length;
-                    const buMeta = BHFIRMS_BUS.find((b) => b.id === it.buId);
-
-                    return `
-                      <div class="horizon-task-card" data-open-workbench="${esc(it.id)}">
-                        <div class="horizon-task-top">
-                          <button type="button" class="bento-micro-check" data-act="toggle-done" data-id="${esc(it.id)}" aria-label="Complete">✓</button>
-                          <div class="horizon-task-title">${esc(it.title)}</div>
-                        </div>
-                        <div class="horizon-task-foot">
-                          <div style="display:flex;align-items:center;gap:4px;flex-wrap:wrap">
-                            ${it.priority === 'p1' ? '<span class="t-pill p1">P1</span>' : it.priority === 'p2' ? '<span class="t-pill p2">P2</span>' : ''}
-                            <span class="t-pill">${esc(buMeta ? buMeta.short : cl.shortLabel)}</span>
-                            ${it.assigneeName ? `<span class="t-pill person">@${esc(it.assigneeName)}</span>` : ''}
-                            ${steps.length > 0 ? `<span class="t-pill steps tabular">${doneSteps}/${steps.length}</span>` : ''}
-                            <span class="t-pill tabular">${Number(it.estMin || 20)}m</span>
-                            ${
-                              t > 0 && (t > now || isReady || (Boolean(it.hasAlarm) && now >= t))
-                                ? `<span class="t-pill ${isReady ? 'matured' : now >= t ? 'p1' : 'timer'} tabular">${
-                                    isReady ? 'Ready' : now >= t ? 'Due' : esc(formatCountdown(t, now))
-                                  }</span>`
-                                : it.planDate
-                                  ? `<span class="t-pill tabular">${esc(formatIsoFriendly(it.planDate, true))}</span>`
-                                  : ''
-                            }
-                          </div>
-                          <div style="display:flex;align-items:center;gap:3px">
-                            ${
-                              col.id !== 'today'
-                                ? `<button type="button" class="mini-chip" data-act="set-horizon" data-id="${esc(it.id)}" data-horizon="today" style="padding:2px 6px;font-size:10px" aria-label="Move to Today">Today</button>`
-                                : `<button type="button" class="mini-chip" data-act="set-horizon" data-id="${esc(it.id)}" data-horizon="tomorrow" style="padding:2px 6px;font-size:10px" aria-label="Defer to Tomorrow">Tmrw</button>`
-                            }
-                            <button type="button" class="mini-chip" data-act="open-workbench" data-id="${esc(it.id)}" style="padding:2px 6px;font-size:10px" aria-label="Edit plan">✎</button>
-                          </div>
-                        </div>
-                      </div>
-                    `;
-                  })
-                  .join('')
-              : `<div style="padding:18px 12px;text-align:center;color:var(--text-muted);font-size:11.5px;border:1px dashed var(--border-subtle);border-radius:7px">${esc(col.sub)}</div>`;
-
-            return `
-              <div class="horizon-col">
-                <div class="horizon-col-head">
-                  <div>
-                    <div class="horizon-col-title">${esc(col.title)}</div>
-                    <div style="font-size:10.5px;color:var(--text-muted)">${esc(col.sub)}${colMins > 0 ? ` · ${esc(fmtDurationShort(colMins))}` : ''}</div>
-                  </div>
-                  <span class="bento-count ${colItems.length ? 'active' : ''} tabular">${colItems.length}</span>
-                </div>
-                <form class="bento-inline-form" data-inline-horizon-form="${col.id}" style="padding:4px 0 6px 0;border-bottom:1px solid var(--border-subtle)">
-                  <input type="text" class="bento-inline-input" enterkeyhint="done" placeholder="+ Add to ${esc(col.title)}…" required>
-                  <button type="submit" class="bento-inline-btn">Add</button>
-                </form>
-                <div class="horizon-col-body">
-                  ${cardsHtml}
-                </div>
-              </div>
-            `;
-          })
-          .join('');
-
-        root.innerHTML = `
-          ${weekStripHtml}
-          ${activeDateBarHtml}
-          ${toolbarHtml}
-          ${
-            carriedItems.length > 0 && selDate === 'all'
-              ? `<div style="display:flex;align-items:center;justify-content:space-between;gap:8px;padding:7px 11px;border-radius:8px;background:var(--bg-card);border:1px solid rgba(217,119,6,0.35);font-size:12px">
-                  <span><strong>${carriedItems.length}</strong> carried over from earlier dates</span>
-                  <button type="button" class="mini-chip active" data-planning-mode="day">Triage in Day</button>
-                </div>`
-              : ''
-          }
-          <div class="horizon-board-grid">
-            ${colsHtml}
-          </div>
-          ${buildCompletedArchiveSectionHtml(completed, now)}
-        `;
-        return;
-      }
-
-      // LENS 3: DOMAINS PORTFOLIO (FREQUENCY-SORTED BHFIRMS + PEOPLE + PERSONAL, ZERO EMPTY NOISE)
-      if (mode === 'domains') {
-        const domainSpecs = [
-          {
-            id: 'manufacturing',
-            title: 'Manufacturing & Construction',
-            sub: 'WTC · BBConstruction · Lions Transport',
-            defaultCat: 'work',
-            defaultBu: 'manufacturing',
-            match: (r) => r.buId === 'manufacturing'
-          },
-          {
-            id: 'hospitality',
-            title: 'Hospitality & Resorts',
-            sub: 'Blanca · La Una · Palms · Voile · Platinum',
-            defaultCat: 'work',
-            defaultBu: 'hospitality',
-            match: (r) => r.buId === 'hospitality'
-          },
-          {
-            id: 'trading',
-            title: 'Trading Operations',
-            sub: 'Korri Auto · Shacman Trucks & Parts',
-            defaultCat: 'work',
-            defaultBu: 'trading',
-            match: (r) => r.buId === 'trading'
-          },
-          {
-            id: 'realestate_ins',
-            title: 'Real Estate & Insurance',
-            sub: 'Properties Portfolio · Insurance Brokerage',
-            defaultCat: 'work',
-            defaultBu: 'realestate_ins',
-            match: (r) => r.buId === 'realestate_ins'
-          },
-          {
-            id: 'holding',
-            title: 'Bdeir Holding & Treasury',
-            sub: 'Corporate · Audit · Payments & Wires',
-            defaultCat: 'work',
-            defaultBu: 'holding',
-            match: (r) =>
-              r.buId === 'holding' ||
-              (!r.buId && (r.category === 'work' || r.category === 'payments'))
-          },
-          {
-            id: 'tech',
-            title: 'Platform & Tech (ISABI / THEO)',
-            sub: 'ISABI Systems · PWAs · Automations',
-            defaultCat: 'work',
-            defaultBu: 'tech',
-            match: (r) => r.buId === 'tech'
-          },
-          {
-            id: 'people',
-            title: 'People & Delegations',
-            sub: 'Team check-ins & follow-ups',
-            defaultCat: 'people',
-            defaultBu: '',
-            match: (r) => !r.buId && r.category === 'people'
-          },
-          {
-            id: 'personal',
-            title: 'Family, Personal & Ideas',
-            sub: 'Home · Verify · Shipping · Strategic Concepts',
-            defaultCat: 'family',
-            defaultBu: '',
-            match: (r) =>
-              !r.buId &&
-              (r.category === 'family' ||
-                r.category === 'ideas' ||
-                r.category === 'want_to_do' ||
-                r.category === 'verify' ||
-                r.category === 'shipping')
-          }
-        ];
-
-        const allNonDeleted = state.reminders.filter((r) => r && !r.deleted);
-        const domainEntries = domainSpecs
-          .map((dom) => {
-            const items = active.filter(dom.match);
-            const freqCount = allNonDeleted.filter(dom.match).length;
-            return { dom, items, freqCount };
-          })
-          .filter((entry) => entry.items.length > 0 || state.activeInlineClusterId === entry.dom.id)
-          .sort((a, b) => {
-            if (b.items.length !== a.items.length) return b.items.length - a.items.length;
-            return b.freqCount - a.freqCount;
-          });
-
-        const cardsHtml = domainEntries.length
-          ? domainEntries
-              .map(({ dom, items }) => {
-                const delCount = items.filter((r) => r.isDelegated).length;
-                const domMins = items.reduce((s, r) => s + Number(r.estMin || 20), 0);
-                return `
-                  <div class="bu-plan-card">
-                    <div class="bu-plan-head">
-                      <div>
-                        <div style="font-size:13px;font-weight:700;color:var(--text-primary)">${esc(dom.title)}</div>
-                        <div style="font-size:10.5px;color:var(--text-muted)">${esc(dom.sub)}${domMins > 0 ? ` · ${esc(fmtDurationShort(domMins))}` : ''}</div>
-                      </div>
-                      <div style="display:flex;align-items:center;gap:4px">
-                        ${delCount > 0 ? `<span class="t-pill person tabular">${delCount} delegated</span>` : ''}
-                        <span class="bento-count active tabular">${items.length}</span>
-                      </div>
-                    </div>
-                    <form class="bento-inline-form" data-inline-bu-form="${dom.id}" style="padding:4px 0 6px 0;border-bottom:1px solid var(--border-subtle)">
-                      <input type="text" class="bento-inline-input" enterkeyhint="done" placeholder="+ Add to ${esc(dom.title.split('&')[0].trim())}…" required>
-                      <button type="submit" class="bento-inline-btn">Add</button>
-                    </form>
-                    <div class="bu-plan-body">
-                      ${items.map((it) => renderTickerRowHtml(it, now)).join('')}
-                    </div>
-                  </div>
-                `;
-              })
-              .join('')
-          : `<div class="bento-tile" style="padding:24px 16px;align-items:center;text-align:center;gap:8px">
-              <div style="font-size:13px;font-weight:600;color:var(--text-secondary)">No active domain plans${selDate !== 'all' ? ` for ${esc(formatIsoFriendly(selDate, true))}` : ''}</div>
-              <button type="button" class="bento-inline-btn" data-open-new-plan="1">+ New Plan</button>
-            </div>`;
-
-        root.innerHTML = `
-          ${weekStripHtml}
-          ${activeDateBarHtml}
-          ${toolbarHtml}
-          <div class="bu-board-grid" data-tile-count="${Math.max(1, domainEntries.length)}">
-            ${cardsHtml}
-          </div>
-          ${buildCompletedArchiveSectionHtml(completed, now)}
-        `;
-        return;
-      }
-
-      // LENS 1: DAY ARCHITECT (CARRIED-OVER TRIAGE + TOP OUTCOMES + SHIA PRAYER WINDOWS)
-      const pSched = computeShiaPrayerTimesForDate(targetDayIso);
-      const dayItems = state.reminders.filter((r) => {
-        if (!r || r.deleted) return false;
-        if (!r.completed) {
-          return matchesPlanDateFilter(r, targetDayIso, now);
-        }
-        return isRecentlyCompleted(r, now) && (itemIsoDate(r) === targetDayIso || !itemIsoDate(r));
-      });
-      const activeDayItems = dayItems.filter((r) => !r.completed);
-      const totalDayMins = activeDayItems.reduce((sum, r) => sum + Number(r.estMin || 20), 0);
-      const loadPct = Math.min(100, Math.round((totalDayMins / 240) * 100));
-      const loadClass = totalDayMins > 240 ? 'over' : totalDayMins > 180 ? 'heavy' : '';
-
-      const showCarriedCard =
-        (selDate === 'all' || selDate === baseIso) && carriedItems.length > 0;
-      const carriedHtml = showCarriedCard ? buildCarriedOverTriageHtml(carriedItems) : '';
-
-      const dayReadyItems = activeDayItems.filter((r) => isReadyNowItem(r, now));
-      const readyHtml =
-        dayReadyItems.length > 0
-          ? `
-        <div class="day-outcomes-card" style="border-color:rgba(16,185,129,0.45)">
-          <div class="day-outcomes-head" style="color:var(--emerald)">
-            <span>Ready to Verify (${dayReadyItems.length})</span>
-            <button type="button" class="mini-chip" data-goto-tasks-filter="ready">Open in Tasks</button>
-          </div>
-          <div class="day-window-rows">
-            ${dayReadyItems.map((it) => renderArchitectTaskRowHtml(it, now)).join('')}
-          </div>
-        </div>
-      `
-          : '';
-
-      const outcomeCandidates = activeDayItems
-        .filter((r) => r.isFocusOutcome || r.priority === 'p1' || r.priority === 'p2')
-        .sort((a, b) => {
-          const ao = a.isFocusOutcome ? 1 : 0;
-          const bo = b.isFocusOutcome ? 1 : 0;
-          if (bo !== ao) return bo - ao;
-          const po = { p1: 0, p2: 1, p3: 2 };
-          return (po[a.priority || 'p3'] ?? 2) - (po[b.priority || 'p3'] ?? 2);
-        })
-        .slice(0, 3);
-
-      const outcomesHtml =
-        outcomeCandidates.length > 0
-          ? `
-        <div class="day-outcomes-card">
-          <div class="day-outcomes-head">
-            <span>Top Outcomes (${outcomeCandidates.length})</span>
-            <span style="font-size:10px;font-weight:600;color:var(--text-muted);text-transform:none;letter-spacing:0">Tap ★ to pin or unpin</span>
-          </div>
-          <div class="day-window-rows">
-            ${outcomeCandidates.map((it) => renderArchitectTaskRowHtml(it, now)).join('')}
-          </div>
-        </div>
-      `
-          : '';
-
-      const windows = [
-        {
-          id: 'morning',
-          name: 'Morning',
-          hours: `Fajr ${pSched.fajr.time24} - Dohor ${pSched.dhuhr.time24}`,
-          hint: 'Deep work & site dispatch'
-        },
-        {
-          id: 'afternoon',
-          name: 'Afternoon',
-          hours: `Dohor ${pSched.dhuhr.time24} - Maghrib ${pSched.maghrib.time24}`,
-          hint: 'Calls, follow-ups & verifications'
-        },
-        {
-          id: 'evening',
-          name: 'Evening',
-          hours: `After Maghrib ${pSched.maghrib.time24}`,
-          hint: 'Family, personal & wrap-up'
-        }
-      ];
-
-      const windowsHtml = windows
-        .map((win) => {
-          const wItems = dayItems
-            .filter((r) => {
-              const s = ['morning', 'afternoon', 'evening'].includes(r.daySlot)
-                ? r.daySlot
-                : r.category === 'family' || r.category === 'want_to_do'
-                  ? 'evening'
-                  : 'morning';
-              return s === win.id;
-            })
-            .sort((a, b) => {
-              const pOrder = { p1: 0, p2: 1, p3: 2 };
-              const pa = pOrder[a.priority || 'p3'] ?? 2;
-              const pb = pOrder[b.priority || 'p3'] ?? 2;
-              if (pa !== pb) return pa - pb;
-              return Number(a.dueAt || a.createdAt || 0) - Number(b.dueAt || b.createdAt || 0);
-            });
-          const wMins = wItems
-            .filter((r) => !r.completed)
-            .reduce((s, r) => s + Number(r.estMin || 20), 0);
-          const composerOpen = state.activeInlineSlotId === win.id;
-
-          if (wItems.length === 0 && !composerOpen) {
-            return `
-              <div class="day-window-card is-empty-band">
-                <div class="day-window-title-wrap">
-                  <span class="day-window-name">${esc(win.name)}</span>
-                  <span class="day-window-hours">${esc(win.hours)}</span>
-                </div>
-                <button type="button" class="mini-chip" data-toggle-slot-add="${win.id}">+ Add to ${esc(win.name)}</button>
-              </div>
-            `;
-          }
-
-          return `
-            <div class="day-window-card">
-              <div class="day-window-head">
-                <div class="day-window-title-wrap">
-                  <span class="day-window-name">${esc(win.name)}</span>
-                  <span class="day-window-hours">${esc(win.hours)}</span>
-                </div>
-                <div style="display:flex;align-items:center;gap:6px">
-                  ${wMins > 0 ? `<span class="t-pill tabular">${esc(fmtDurationShort(wMins))}</span>` : ''}
-                  <span class="bento-count ${wItems.length ? 'active' : ''} tabular">${wItems.length}</span>
-                  <button type="button" class="mini-chip ${composerOpen ? 'active' : ''}" data-toggle-slot-add="${win.id}" aria-label="Add item to ${esc(win.name)}">${composerOpen ? 'Close' : '+ Add'}</button>
-                </div>
-              </div>
-              ${
-                composerOpen
-                  ? `
-                <form class="bento-inline-form" data-inline-slot-form="${win.id}" data-slot-date="${esc(targetDayIso)}">
-                  <input type="text" class="bento-inline-input" data-slot-inline-input="${win.id}" enterkeyhint="done" placeholder="+ Plan for ${esc(win.name)} (${esc(formatIsoFriendly(targetDayIso, false))})…" required>
-                  <button type="submit" class="bento-inline-btn">Add</button>
-                </form>
-              `
-                  : ''
-              }
-              <div class="day-window-rows">
-                ${wItems.map((it) => renderArchitectTaskRowHtml(it, now)).join('')}
-              </div>
-            </div>
-          `;
-        })
-        .join('');
-
-      const todayScoreRec = getDayRecord(baseIso, false);
-      const closedToday = Number(todayScoreRec?.closedAt || 0) > 0;
-      const summaryHtml = `
-        <div class="day-architect-summary">
-          <div class="day-summary-metrics">
-            <div class="day-summary-heading">
-              <span>${esc(formatIsoFriendly(targetDayIso, true))}</span>
-              <span class="t-pill tabular">${activeDayItems.length} plan${activeDayItems.length === 1 ? '' : 's'} · ${esc(fmtDurationShort(totalDayMins))}</span>
-            </div>
-            <div style="font-size:11px;color:var(--text-muted)">
-              Fajr ${esc(pSched.fajr.time24)} · Dohor ${esc(pSched.dhuhr.time24)} · Maghrib ${esc(pSched.maghrib.time24)} · Focus budget 4h
-            </div>
-          </div>
-          <div style="display:flex;align-items:center;gap:10px;flex-wrap:wrap">
-            <button type="button" class="mini-chip ${closedToday ? 'active' : ''}" data-open-evening-close="1" aria-label="Open 60-Second Evening Close">
-              ${closedToday ? '✓ Closed' : '🌙 Evening Close'}
-            </button>
-            <div style="display:flex;flex-direction:column;align-items:flex-end;gap:4px">
-              <div style="font-size:10.5px;font-weight:700;color:var(--text-secondary)" class="tabular">${loadPct}% daily load</div>
-              <div class="day-load-meter"><div class="day-load-meter-fill ${loadClass}" style="width:${loadPct}%"></div></div>
-            </div>
-          </div>
-        </div>
-      `;
-
-      const emptyDayCta =
-        activeDayItems.length === 0
-          ? `<div class="bento-tile" style="padding:20px 16px;align-items:center;text-align:center;gap:8px">
-              <div style="font-size:13px;font-weight:600;color:var(--text-secondary)">Clean slate for ${esc(formatIsoFriendly(targetDayIso, false))}</div>
-              <div style="font-size:11.5px;color:var(--text-muted)">Type naturally above or pull priorities from Carried Over or Week.</div>
-              <div style="display:flex;gap:8px;flex-wrap:wrap;justify-content:center">
-                <button type="button" class="bento-inline-btn" data-open-new-plan-date="${esc(targetDayIso)}">+ New Plan</button>
-                <button type="button" class="mini-chip" data-planning-mode="domains">Browse Domains (${allActive.length})</button>
-              </div>
-            </div>`
-          : '';
-
-      root.innerHTML = `
-        ${weekStripHtml}
-        ${activeDateBarHtml}
-        ${toolbarHtml}
-        ${carriedHtml}
-        ${summaryHtml}
-        ${readyHtml}
-        ${outcomesHtml}
-        <div class="day-windows-stack">
-          ${windowsHtml}
-        </div>
-        ${emptyDayCta}
-        ${buildCompletedArchiveSectionHtml(completed, now)}
-      `;
-    } finally {
-      syncHorizonStripScroll(root, prevStripScrollLeft);
-    }
-  }
 
   /* ============================================================================
      TAB 2: TASKS & WAIT TIMERS (READY NOW, ACTION TASKS, VERIFY, SHIPPING, HOLDS)
@@ -8790,8 +10051,50 @@
     }
   }
 
-  function closeActiveSheet() {
+  // Focus returns to whatever opened a sheet unless the caller moves focus itself.
+  let sheetFocusOpener = null;
+  let sheetFocusSuppressRestore = false;
+  let sheetFocusKeepOpener = false;
+
+  function describeFocusTarget(el) {
+    if (!el || el === document.body) return null;
+    return {
+      el,
+      id: el.id || '',
+      act: el.getAttribute?.('data-act') || '',
+      dataId: el.getAttribute?.('data-id') || '',
+      planDate: el.getAttribute?.('data-plan-date') || ''
+    };
+  }
+
+  function restoreSheetOpenerFocus() {
+    const o = sheetFocusOpener;
+    sheetFocusOpener = null;
+    if (!o) return;
+    let el = o.el && o.el.isConnected ? o.el : null;
+    if (!el && o.id) el = document.getElementById(o.id);
+    if (!el && o.act && o.dataId) {
+      el =
+        document.querySelector(`[data-act="${CSS.escape(o.act)}"][data-id="${CSS.escape(o.dataId)}"]`) ||
+        document.querySelector(`[data-act="open-workbench"][data-id="${CSS.escape(o.dataId)}"]`);
+    }
+    if (!el && o.act) el = document.querySelector(`[data-act="${CSS.escape(o.act)}"]`);
+    if (!el) el = document.querySelector('#planning-head [data-act="open-date-picker"]');
+    if (el && el.offsetParent !== null) el.focus({ preventScroll: true });
+  }
+
+  function closeActiveSheet(opts = {}) {
     const backdrop = document.getElementById('sheet-backdrop');
+    const wasOpen = Boolean(backdrop && !backdrop.hidden);
+    if (wasOpen) {
+      sheetFocusSuppressRestore = opts.restoreFocus === false;
+      sheetFocusKeepOpener = Boolean(opts.keepOpener);
+    }
+    state.plReview = null;
+    state.plPreview = null;
+    state.plMove = null;
+    state.wbDraft = null;
+    document.getElementById('sheet-dialog')?.removeAttribute('data-sheet-kind');
     if (
       state.openSheetKind === 'notifications' &&
       Array.isArray(state.sheetOpenedWithUnreadIds) &&
@@ -9419,6 +10722,49 @@
     renderAll();
   }
 
+  function renderWorkbenchStepsHtml() {
+    const steps = state.wbDraft?.checklist || [];
+    const done = steps.filter((s) => s.done).length;
+    return `
+      <div class="wb-steps-head"><span>Checklist</span><span class="tabular">${done} of ${steps.length} done</span></div>
+      ${steps
+        .map(
+          (st) => `
+        <div class="checklist-step-row ${st.done ? 'done' : ''}">
+          <button type="button" class="checklist-step-check" role="checkbox" aria-checked="${st.done ? 'true' : 'false'}" data-wb-step-toggle="${esc(st.id)}" aria-label="${esc(st.text)}">${st.done ? plIcon('check', 'sm') : ''}</button>
+          <span class="wb-step-text">${esc(st.text)}</span>
+          <button type="button" class="adv-x-btn" data-wb-step-del="${esc(st.id)}" aria-label="Remove step ${esc(st.text)}">${plIcon('x', 'sm')}</button>
+        </div>
+      `
+        )
+        .join('')}
+      <div class="wb-step-add">
+        <label class="sr-only" for="wb-step-input">Add a step</label>
+        <input type="text" class="bento-inline-input" id="wb-step-input" data-wb-step-input="1" enterkeyhint="done" placeholder="Add a step">
+        <button type="button" class="bento-inline-btn ghost" data-wb-step-add="1">Add step</button>
+      </div>
+    `;
+  }
+
+  function refreshWorkbenchSteps(focusSel = '') {
+    const box = document.getElementById('wb-steps-box');
+    if (!box) return;
+    box.innerHTML = renderWorkbenchStepsHtml();
+    if (focusSel) box.querySelector(focusSel)?.focus({ preventScroll: true });
+  }
+
+  function addWorkbenchStep() {
+    const inp = document.getElementById('wb-step-input');
+    const txt = inp?.value?.trim() || '';
+    if (!txt || !state.wbDraft) return;
+    state.wbDraft.checklist.push({
+      id: `st_${Date.now().toString(36)}_${state.wbDraft.checklist.length}`,
+      text: txt,
+      done: false
+    });
+    refreshWorkbenchSteps('#wb-step-input');
+  }
+
   function openTaskWorkbenchSheet(taskId) {
     const item = state.reminders.find((r) => r.id === taskId);
     if (!item) return;
@@ -9426,6 +10772,7 @@
     state.openTaskWorkbenchId = taskId;
     state.openSheetKind = 'workbench';
     document.getElementById('sheet-dialog')?.classList.add('is-composer-sheet');
+    document.getElementById('sheet-dialog')?.setAttribute('data-sheet-kind', 'detail');
 
     const backdrop = document.getElementById('sheet-backdrop');
     const titleWrap = document.getElementById('sheet-title-wrap');
@@ -9433,8 +10780,11 @@
     if (!backdrop || !titleWrap || !body) return;
 
     const cluster = CLUSTERS.find((c) => c.id === item.category) || CLUSTERS[3];
-    const steps = Array.isArray(item.checklist) ? item.checklist : [];
-    const doneSteps = steps.filter((s) => s.done).length;
+    // Checklist edits stay staged in this draft until Save; Cancel or Close discards them.
+    state.wbDraft = {
+      id: item.id,
+      checklist: (Array.isArray(item.checklist) ? item.checklist : []).map((s) => ({ ...s }))
+    };
     const targetAt = Number(item.dueAt || item.matureAt || 0);
     const planDateVal = itemIsoDate(item);
     let planTimeVal = '';
@@ -9449,8 +10799,8 @@
     titleWrap.innerHTML = `
       <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;width:100%;min-width:0">
         <div style="min-width:0">
-          <strong style="font-size:15px">Edit Plan</strong>
-          <div style="font-size:11px;color:var(--text-muted)">${esc(cluster.label)} · Schedule, checklist &amp; delegation</div>
+          <strong class="pl-sheet-h">Plan details</strong>
+          <div class="pl-sheet-sub">${esc(cluster.label)} · Changes save when you tap Save</div>
         </div>
       </div>
     `;
@@ -9582,37 +10932,21 @@
           <textarea id="wb-notes" class="np-input" rows="2" placeholder="Add context, links, amounts, or instructions…">${esc(item.notes || '')}</textarea>
         </div>
 
-        <div class="checklist-drawer-box" style="background:var(--bg-subtle)">
-          <div style="font-size:11px;font-weight:800;color:var(--text-secondary);text-transform:uppercase;letter-spacing:0.05em">
-            Checklist Steps (${doneSteps}/${steps.length} completed)
-          </div>
-          ${steps
-            .map(
-              (st) => `
-            <div class="checklist-step-row ${st.done ? 'done' : ''}">
-              <button type="button" class="checklist-step-check" data-act="toggle-step" data-id="${esc(item.id)}" data-step-id="${esc(st.id)}">${st.done ? '✓' : ''}</button>
-              <span style="flex:1">${esc(st.text)}</span>
-              <button type="button" class="mini-chip" data-act="delete-step" data-id="${esc(item.id)}" data-step-id="${esc(st.id)}" style="padding:1px 6px;font-size:10px">✕</button>
-            </div>
-          `
-            )
-            .join('')}
-          <div style="display:flex;gap:6px;margin-top:4px">
-            <input type="text" class="bento-inline-input" data-step-input-for="${esc(item.id)}" placeholder="+ Add step & press Enter…">
-            <button type="button" class="bento-inline-btn ghost" data-act="add-step" data-id="${esc(item.id)}">+ Add</button>
-          </div>
+        <div class="checklist-drawer-box wb-steps-box" id="wb-steps-box">
+          ${renderWorkbenchStepsHtml()}
         </div>
 
         <div class="np-footer">
-          <button type="button" class="t-act-btn danger" data-act="delete" data-id="${esc(item.id)}" style="min-height:38px;padding:7px 11px">✕ Delete</button>
+          <button type="button" class="t-act-btn danger" data-act="delete" data-id="${esc(item.id)}">Delete</button>
           <div class="np-footer-right">
             ${
               item.buId === 'tech' || (window.PlannerEngine?.routeDomainAndPerson?.(item.title || '')?.isTheoCandidate ?? false)
-                ? `<button type="button" class="np-btn-secondary" data-act="hand-to-theo" data-id="${esc(item.id)}">⚡ THEO</button>`
+                ? `<button type="button" class="np-btn-secondary" data-act="hand-to-theo" data-id="${esc(item.id)}">Hand to THEO</button>`
                 : ''
             }
-            <button type="submit" class="delegate-btn-wa" data-wb-submit="whatsapp" style="min-height:38px;padding:8px 11px">📲 WhatsApp</button>
-            <button type="submit" class="np-btn-primary" data-wb-submit="save">✓ Save</button>
+            <button type="button" class="np-btn-secondary" data-wb-cancel="1">Cancel</button>
+            <button type="submit" class="np-btn-secondary" data-wb-submit="whatsapp" aria-label="Save and open WhatsApp">Save and WhatsApp</button>
+            <button type="submit" class="np-btn-primary" data-wb-submit="save">Save</button>
           </div>
         </div>
       </form>
@@ -9884,7 +11218,7 @@
 
     const completedTodayCount = state.reminders.filter((r) => {
       if (r.deleted || !r.completed) return false;
-      const doneIso = toIsoLocal(r.completedAt || r.updatedAt || 0);
+      const doneIso = epochToIsoLocal(r.completedAt || r.updatedAt || 0);
       return doneIso === today || r.planDate === today;
     }).length;
 
@@ -10226,25 +11560,36 @@
 
     body.innerHTML = `
       ${inboxHtml}
-      <div class="prayer-loc-box" style="border-color:${thisArmed ? 'var(--emerald)' : 'var(--brass)'}">
-        <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap">
-          <div>
-            <div style="font-size:13px;font-weight:800;color:${thisArmed ? 'var(--emerald)' : 'var(--brass-bright)'}">
-              ${thisArmed ? '✅ This Device is Subscribed to Planner Web Push' : '⚠️ This Device is Not Subscribed Yet'}
-            </div>
-            <div style="font-size:11px;color:var(--text-muted)">
-              Planner Devices Armed: <strong>${subs.length}</strong> · Sound Chime: <strong>${prefs.chime ? 'ON' : 'Muted'}</strong> · THEO Prayer Fallback: <strong>Disabled (Moved to Planner)</strong>
-            </div>
-          </div>
-          <div style="display:flex;gap:6px;flex-wrap:wrap">
+      <div class="pl-device-status ${thisArmed ? 'is-on' : 'is-off'}" id="notif-device-status" data-permission="${esc(getPushPermissionState())}">
+        <div class="pl-device-copy">
+          <strong>${
+            thisArmed
+              ? 'This device receives Planner alerts'
+              : getPushPermissionState() === 'denied'
+                ? 'Notifications are blocked on this device'
+                : getPushPermissionState() === 'unsupported'
+                  ? 'This browser cannot receive alerts'
+                  : 'This device is not receiving alerts yet'
+          }</strong>
+          <span>${
+            thisArmed
+              ? 'Prayer, task and staff alerts arrive here.'
+              : getPushPermissionState() === 'denied'
+                ? 'Allow notifications for Planner in your browser or iPhone Settings, then tap Try again.'
+                : getPushPermissionState() === 'unsupported'
+                  ? 'On iPhone, add Planner to the Home Screen first, then open it from there.'
+                  : 'Your alert choices are saved. Enable this device to receive them here.'
+          }</span>
+          <span class="tabular">Devices receiving alerts: ${subs.length} · Chime ${prefs.chime ? 'on' : 'muted'}</span>
+        </div>
+        <div style="display:flex;gap:6px;flex-wrap:wrap">
             <button type="button" class="t-act-btn primary" id="btn-notif-enable-device">
-              ${thisArmed ? '🔄 Refresh This Device Push' : '🔔 Enable Push on This Device'}
+              ${thisArmed ? 'Refresh this device' : getPushPermissionState() === 'denied' ? 'Try again' : 'Enable on this device'}
             </button>
-            <button type="button" class="t-act-btn" id="btn-notif-rearm-all">⚡ Re-Arm All Timers</button>
-            <button type="button" class="t-act-btn" data-notif-toggle="chime">
-              ${prefs.chime ? '🔊 Chime: ON' : '🔇 Chime: OFF'}
+            <button type="button" class="t-act-btn" id="btn-notif-rearm-all">Re-arm timers</button>
+            <button type="button" class="t-act-btn" data-notif-toggle="chime" aria-pressed="${prefs.chime ? 'true' : 'false'}">
+              ${prefs.chime ? 'Chime on' : 'Chime muted'}
             </button>
-          </div>
         </div>
       </div>
 
@@ -10292,11 +11637,17 @@
         el.hidden = true;
       }
     };
-    setBadge('dock-badge-planning', active.length);
-    setBadge('dock-badge-tasks', active.length);
+    // Badges flag exceptions only: overdue timed plans on Planning, Ready to verify on Tasks.
+    const now = Date.now();
+    const overdueCnt = active.filter(
+      (r) => r.hasAlarm && Number(r.dueAt || 0) > 0 && now >= Number(r.dueAt) && !isHoldOrTimerRecord(r)
+    ).length;
+    const readyCnt = active.filter((r) => isReadyNowItem(r, now)).length;
+    setBadge('dock-badge-planning', overdueCnt);
+    setBadge('dock-badge-tasks', readyCnt);
     setBadge('dock-badge-delegated', delCnt);
-    setBadge('top-badge-planning', active.length);
-    setBadge('top-badge-tasks', active.length);
+    setBadge('top-badge-planning', overdueCnt);
+    setBadge('top-badge-tasks', readyCnt);
     setBadge('top-badge-delegated', delCnt);
   }
 
@@ -10429,8 +11780,12 @@
     document.documentElement.setAttribute('data-theme', state.theme);
     const metaTheme = document.getElementById('meta-theme-color');
     if (metaTheme) {
-      metaTheme.setAttribute('content', state.theme === 'light' ? '#F6F4EF' : '#09101E');
+      // Status bar, masthead and theme-color share one opaque midnight token per theme.
+      metaTheme.setAttribute('content', state.theme === 'light' ? '#0B1730' : '#060E1E');
     }
+    const planHead = document.getElementById('planning-head');
+    if (planHead) planHead.hidden = state.activeTab !== 'planning';
+    if (state.activeTab !== 'planning') plCloseMenu(false);
     renderHudRibbon();
     renderLiveAdvisorDrawer();
     updateDockBadges();
@@ -10456,10 +11811,9 @@
     else if (state.activeTab === 'score') renderScoreView();
     else if (state.activeTab === 'prayers') renderPrayersView();
 
+    // The plan detail sheet is never rebuilt underneath the user: edits stay staged until Save or Cancel.
     if (state.openClusterSheetId && !document.getElementById('sheet-backdrop')?.hidden) {
       openClusterSheet(state.openClusterSheetId);
-    } else if (state.openTaskWorkbenchId && state.openSheetKind === 'workbench' && !document.getElementById('sheet-backdrop')?.hidden) {
-      openTaskWorkbenchSheet(state.openTaskWorkbenchId);
     }
 
     restoreScrollPositions(scrollSnap);
@@ -10467,19 +11821,31 @@
   }
 
   let toastClearTimer = null;
-  function showToast(msg) {
+  function showToast(msg, opts = {}) {
     const stack = document.getElementById('toast-stack');
     if (!stack) return;
     if (toastClearTimer) clearTimeout(toastClearTimer);
     stack.innerHTML = '';
     const el = document.createElement('div');
-    el.className = 'toast-item';
-    el.textContent = msg;
+    const withUndo = Boolean(opts.undo && state.lastBulkTriageUndo);
+    el.className = `toast-item${withUndo ? ' has-action' : ''}`;
+    const txt = document.createElement('span');
+    txt.className = 'toast-text';
+    txt.textContent = msg;
+    el.appendChild(txt);
+    if (withUndo) {
+      const btn = document.createElement('button');
+      btn.type = 'button';
+      btn.className = 'toast-action';
+      btn.setAttribute('data-act', 'undo-bulk-triage');
+      btn.textContent = 'Undo';
+      el.appendChild(btn);
+    }
     stack.appendChild(el);
     toastClearTimer = setTimeout(() => {
       el.remove();
       toastClearTimer = null;
-    }, 2000);
+    }, withUndo ? 7000 : 2400);
   }
 
   /* ============================================================================
@@ -10742,7 +12108,11 @@
     }
     const perm = await Notification.requestPermission();
     if (perm !== 'granted') {
-      showToast('Notification permission not granted');
+      showToast(
+        perm === 'denied'
+          ? 'Notifications are blocked for Planner. Allow them in Settings, then try again.'
+          : 'Alerts stay off on this device. You can enable them from the bell.'
+      );
       return false;
     }
     const reg = await navigator.serviceWorker.ready;
@@ -10785,8 +12155,8 @@
 
     // Sync, Push, Theme buttons
     document.getElementById('btn-sync-now')?.addEventListener('click', () => {
-      showToast('Syncing with Cloud Relay & Bridge…');
-      syncAll();
+      showToast('Syncing');
+      syncAll().catch(() => {});
     });
 
     document.getElementById('btn-theme-toggle')?.addEventListener('click', () => {
@@ -10795,10 +12165,8 @@
       renderAll();
     });
 
-    document.getElementById('btn-push-toggle')?.addEventListener('click', async () => {
-      if (!isThisDevicePushEnabled()) {
-        await subscribeCurrentBrowserPush();
-      }
+    // The bell opens alerts first; permission is only requested when the user chooses to enable this device.
+    document.getElementById('btn-push-toggle')?.addEventListener('click', () => {
       openNotificationCenterSheet();
     });
 
@@ -10987,27 +12355,6 @@
       setTimeout(() => location.reload(), 700);
     });
 
-    document.getElementById('btn-banner-enable-push')?.addEventListener('click', async () => {
-      await subscribeCurrentBrowserPush();
-      renderAll();
-    });
-
-    document.getElementById('btn-banner-notif-center')?.addEventListener('click', () => {
-      openNotificationCenterSheet();
-    });
-
-    document.getElementById('btn-banner-dismiss-push')?.addEventListener('click', () => {
-      state.pushBannerDismissed = true;
-      try {
-        localStorage.setItem(PUSH_BANNER_DISMISSED_KEY, '1');
-      } catch {}
-      updatePushHudState();
-    });
-
-    document.getElementById('btn-open-new-plan')?.addEventListener('click', () => {
-      openNewPlanSheet();
-    });
-
     document.getElementById('btn-open-text-setup')?.addEventListener('click', () => {
       openTextAutomationSheet();
     });
@@ -11062,10 +12409,69 @@
 
     // Global Escape & keyboard shortcut ('n' opens New Plan when not typing)
     document.addEventListener('keydown', (e) => {
+      const sheetOpen = document.getElementById('sheet-backdrop')?.hidden === false;
+      // Keep Tab inside an open sheet.
+      if (e.key === 'Tab' && sheetOpen) {
+        const dialog = document.getElementById('sheet-dialog');
+        const focusables = Array.from(
+          dialog?.querySelectorAll('button:not([disabled]), input:not([type="hidden"]):not([disabled]), select:not([disabled]), textarea:not([disabled]), summary, [href], [tabindex]:not([tabindex="-1"])') || []
+        ).filter((el) => el.offsetParent !== null);
+        if (focusables.length) {
+          const first = focusables[0];
+          const last = focusables[focusables.length - 1];
+          if (!dialog.contains(document.activeElement)) {
+            e.preventDefault();
+            first.focus();
+          } else if (e.shiftKey && document.activeElement === first) {
+            e.preventDefault();
+            last.focus();
+          } else if (!e.shiftKey && document.activeElement === last) {
+            e.preventDefault();
+            first.focus();
+          }
+        }
+        return;
+      }
+      // Arrow keys move between tabs (Planning views, Week days) and menu items.
+      const tab = e.target?.closest?.('[role="tab"]');
+      if (tab && ['ArrowLeft', 'ArrowRight', 'Home', 'End'].includes(e.key)) {
+        const list = Array.from(tab.closest('[role="tablist"]')?.querySelectorAll('[role="tab"]') || []);
+        const idx = list.indexOf(tab);
+        if (idx >= 0) {
+          e.preventDefault();
+          const next =
+            e.key === 'Home'
+              ? list[0]
+              : e.key === 'End'
+                ? list[list.length - 1]
+                : list[(idx + (e.key === 'ArrowRight' ? 1 : -1) + list.length) % list.length];
+          next.focus();
+          next.click();
+        }
+        return;
+      }
+      const menuItem = e.target?.closest?.('[role="menuitem"]');
+      if (menuItem && ['ArrowDown', 'ArrowUp', 'Home', 'End'].includes(e.key)) {
+        const items = Array.from(menuItem.closest('[role="menu"]')?.querySelectorAll('[role="menuitem"]:not([disabled])') || []);
+        const idx = items.indexOf(menuItem);
+        e.preventDefault();
+        const next =
+          e.key === 'Home'
+            ? items[0]
+            : e.key === 'End'
+              ? items[items.length - 1]
+              : items[(idx + (e.key === 'ArrowDown' ? 1 : -1) + items.length) % items.length];
+        next?.focus();
+        return;
+      }
       if (e.key === 'Escape') {
         if (state.voiceRecording) {
           e.preventDefault();
           stopVoiceCapture(true);
+          return;
+        }
+        if (plCloseMenu(true)) {
+          e.preventDefault();
           return;
         }
         const bd = document.getElementById('sheet-backdrop');
@@ -11150,6 +12556,8 @@
 
     capInp?.addEventListener('input', () => {
       state.draft.text = capInp.value;
+      persistCaptureDraft(capInp.value);
+      document.getElementById('capture-form')?.classList.toggle('has-draft', Boolean(capInp.value.trim()));
       if (state.draft.decomposedForText && state.draft.decomposedForText !== capInp.value.trim()) {
         state.draft.decomposedItems = null;
         state.draft.decomposedForText = '';
@@ -11182,6 +12590,28 @@
     // Live Advisor Drawer clicks & inputs
     const advDrawer = document.getElementById('live-advisor-drawer');
     advDrawer?.addEventListener('click', (e) => {
+      if (e.target.closest('[data-clear-capture-draft]')) {
+        clearCaptureDraft();
+        document.getElementById('capture-input')?.focus({ preventScroll: true });
+        return;
+      }
+      if (e.target.closest('[data-undo-decompose]')) {
+        state.draft.decomposedItems = null;
+        state.draft.decomposedForText = '';
+        state.draft.excludedMultiIdx = {};
+        renderLiveAdvisorDrawer();
+        return;
+      }
+      if (e.target.closest('[data-retry-decompose]')) {
+        if (!state.aiDecomposeBusy) triggerDraftDecomposition();
+        return;
+      }
+      if (e.target.closest('[data-adv-enable-push]')) {
+        subscribeCurrentBrowserPush()
+          .then(() => renderLiveAdvisorDrawer())
+          .catch(() => {});
+        return;
+      }
       if (e.target.closest('[data-cycle-draft-cluster]')) {
         const order = getClustersByFrequency().map((c) => c.id);
         const curPlan = planDraftWithEngine(state.draft.text)?.items?.[0];
@@ -11547,8 +12977,8 @@
         const wbPlanDate = document.getElementById('wb-plan-date')?.value?.trim() || '';
         const wbPlanTime = document.getElementById('wb-plan-time')?.value?.trim() || '';
         const newNotes = document.getElementById('wb-notes')?.value?.trim() || '';
-        const pendingStepInp = document.querySelector(`[data-step-input-for="${CSS.escape(item.id)}"]`);
-        const pendingStepTxt = pendingStepInp?.value?.trim() || '';
+        const pendingStepTxt = document.getElementById('wb-step-input')?.value?.trim() || '';
+        const stagedSteps = state.wbDraft && state.wbDraft.id === item.id ? state.wbDraft.checklist : null;
         const subAct = e.submitter?.getAttribute?.('data-wb-submit') || 'save';
 
         const beforeSnap = {
@@ -11567,6 +12997,7 @@
         item.category = newCluster;
         item.buId = newBu;
         item.notes = newNotes;
+        if (stagedSteps) item.checklist = stagedSteps.map((s) => ({ ...s }));
 
         if (pendingStepTxt) {
           if (!Array.isArray(item.checklist)) item.checklist = [];
@@ -11639,7 +13070,7 @@
         if (subAct === 'whatsapp' && item.isDelegated) {
           dispatchWhatsAppDelegation(item.id);
         } else {
-          showToast('✓ Saved plan updates');
+          showToast('Saved');
         }
         return true;
       }
@@ -11738,21 +13169,50 @@
 
       const planDateCell = e.target.closest('[data-plan-date]');
       if (planDateCell) {
-        const dIso = planDateCell.getAttribute('data-plan-date') || 'all';
-        const nextDate = state.selectedPlanDate === dIso && dIso !== 'all' ? '' : dIso === 'all' ? '' : dIso;
-        state.selectedPlanDate = nextDate;
-        state.scrollSelectedDateIntoView = true;
+        const dIso = planDateCell.getAttribute('data-plan-date') || '';
+        const fromSheet = Boolean(planDateCell.closest('#sheet-dialog'));
+        const fromMenu = Boolean(planDateCell.closest('#pl-popover'));
+        const fromWeek = Boolean(planDateCell.closest('.pl-week'));
+        if (dIso === 'all') {
+          state.selectedPlanDate = 'all';
+          state.planningMode = 'day';
+        } else if (/^\d{4}-\d{2}-\d{2}$/.test(dIso)) {
+          state.selectedPlanDate = dIso === todayIso() ? '' : dIso;
+          if (!fromWeek) state.planningMode = 'day';
+        }
+        if (fromSheet) closeActiveSheet({ restoreFocus: false });
+        if (fromMenu) plCloseMenu(false);
         renderLiveAdvisorDrawer();
         renderPlanningView();
+        const focusEl = fromWeek
+          ? document.querySelector(`#view-planning .pl-week-day[data-plan-date="${CSS.escape(dIso)}"]`)
+          : document.querySelector('#planning-head [data-act="open-date-picker"]');
+        focusEl?.focus({ preventScroll: true });
         return;
       }
 
       if (e.target.closest('#btn-auto-plan-today')) {
-        autoPlanTodayHorizon();
+        plCloseMenu(false);
+        plOpenSmartBalancePreview();
+        return;
+      }
+
+      const exampleBtn = e.target.closest('[data-example-text]');
+      if (exampleBtn) {
+        const txt = exampleBtn.getAttribute('data-example-text') || '';
+        const cap = document.getElementById('capture-input');
+        state.draft = createEmptyDraft();
+        state.draft.text = txt;
+        if (cap) {
+          cap.value = txt;
+          cap.dispatchEvent(new Event('input', { bubbles: true }));
+          cap.focus({ preventScroll: true });
+        }
         return;
       }
 
       if (e.target.closest('#btn-goto-delegation-studio')) {
+        closeActiveSheet({ restoreFocus: false });
         state.activeTab = 'delegated';
         renderAll();
         setTimeout(() => document.getElementById('del-studio-title')?.focus(), 40);
@@ -11875,112 +13335,13 @@
           dispatchPersonDigestWhatsApp(person);
           return;
         }
-        if (act === 'toggle-carried-list') {
-          state.carriedExpanded = !state.carriedExpanded;
-          renderPlanningView();
-          return;
+        // Actions chosen in a phone menu sheet or the Verify sheet close it first so a second tap cannot repeat them.
+        const plSheetKind = actBtn.closest('#sheet-dialog')?.getAttribute('data-sheet-kind') || '';
+        if (plSheetKind === 'menu' || plSheetKind === 'verify') {
+          if (['open-move', 'open-workbench', 'open-verify'].includes(act)) closeActiveSheet({ restoreFocus: false, keepOpener: true });
+          else if (!['sheet-cancel', 'verify-complete'].includes(act)) closeActiveSheet();
         }
-        if (act === 'triage-pull-top3') {
-          const carried = state.reminders.filter((r) => isCarriedOverItem(r, Date.now()));
-          carried.sort((a, b) => {
-            const pOrder = { p1: 0, p2: 1, p3: 2 };
-            return (pOrder[a.priority || 'p3'] ?? 2) - (pOrder[b.priority || 'p3'] ?? 2);
-          });
-          const picked = carried.slice(0, 3);
-          if (picked.length > 0) {
-            state.lastBulkTriageUndo = {
-              label: `Pull Top ${picked.length}`,
-              items: picked.map((r) => ({
-                id: r.id,
-                planDate: r.planDate || '',
-                horizon: r.horizon || '',
-                kind: r.kind || 'task',
-                hasAlarm: Boolean(r.hasAlarm),
-                dueAt: Number(r.dueAt || 0),
-                matureAt: Number(r.matureAt || 0),
-                updatedAt: Number(r.updatedAt || 0)
-              }))
-            };
-            const nowTs = Date.now();
-            const tIso = todayIso();
-            for (const r of picked) {
-              r.planDate = tIso;
-              r.horizon = 'today';
-              if (r.kind === 'parked') r.kind = 'task';
-              r.updatedAt = nowTs;
-            }
-            saveLocalState();
-            renderAll();
-            syncAll().catch(() => {});
-            showToast(`Pulled ${picked.length} item${picked.length === 1 ? '' : 's'} to Today`);
-          }
-          return;
-        }
-        if (act === 'triage-park-stale') {
-          const staleCutoff = shiftIsoDate(todayIso(), -7);
-          const stale = state.reminders.filter((r) => {
-            if (!isCarriedOverItem(r, Date.now())) return false;
-            const iso = itemIsoDate(r);
-            return Boolean(iso && iso <= staleCutoff);
-          });
-          if (stale.length > 0) {
-            state.lastBulkTriageUndo = {
-              label: `Park Stale (${stale.length})`,
-              items: stale.map((r) => ({
-                id: r.id,
-                planDate: r.planDate || '',
-                horizon: r.horizon || '',
-                kind: r.kind || 'task',
-                hasAlarm: Boolean(r.hasAlarm),
-                dueAt: Number(r.dueAt || 0),
-                matureAt: Number(r.matureAt || 0),
-                updatedAt: Number(r.updatedAt || 0)
-              }))
-            };
-            const nowTs = Date.now();
-            for (const r of stale) {
-              r.planDate = '';
-              r.horizon = 'backlog';
-              r.kind = 'parked';
-              r.hasAlarm = false;
-              r.dueAt = 0;
-              r.matureAt = 0;
-              r.updatedAt = nowTs;
-            }
-            saveLocalState();
-            renderAll();
-            syncAll().catch(() => {});
-            showToast(`Parked ${stale.length} older item${stale.length === 1 ? '' : 's'} to Someday`);
-          }
-          return;
-        }
-        if (act === 'undo-bulk-triage') {
-          const undo = state.lastBulkTriageUndo;
-          if (undo && Array.isArray(undo.items)) {
-            const nowTs = Date.now();
-            for (const snap of undo.items) {
-              const target = state.reminders.find((r) => r.id === snap.id);
-              if (target) {
-                target.planDate = snap.planDate;
-                target.horizon = snap.horizon;
-                target.kind = snap.kind;
-                target.hasAlarm = Boolean(snap.hasAlarm);
-                target.dueAt = Number(snap.dueAt || 0);
-                target.matureAt = Number(snap.matureAt || 0);
-                target.updatedAt = Math.max(nowTs, snap.updatedAt + 1);
-                if (target.dueAt || target.matureAt) {
-                  scheduleCloudTimerPush(target, null, true);
-                }
-              }
-            }
-            state.lastBulkTriageUndo = null;
-            saveLocalState();
-            renderAll();
-            syncAll().catch(() => {});
-            showToast('Undid bulk triage');
-          }
-          return;
-        }
+        if (plHandleAct(act, actBtn)) return;
 
         const id = actBtn.getAttribute('data-id');
         if (id) {
@@ -11998,12 +13359,14 @@
           return;
         }
         if (act === 'toggle-focus-outcome') {
+          plRecordUndo([item], item.isFocusOutcome ? 'Unpin focus' : 'Pin focus');
           item.isFocusOutcome = !item.isFocusOutcome;
           item.updatedAt = Date.now();
+          plStampUndo([item]);
           saveLocalState();
           renderAll();
           syncAll().catch(() => {});
-          showToast(item.isFocusOutcome ? 'Pinned to Top Outcomes' : 'Removed from Top Outcomes');
+          showToast(item.isFocusOutcome ? 'Pinned as focus' : 'Focus pin removed', { undo: true });
           return;
         }
         if (act === 'set-day-slot') {
@@ -12016,52 +13379,28 @@
               assigneeName: item.assigneeName,
               daySlot: item.daySlot
             };
+            plRecordUndo([item], 'Move');
             item.daySlot = nextSlot;
             item.updatedAt = Date.now();
             recordRoutingCorrection(beforeSnap, item);
-            saveLocalState();
-            renderAll();
-            syncAll().catch(() => {});
-            showToast(`Scheduled in ${nextSlot.charAt(0).toUpperCase() + nextSlot.slice(1)}`);
+            plAfterMoves([item], `Moved to ${nextSlot}`, item.id);
           }
           return;
         }
         if (act === 'set-horizon') {
           const hVal = actBtn.getAttribute('data-horizon') || 'today';
-          item.horizon = hVal;
           const baseIso = todayIso();
-          if (hVal === 'today') {
-            item.planDate = baseIso;
-            if (item.kind === 'parked') item.kind = 'task';
-            if (item.hasAlarm && item.dueAt) {
-              const d = new Date(item.dueAt);
-              const [yy, mm, dd] = baseIso.split('-').map(Number);
-              item.dueAt = new Date(yy, mm - 1, dd, d.getHours(), d.getMinutes(), 0, 0).getTime();
-            }
-          } else if (hVal === 'tomorrow') {
-            const tomIso = shiftIsoDate(baseIso, 1);
-            item.planDate = tomIso;
-            if (item.kind === 'parked') item.kind = 'task';
-            if (item.hasAlarm && item.dueAt) {
-              const d = new Date(item.dueAt);
-              const [yy, mm, dd] = tomIso.split('-').map(Number);
-              item.dueAt = new Date(yy, mm - 1, dd, d.getHours(), d.getMinutes(), 0, 0).getTime();
-            }
-          } else if (hVal === 'week') {
-            item.planDate = shiftIsoDate(baseIso, 3);
-            if (item.kind === 'parked') item.kind = 'task';
-          } else if (hVal === 'backlog') {
-            item.planDate = '';
-            item.hasAlarm = false;
-            item.dueAt = 0;
-            item.matureAt = 0;
-            item.kind = 'parked';
-          }
-          item.updatedAt = Date.now();
-          saveLocalState();
-          renderAll();
-          syncAll().catch(() => {});
-          showToast(`Moved to ${hVal === 'backlog' ? 'Someday' : hVal.charAt(0).toUpperCase() + hVal.slice(1)}`);
+          const target =
+            hVal === 'today'
+              ? baseIso
+              : hVal === 'tomorrow'
+                ? shiftIsoDate(baseIso, 1)
+                : hVal === 'week'
+                  ? shiftIsoDate(baseIso, 3)
+                  : '';
+          plRecordUndo([item], 'Move');
+          plMoveItem(item, target, '');
+          plAfterMoves([item], `Moved to ${target ? plDayWord(target) : 'Someday'}`, item.id);
           return;
         }
         if (act === 'set-del-stage') {
@@ -12121,66 +13460,7 @@
           return;
         }
         if (act === 'toggle-done') {
-          if (!item.completed && (item.recur === 'daily' || item.recur === 'weekly')) {
-            const deltaMs = item.recur === 'weekly' ? 7 * 86400000 : 86400000;
-            const base = Math.max(Date.now(), Number(item.dueAt || item.matureAt || Date.now()));
-            item.dueAt = base + deltaMs;
-            if (item.matureAt) item.matureAt = base + deltaMs;
-            item.completed = false;
-            item.updatedAt = Date.now();
-            saveLocalState();
-            renderAll();
-            scheduleCloudTimerPush(item, null, true).catch(() => {});
-            syncAll().catch(() => {});
-            showToast(`🔁 Completed today · Rolled forward (${item.recur === 'weekly' ? '+7d' : '+24h'})`);
-            return;
-          }
-          const nowTs = Date.now();
-          item.completed = !item.completed;
-          if (item.completed) {
-            item.completedAt = nowTs;
-            if (item.isDelegated) {
-              item.delegationStatus = 'verified';
-            }
-            // Keep checked task visible in-place on the group card for 2.2s (and extend any other recently checked tasks) so checking multiple tasks in a group on iPhone never shifts rows under your thumb
-            if (!state.recentlyCompletedUntil) state.recentlyCompletedUntil = {};
-            const graceUntil = nowTs + 2200;
-            for (const k of Object.keys(state.recentlyCompletedUntil)) {
-              if (Number(state.recentlyCompletedUntil[k] || 0) > nowTs) {
-                state.recentlyCompletedUntil[k] = graceUntil;
-              } else {
-                delete state.recentlyCompletedUntil[k];
-              }
-            }
-            state.recentlyCompletedUntil[item.id] = graceUntil;
-            if (recentlyCompletedTimer) clearTimeout(recentlyCompletedTimer);
-            recentlyCompletedTimer = setTimeout(() => {
-              const tNow = Date.now();
-              if (state.recentlyCompletedUntil) {
-                for (const k of Object.keys(state.recentlyCompletedUntil)) {
-                  if (Number(state.recentlyCompletedUntil[k] || 0) <= tNow) {
-                    delete state.recentlyCompletedUntil[k];
-                  }
-                }
-              }
-              requestBackgroundRender();
-            }, 2260);
-          } else {
-            item.completedAt = 0;
-            if (state.recentlyCompletedUntil) {
-              delete state.recentlyCompletedUntil[item.id];
-            }
-          }
-          item.updatedAt = nowTs;
-          saveLocalState();
-          renderAll();
-          if (item.completed) {
-            cancelCloudTimerPush(item.id).catch(() => {});
-          } else if (item.matureAt || item.dueAt) {
-            scheduleCloudTimerPush(item, null, true).catch(() => {});
-          }
-          syncAll().catch(() => {});
-          showToast(item.completed ? '✓ Marked complete (saved in ✓ Completed)' : '↺ Reopened task');
+          plToggleDone(item);
           return;
         }
         if (act === 'whatsapp') {
@@ -12388,6 +13668,145 @@
     };
 
     document.getElementById('cmd-stage')?.addEventListener('click', handleTaskInteraction);
+    document.getElementById('planning-head')?.addEventListener('click', handleTaskInteraction);
+    document.getElementById('toast-stack')?.addEventListener('click', (e) => {
+      if (!e.target.closest('[data-act]')) return;
+      document.getElementById('toast-stack').innerHTML = '';
+      handleTaskInteraction(e);
+    });
+    // Menu choices close the menu and return focus to its button before acting.
+    document.getElementById('pl-popover')?.addEventListener('click', (e) => {
+      const choice = e.target.closest('[role="menuitem"]');
+      if (!choice || choice.disabled) return;
+      plCloseMenu(true);
+      handleTaskInteraction(e);
+    });
+    document.addEventListener('pointerdown', (e) => {
+      const pop = document.getElementById('pl-popover');
+      if (!pop || pop.hidden) return;
+      if (pop.contains(e.target) || e.target.closest?.('[data-act="open-plan-tools"], [data-act="open-row-menu"]')) return;
+      plCloseMenu(false);
+    });
+    window.addEventListener('resize', () => plCloseMenu(false));
+    document.getElementById('cmd-stage')?.addEventListener('scroll', () => plCloseMenu(false), { passive: true });
+    plBindWeekDrag(document.getElementById('cmd-stage'));
+    // Remember which domain cards are open so a re-render keeps the user's place.
+    document.getElementById('cmd-stage')?.addEventListener(
+      'toggle',
+      (e) => {
+        const card = e.target.closest?.('.pl-domain[data-domain]');
+        if (card) {
+          if (!state.plOpenDomains) state.plOpenDomains = {};
+          state.plOpenDomains[card.getAttribute('data-domain')] = card.open;
+          return;
+        }
+        const drawer = e.target.closest?.('.pl-drawer[data-drawer]');
+        if (drawer && (drawer.getAttribute('data-drawer') === 'holds' || drawer.getAttribute('data-drawer') === 'someday')) {
+          state.plOpenDrawer = drawer.open ? drawer.getAttribute('data-drawer') : state.plOpenDrawer === drawer.getAttribute('data-drawer') ? '' : state.plOpenDrawer;
+        }
+      },
+      true
+    );
+    document.getElementById('cmd-stage')?.addEventListener('input', (e) => {
+      if (e.target.id !== 'pl-done-search') return;
+      state.plDoneQuery = e.target.value;
+      renderAll();
+    });
+
+    // Focus moves into a sheet when it opens and returns to the control that opened it.
+    const sheetBackdropEl = document.getElementById('sheet-backdrop');
+    let lastActivator = null;
+    let lastActivatorAt = 0;
+    document.addEventListener(
+      'click',
+      (e) => {
+        const b = e.target.closest?.('button, [role="menuitem"], summary, a');
+        if (b) {
+          lastActivator = b;
+          lastActivatorAt = Date.now();
+        }
+      },
+      true
+    );
+    if (sheetBackdropEl && typeof MutationObserver === 'function') {
+      new MutationObserver(() => {
+        if (!sheetBackdropEl.hidden) {
+          if (!sheetFocusOpener) {
+            const recent =
+              lastActivator &&
+              Date.now() - lastActivatorAt < 1500 &&
+              !lastActivator.closest('#pl-popover, #sheet-dialog') &&
+              !(lastActivator.isConnected === false && !lastActivator.getAttribute('data-act'))
+                ? lastActivator
+                : null;
+            sheetFocusOpener = describeFocusTarget(recent || document.activeElement);
+          }
+          const dialog = document.getElementById('sheet-dialog');
+          setTimeout(() => {
+            if (sheetBackdropEl.hidden || !dialog || dialog.contains(document.activeElement)) return;
+            const target =
+              dialog.querySelector('#sheet-body [autofocus]') ||
+              dialog.querySelector('#sheet-body input:not([type="hidden"]), #sheet-body button, #sheet-body select') ||
+              document.getElementById('sheet-close-btn');
+            target?.focus({ preventScroll: true });
+          }, 60);
+        } else {
+          const suppress = sheetFocusSuppressRestore;
+          const keep = sheetFocusKeepOpener;
+          sheetFocusSuppressRestore = false;
+          sheetFocusKeepOpener = false;
+          if (keep) return;
+          if (suppress) {
+            sheetFocusOpener = null;
+            return;
+          }
+          restoreSheetOpenerFocus();
+        }
+      }).observe(sheetBackdropEl, { attributes: true, attributeFilter: ['hidden'] });
+    }
+    document.getElementById('sheet-dialog')?.setAttribute('role', 'dialog');
+    document.getElementById('sheet-dialog')?.setAttribute('aria-modal', 'true');
+    document.getElementById('sheet-dialog')?.setAttribute('aria-labelledby', 'sheet-title-wrap');
+
+    // Sheet-level change events for planning sheets (review, move, date picker).
+    document.getElementById('sheet-body')?.addEventListener('change', (e) => {
+      const t = e.target;
+      if (t.hasAttribute?.('data-pick-input') && state.plReview) {
+        state.plReview.sel[t.getAttribute('data-pick-input')] = t.checked;
+        plUpdateReviewSummary();
+        return;
+      }
+      if (t.id === 'pl-review-dest' && state.plReview) {
+        state.plReview.dest = t.value;
+        plUpdateReviewSummary();
+        return;
+      }
+      if (t.id === 'pl-review-slot' && state.plReview) {
+        state.plReview.slot = t.value;
+        return;
+      }
+      if (t.id === 'pl-move-other' && state.plMove && /^\d{4}-\d{2}-\d{2}$/.test(t.value)) {
+        state.plMove.date = t.value < todayIso() ? todayIso() : t.value;
+        plUpdateMoveSummary();
+        return;
+      }
+      if (t.id === 'pl-date-other' && /^\d{4}-\d{2}-\d{2}$/.test(t.value)) {
+        state.selectedPlanDate = t.value === todayIso() ? '' : t.value;
+        state.planningMode = 'day';
+        closeActiveSheet({ restoreFocus: false });
+        renderAll();
+        document.querySelector('#planning-head [data-act="open-date-picker"]')?.focus({ preventScroll: true });
+      }
+    });
+
+    // Plan detail: staged checklist edits, Enter adds a step, Cancel discards.
+    document.getElementById('sheet-body')?.addEventListener('keydown', (e) => {
+      if (e.key === 'Enter' && !e.isComposing && e.target.hasAttribute?.('data-wb-step-input')) {
+        e.preventDefault();
+        e.stopPropagation();
+        addWorkbenchStep();
+      }
+    });
     document.getElementById('cmd-stage')?.addEventListener('submit', handleStageFormSubmit);
     document.getElementById('cmd-stage')?.addEventListener('keydown', (e) => {
       if (e.key !== 'Enter' || e.shiftKey || e.isComposing) return;
@@ -12425,6 +13844,30 @@
 
     document.getElementById('sheet-body')?.addEventListener('click', async (e) => {
       if (handlePrayerControlClick(e)) return;
+
+      if (e.target.closest('[data-wb-cancel]')) {
+        closeActiveSheet();
+        return;
+      }
+      const wbToggle = e.target.closest('[data-wb-step-toggle]');
+      if (wbToggle && state.wbDraft) {
+        const sid = wbToggle.getAttribute('data-wb-step-toggle');
+        const st = state.wbDraft.checklist.find((s) => s.id === sid);
+        if (st) st.done = !st.done;
+        refreshWorkbenchSteps(`[data-wb-step-toggle="${CSS.escape(sid)}"]`);
+        return;
+      }
+      const wbDel = e.target.closest('[data-wb-step-del]');
+      if (wbDel && state.wbDraft) {
+        const sid = wbDel.getAttribute('data-wb-step-del');
+        state.wbDraft.checklist = state.wbDraft.checklist.filter((s) => s.id !== sid);
+        refreshWorkbenchSteps('#wb-step-input');
+        return;
+      }
+      if (e.target.closest('[data-wb-step-add]')) {
+        addWorkbenchStep();
+        return;
+      }
 
       if (e.target.closest('#btn-notif-mark-all-read')) {
         markAllNotificationsChecked();
@@ -13377,12 +14820,7 @@
       }
     });
     window.addEventListener('offline', () => {
-      const syncBtn = document.getElementById('btn-sync-now');
-      const dot = document.getElementById('sync-dot');
-      const lbl = document.getElementById('sync-label');
-      if (syncBtn) syncBtn.hidden = false;
-      if (dot) dot.className = 'sync-dot warn';
-      if (lbl) lbl.textContent = 'Offline';
+      setSyncPill('offline');
     });
     window.addEventListener('online', () => {
       syncAll().catch(() => {});
@@ -13391,6 +14829,7 @@
     updatePairBannerState();
     updateMigrationBannerState();
     bindOwnerEvents();
+    if (!pendingIngestText) restoreCaptureDraft();
     if (pendingIngestText) {
       state.draft.text = pendingIngestText;
       await addTaskFromDraft(false);
