@@ -721,6 +721,8 @@ async function runCdpUiSuite() {
       ledger.teamRoster.push({id:'tm_2',name:'Rita',role:'Coordinator',bu:'holding',phone:''});
       localStorage.setItem(key,JSON.stringify(ledger));
       window.handoffs = [];
+      window.ownerWarnings = [];
+      window.confirm = msg => { window.ownerWarnings.push(msg); return Boolean(window.changeOwner); };
       window.open = () => { window.handoffs.push('opened'); return null; };
       Object.defineProperty(navigator, 'clipboard', {value: {writeText: async value => {
         if (!window.canCopy) throw new DOMException('Clipboard denied in test', 'NotAllowedError');
@@ -743,7 +745,14 @@ async function runCdpUiSuite() {
           await ev(`document.querySelector('#wb-assignee').value = ${JSON.stringify(person)}`);
           await click('[data-wb-submit=save]');
         };
+        const original = await item();
         await edit('Rita');
+        assert.deepStrictEqual(await item(), original, 'cancelling a change of owner must preserve the complete task');
+        const warning = await ev("window.ownerWarnings[0] || ''");
+        for (const term of ['Karim', 'Rita', 'note', 'link']) assert.ok(warning.toLowerCase().includes(term.toLowerCase()), warning);
+        await ev('window.changeOwner = true');
+        if (await ev("document.getElementById('sheet-backdrop').hidden")) await edit('Rita');
+        else await click('[data-wb-submit=save]');
         const fresh = await item();
         assert.equal(fresh.assigneeName, 'Rita');
         assert.notEqual(fresh.assigneeId, 'tm_1');
@@ -770,6 +779,8 @@ async function runCdpUiSuite() {
         await edit('');
         const cleared = await item();
         assert.ok(!cleared.assigneeName && !cleared.assigneeId && !cleared.isDelegated && !cleared.taskToken);
+        assert.doesNotMatch([cleared.subTag, cleared.subGroup].join(' '), /Rita|Karim/);
+        assert.equal(await ev('window.ownerWarnings.length'), 3, 'removing a shared assignment also requires confirmation');
         assert.equal(await ev('window.handoffs.length'), 1);
       });
 
@@ -845,6 +856,12 @@ async function runCdpUiSuite() {
     await scenario('Landscape phone 844x390: zero overflow', { width: 844, height: 390, mobile: true, seedScript: seedLedger }, async (t) => {
       const land = await t.ev(`({ scrollW: document.documentElement.scrollWidth, vw: window.innerWidth })`);
       assert.ok(land.scrollW <= land.vw, `landscape scrollWidth ${land.scrollW} > ${land.vw}`);
+      const action = await t.ev(`(() => {
+        const b = document.querySelector('#view-planning .pl-verify-btn').getBoundingClientRect();
+        const dock = document.querySelector('#cmd-bottom-dock');
+        return { top: b.top, bottom: b.bottom, limit: dock?.offsetHeight ? dock.getBoundingClientRect().top : innerHeight };
+      })()`);
+      assert.ok(action.top >= 0 && action.bottom <= action.limit, 'first Verify button must fit above the dock ' + JSON.stringify(action));
 
       await t.ev(`document.querySelector('[data-open-evening-close="1"]')?.click()`);
       await t.waitFor(`!document.getElementById('sheet-backdrop').hidden && !!document.querySelector('.ec-schedule-bar')`, 'landscape evening close open');
@@ -917,6 +934,57 @@ async function runCdpUiSuite() {
         );
       }
     );
+
+    const timedClose = seedLedger + `;(() => {
+      const key = 'theo_command_state_v1';
+      const st = JSON.parse(localStorage.getItem(key));
+      st.reminders.forEach((r, i) => {
+        if (i < 2) Object.assign(r, { hasAlarm: true, dueAt: new Date().setHours(13+i, 25, 0, 0) });
+      });
+      const matured = st.reminders.find(r => r.id === 'old_ready_1');
+      matured.planDate = st.reminders[0].planDate;
+      const future = Date.now()+3600000;
+      st.reminders.push({...matured, id: 'future_hold', dueAt: future, matureAt: future});
+      st.reminders.push({...matured, id: 'legacy_timer', kind: 'task', category: 'shipping', matureAt: 0});
+      st.reminders.push({...st.reminders[0], id: 'awaiting_review', assigneeName: 'Karim', isDelegated: true, delegationStatus: 'done'});
+      localStorage.setItem(key, JSON.stringify(st));
+    })()`;
+    await scenario('Evening close protects holds, reschedules alarms and supports Undo',
+      {width: 390, height: 844, mobile: true, url: '?tab=score&close=1', seedScript: timedClose}, async ({ev, waitFor}) => {
+        const read = () => ev("JSON.parse(localStorage.getItem('theo_command_state_v1'))");
+        const record = (st, id) => st.reminders.find(r => r.id === id);
+        const click = async selector => {
+          const el = 'document.querySelector(' + JSON.stringify(selector) + ')';
+          await waitFor(el + '?.offsetWidth > 0', selector);
+          await ev(el + '.click()');
+        };
+        await waitFor("!!document.querySelector('[data-ec-complete]')", 'evening close ready');
+        const before = await read();
+        const today = record(before, 't_1').planDate;
+        const protectedPlans = ['old_ready_1', 'future_hold', 'legacy_timer', 'awaiting_review'];
+        for (const hold of protectedPlans) {
+          const canMove = await ev(`!!document.querySelector('[data-ec-pin-tmrw="${hold}"]:enabled, [data-ec-defer-week="${hold}"]:enabled')`);
+          assert.equal(canMove, false, hold + ' must stay protected');
+        }
+        await click('[data-ec-pin-tmrw=t_1]');
+        await click('[data-ec-defer-week=t_2]');
+        assert.deepStrictEqual((await read()).reminders, before.reminders);
+        await click('[data-ec-complete]');
+        const after = await read();
+        assert.ok(after.dailyScores[today].closedAt > 0);
+        for (const [id, offset] of [['t_1', 1], ['t_2', 3]]) {
+          const oldTime = record(before, id).dueAt;
+          const expected = await ev(`(() => {const d = new Date(${oldTime});return d.setDate(d.getDate()+${offset});})()`);
+          assert.equal(record(after, id).dueAt, expected, 'keep local alarm time on the new date');
+        }
+        for (const hold of protectedPlans) assert.deepStrictEqual(record(after, hold), record(before, hold));
+        await click('#toast-stack [data-act=undo-bulk-triage]');
+        const undone = await read();
+        assert.equal(undone.dailyScores[today]?.closedAt || 0, before.dailyScores[today]?.closedAt || 0);
+        for (const id of ['t_1', 't_2']) {
+          for (const field of ['dueAt', 'planDate', 'hasAlarm']) assert.equal(record(undone, id)[field], record(before, id)[field]);
+        }
+      });
 
     // Scenario 5: Unified 60s Evening Close Sheet & ?tab=score&close=1 Deep Link (Desktop 1280x800 + Mobile 390x844)
     const runEveningCloseChecks = async (t, viewportLabel) => {
