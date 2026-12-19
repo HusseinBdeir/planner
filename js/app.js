@@ -6729,6 +6729,7 @@
   const PL_DOW_LONG = ['Sunday', 'Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday'];
   const PL_MON = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
   const PL_UNDO_FIELDS = [
+    'status',
     'planDate',
     'horizon',
     'kind',
@@ -7690,6 +7691,8 @@
         if (snap[f] === null) delete target[f];
         else target[f] = snap[f];
       }
+      // Snapshots taken before `status` was recorded still restore a consistent pair.
+      setCompletedState(target, Boolean(target.completed));
       target.updatedAt = Math.max(nowTs, Number(snap.updatedAt || 0) + 1);
       if (state.recentlyCompletedUntil) delete state.recentlyCompletedUntil[target.id];
       plRearmTimer(target);
@@ -7791,6 +7794,13 @@
     document.querySelector('#planning-head [data-act="open-date-picker"]')?.focus({ preventScroll: true });
   }
 
+  // Saved plans carry both `completed` and the legacy `status` ('done' | 'open'); loading treats status 'done'
+  // as completed, so every completion, reopen and undo keeps the two in step.
+  function setCompletedState(item, done) {
+    item.completed = Boolean(done);
+    item.status = item.completed ? 'done' : 'open';
+  }
+
   function plToggleDone(item) {
     const neighbours = plNeighbourIds(item.id);
     plRecordUndo([item], item.completed ? 'Reopen' : 'Complete');
@@ -7799,7 +7809,7 @@
       const base = Math.max(Date.now(), Number(item.dueAt || item.matureAt || Date.now()));
       item.dueAt = base + deltaMs;
       if (item.matureAt) item.matureAt = base + deltaMs;
-      item.completed = false;
+      setCompletedState(item, false);
       item.updatedAt = Date.now();
       plStampUndo([item]);
       saveLocalState();
@@ -7811,7 +7821,7 @@
       return;
     }
     const nowTs = Date.now();
-    item.completed = !item.completed;
+    setCompletedState(item, !item.completed);
     let msg;
     if (item.completed) {
       item.completedAt = nowTs;
@@ -12255,6 +12265,20 @@
     if (!stack) return;
     if (toastClearTimer) clearTimeout(toastClearTimer);
     stack.innerHTML = '';
+    // While a sheet is open a floating toast could cover its buttons, so the notice goes inside the sheet.
+    const sheetBody = document.getElementById('sheet-body');
+    if (document.getElementById('sheet-backdrop')?.hidden === false && sheetBody) {
+      let note = document.getElementById('sheet-inline-status');
+      if (!note) {
+        note = document.createElement('p');
+        note.id = 'sheet-inline-status';
+        note.className = 'pl-sheet-status';
+        note.setAttribute('role', 'status');
+        sheetBody.prepend(note);
+      }
+      note.textContent = msg;
+      return;
+    }
     const el = document.createElement('div');
     const withUndo = Boolean(opts.undo && state.lastBulkTriageUndo);
     el.className = `toast-item${withUndo ? ' has-action' : ''}`;
@@ -12567,7 +12591,39 @@
   /* ============================================================================
      EVENT BINDINGS & INITIALIZATION
      ============================================================================ */
+  // Ghost-tap guard: after a pointer tap on an action that changes a plan or opens a review or share step,
+  // a second tap at the same spot within 600 ms is ignored, so the row or button that slid under the finger
+  // is never changed. Keyboard activation (detail 0) and taps elsewhere are never blocked.
+  const TAP_GUARDED_ACTS = new Set([
+    'toggle-done', 'verify-complete', 'open-verify', 'share-confirm', 'share-sent', 'digest-confirm', 'digest-sent',
+    'confirm-delete', 'delete', 'apply-earlier-review', 'apply-bulk-preview', 'apply-move', 'wb-complete', 'set-del-stage',
+    'snooze-1d', 'snooze-3d', 'release-now', 'set-day-slot', 'set-horizon', 'toggle-focus-outcome', 'undo-bulk-triage',
+    'dl-share', 'dl-nudge', 'person-digest', 'whatsapp'
+  ]);
+  let lastGuardedTap = null;
+  function installTapGuard() {
+    window.addEventListener(
+      'click',
+      (e) => {
+        if (!e.detail) return;
+        const now = performance.now();
+        const last = lastGuardedTap;
+        if (last && now - last.t < 600 && Math.abs(e.clientX - last.x) < 24 && Math.abs(e.clientY - last.y) < 24) {
+          e.preventDefault();
+          e.stopImmediatePropagation();
+          return;
+        }
+        const el = e.target.closest?.('[data-act], [data-studio-submit], [data-wb-submit], [data-roster-submit]');
+        if (!el) return;
+        const act = el.getAttribute('data-act');
+        if (!act || TAP_GUARDED_ACTS.has(act)) lastGuardedTap = { t: now, x: e.clientX, y: e.clientY };
+      },
+      true
+    );
+  }
+
   function bindOwnerEvents() {
+    installTapGuard();
     // Top HUD Score button -> switch to 100% Score tab
     document.getElementById('hud-score-btn')?.addEventListener('click', () => {
       state.activeTab = 'score';
@@ -14254,6 +14310,9 @@
     if (sheetBackdropEl && typeof MutationObserver === 'function') {
       new MutationObserver(() => {
         if (!sheetBackdropEl.hidden) {
+          // A toast from the previous action must not sit over the sheet's buttons; Undo stays in the header chip.
+          const stack = document.getElementById('toast-stack');
+          if (stack) stack.innerHTML = '';
           if (!sheetFocusOpener) {
             const recent =
               lastActivator &&
