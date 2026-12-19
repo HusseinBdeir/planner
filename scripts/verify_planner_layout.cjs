@@ -1,14 +1,29 @@
 'use strict';
-// Planner layout baseline (redesign Wave 1, worker C). Renders all eight views (Day, Week, Domains,
-// Done, Tasks, Delegation, Score, Prayers) in both themes at desktop and phone size from synthetic
-// fixtures, then saves screenshots, bounds checks and an inventory of actions, shortcuts, routes and
-// counts. Same isolation as verify_planner_architect.cjs: fresh headless profile, fixed clock, mocked
-// relay, every other outside request blocked. Nothing is written to the repo or to production.
-// Run:    node scripts/verify_planner_layout.cjs [--smoke] [--strict] [--fonts] [--out <dir>]
-// Output: %TEMP%/planner46d-baseline/{inventory.json,shots/*.png}
-//   --smoke   one isolated fixture (22 plans, phone, light, Day) to confirm the harness works here
-//   --strict  redesign targets (first action within 320 px, no clipped controls...) fail the run
-//   --fonts   let the two Google Fonts hosts through (default: blocked, system fallback fonts)
+// Planner layout and interaction verifier (redesign Waves 1 and 2, worker C).
+//   Layout: all eight views (Day, Week, Domains, Done, Tasks, Delegation, Score, Prayers) in both
+//           themes at desktop and phone size, with screenshots, bounds checks and an inventory of
+//           actions, shortcuts, routes and counts.
+//   Flows:  the Wave 2 requirements (open on Today, 22-plan reconciliation, earlier-plan review,
+//           previews that can be cancelled, hold protection, move and undo, capture, permissions,
+//           offline drafts, keyboard) driven through the selector contract in SEL below.
+// Same isolation as verify_planner_architect.cjs: fresh headless profile, fixed clock, synthetic
+// fixtures, mocked relay, every other outside request blocked, window.open / share / push / location
+// stubbed and recorded. Nothing is written to the repo or to production.
+//
+// Run:  node scripts/verify_planner_layout.cjs [options]
+//   --app <dir>     app to test (default: this checkout), e.g. --app ../planner-46d-A
+//   --out <dir>     output folder, outside the repo (default: %TEMP%/planner46d-wave2)
+//   --strict        candidate gate: missed layout targets, failed flows and pending flows fail the run
+//   --strict-views <list>  with --strict, only layout targets in these views fail the run, e.g.
+//                   day,week,domains,done for Wave 2 (other views are still reported)
+//   --only <text>   run only ids containing one of these comma-separated texts (layout ids look like
+//                   populated-phone-light, flow ids like flow:row-move@phone, plus "routes")
+//   --sel <file>    JSON object of selector overrides, merged over SEL
+//   --list          print the selector contract and the flow list, then exit
+//   --smoke         one isolated fixture (22 plans, phone, light, Day) to confirm the harness works
+//   --fonts         let the two Google Fonts hosts through (default: blocked, system fallback fonts)
+//   --overwrite     allow replacing an inventory written by another suite version or for another app
+// Flow results: PASS, FAIL (behaviour is wrong) or PENDING (a selector the flow needs is missing).
 const assert = require('assert');
 const { spawn, execFileSync } = require('child_process');
 const crypto = require('crypto');
@@ -19,16 +34,23 @@ const os = require('os');
 const path = require('path');
 const { pathToFileURL } = require('url');
 
+const SUITE = 'wave2';
 const REPO_ROOT = path.resolve(__dirname, '..');
 const ARGV = process.argv.slice(2);
-const SMOKE = ARGV.includes('--smoke');
-const STRICT = ARGV.includes('--strict');
-const FONTS = ARGV.includes('--fonts');
-const OUT_BASE = path.resolve(
-  ARGV.includes('--out') ? ARGV[ARGV.indexOf('--out') + 1] : process.env.PLANNER_LAYOUT_OUT || path.join(os.tmpdir(), 'planner46d-baseline')
-);
+const flag = (name) => ARGV.includes(name);
+const arg = (name) => (ARGV.includes(name) ? ARGV[ARGV.indexOf(name) + 1] : '');
+const SMOKE = flag('--smoke');
+const STRICT = flag('--strict');
+const FONTS = flag('--fonts');
+const STRICT_VIEWS = arg('--strict-views').split(',').map((s) => s.trim()).filter(Boolean);
+const APP_ROOT = path.resolve(arg('--app') || REPO_ROOT);
+const ONLY = arg('--only').split(',').map((s) => s.trim()).filter(Boolean);
+const wanted = (id) => !ONLY.length || ONLY.some((o) => id.includes(o));
+const OUT_BASE = path.resolve(arg('--out') || process.env.PLANNER_LAYOUT_OUT || path.join(os.tmpdir(), 'planner46d-wave2'));
 const OUT = SMOKE ? path.join(OUT_BASE, 'smoke') : OUT_BASE;
-assert.ok(path.relative(REPO_ROOT, OUT).startsWith('..') || path.parse(OUT).root !== path.parse(REPO_ROOT).root, `output must stay outside the repo (got ${OUT})`);
+const inside = (root, p) => !path.relative(root, p).startsWith('..') && path.parse(p).root === path.parse(root).root;
+assert.ok(fs.existsSync(path.join(APP_ROOT, 'index.html')), `--app has no index.html: ${APP_ROOT}`);
+assert.ok(!inside(REPO_ROOT, OUT) && !inside(APP_ROOT, OUT), `output must stay outside the repo and the app under test (got ${OUT})`);
 
 const RELAY_HOST = 'theo-edge-relay.husseinbdeir.workers.dev';
 const FONT_HOSTS = ['fonts.googleapis.com', 'fonts.gstatic.com'];
@@ -40,8 +62,10 @@ const TIMEZONE = 'Asia/Beirut';
 const NOW = Date.parse('2026-12-19T10:00:00+02:00');
 const day = (offset) => new Date(Date.UTC(2026, 11, 19 + offset)).toISOString().slice(0, 10);
 const TODAY = day(0);
+const TOMORROW = day(1);
 const TUESDAY = day(3);
 const HOUR = 3600e3;
+const BUDGET_MIN = 240;
 
 const VIEWPORTS = { desktop: { width: 1440, height: 786, mobile: false }, phone: { width: 390, height: 844, mobile: true } };
 const THEMES = ['light', 'dark'];
@@ -57,9 +81,113 @@ const VIEWS = [
 ];
 const FIRST_ACTION_MAX_TOP = 320; // plan: phone first ready action or earlier-plans review starts within 320 CSS px
 const MIN_TOUCH = 44;
+const SINGLE_COLUMN_MAX = 820; // P chose variant 2: one centred column (prototype max 800 px)
 
-// ---------------------------------------------------------------- synthetic fixtures
-const plan = (id, title, planDate, extra = {}) => ({ id, title, category: 'work', buId: 'holding', planDate, daySlot: 'morning', estMin: 20, priority: 'p2', createdAt: NOW - 50 * 24 * HOUR, updatedAt: NOW - 24 * HOUR, ...extra });
+// ---------------------------------------------------------------- selector contract
+// One entry per thing the checks touch. Each value is a selector list: the Wave 2 markup (read from
+// A's work in progress in ../planner-46d-A on 19 Dec) first, then what build 45.0.6 has, so the same
+// checks run before and after. {id}, {date}, {mode}, {tab}, {bu} are filled in per use. Controls that
+// belong to one plan carry data-id="<plan id>". P: if A renames a hook, change it here or pass --sel.
+const SEL = {
+  // shell and capture (ids that exist in 45.0.6 and are kept by the redesign)
+  view: '.cmd-view:not([hidden])',
+  tab: '[data-tab="{tab}"]',
+  lens: '[data-planning-mode="{mode}"]',
+  lensOn: '[data-planning-mode="{mode}"].active, [data-planning-mode="{mode}"][aria-selected="true"]',
+  captureInput: '#capture-input',
+  capturePreview: '#live-advisor-drawer',
+  previewRow: '.adv-multi-row',
+  previewStep: '.adv-step-pill',
+  previewCancel: '[data-clear-scan-draft], [data-clear-capture-draft]',
+  previewRetry: '[data-retry-decompose]',
+  chipDate: '[data-cycle-draft-when]', // editable parse chips in the capture preview
+  chipSlot: '[data-cycle-draft-slot]',
+  chipPerson: '[data-pick-draft-person]',
+  mic: '#btn-voice-capture',
+  micOn: '#btn-voice-capture.is-recording',
+  micCancel: '#btn-voice-cancel',
+  scan: '#btn-image-capture',
+  scanFile: '#capture-image-file',
+  scanBanner: '#scan-review-banner',
+  breakDown: '#btn-ai-decompose',
+  sheet: '#sheet-backdrop, #pl-popover', // the open sheet, dialog or floating menu
+  sheetClose: '[data-act="sheet-cancel"], #sheet-close-btn',
+  menu: '[role="menu"]',
+  feedback: '[role="status"], [role="alert"], #toast-stack > *',
+  undo: '[data-act="undo-bulk-triage"], [data-act="undo"]',
+  bell: '#btn-push-toggle',
+  alertsEnable: '#btn-notif-enable-device, [data-adv-enable-push]',
+  setupBanner: '#planner-push-banner',
+  syncPill: '#btn-sync-now',
+  newPlanTitle: '#np-title',
+  dock: '#cmd-bottom-dock',
+  // Day header and dates
+  dayMain: '#pl-body, #view-planning',
+  dayTitle: '#plan-date-title, .day-summary-heading',
+  dayLoad: '#plan-load, .day-architect-summary',
+  selectedDate: '#view-planning[data-selected-date], [data-plan-date][aria-selected="true"]',
+  datePicker: '[data-act="open-date-picker"]',
+  dateOption: '[data-plan-date="{date}"]',
+  allDates: '[data-plan-date="all"]',
+  allDateRow: '[data-all-group]', // one group per date in the All dates overview
+  goToday: '[data-act="go-today"], .active-date-btn[data-plan-date="all"]',
+  upcoming: '#pl-coming [data-plan-date="{date}"], .horizon-day-cell[data-plan-date="{date}"]',
+  nextPrayer: '.pl-prayer-link, .pl-prayer-line',
+  planTools: '[data-act="open-plan-tools"]',
+  // Day body
+  readyCard: '#pl-ready, .day-outcomes-card:has([data-goto-tasks-filter="ready"])',
+  verify: '.pl-verify-btn[data-id="{id}"]',
+  earlierCard: '#pl-earlier, .carried-triage-card',
+  reviewEarlier: '#pl-earlier [data-act="open-earlier-review"], [data-act="open-earlier-review"], [data-act="toggle-carried-list"]',
+  leaveEarlier: '[data-act="defer-earlier"]',
+  reviewRow: '[data-pick-id], .carried-item-row[data-row-id]',
+  reviewSummary: '#pl-review-summary',
+  pullTop3: '[data-act="review-select-top3"], [data-act="preview-pull-top3"], [data-act="triage-pull-top3"]',
+  reviewApply: '[data-act="apply-earlier-review"]',
+  parkStale: '[data-act="preview-park-stale"], [data-act="triage-park-stale"]',
+  parkApply: '[data-act="apply-bulk-preview"]',
+  smartBalance: '[data-act="preview-smart-balance"], #btn-auto-plan-today',
+  balanceApply: '[data-act="apply-bulk-preview"]',
+  period: '[data-period], .day-window-card',
+  anyRow: '.cmd-view:not([hidden]) [data-row-id]',
+  row: '.cmd-view:not([hidden]) [data-row-id="{id}"]',
+  rowTitle: '[data-row-id="{id}"] .pl-row-title, [data-row-id="{id}"] .arch-task-title',
+  rowControls: '[data-row-id="{id}"] button, [data-row-id="{id}"] a[href]',
+  rowToggle: '[data-act="toggle-done"][data-id="{id}"]',
+  rowOpen: '[data-act="open-workbench"][data-id="{id}"]',
+  rowMove: '[data-act="open-move"][data-id="{id}"]',
+  rowMenu: '[data-act="open-row-menu"][data-id="{id}"]',
+  menuMove: '[role="menu"] [data-act="open-move"]',
+  moveOption: '[data-move-date="{date}"]',
+  moveApply: '[data-act="apply-move"]',
+  moveWarning: '#sheet-backdrop .pl-warn',
+  legacyTomorrow: '[data-act="set-horizon"][data-horizon="tomorrow"][data-id="{id}"]',
+  detailTitle: '#wb-title',
+  detailCancel: '[data-wb-cancel]',
+  // other lenses
+  reopen: '[data-act="toggle-done"][data-id="{id}"]',
+  doneSearch: '#pl-done-search',
+  doneGroup: '[data-done-date]',
+  weekDay: '.pl-week-day[data-plan-date], .horizon-day-cell[data-plan-date]:not([data-plan-date="all"])',
+  drawer: '[data-drawer]',
+  domainCard: '[data-domain], .bu-plan-card',
+  domainOpen: '[data-domain="{bu}"] > summary',
+  domainAdd: '[data-inline-bu-form="{bu}"] input'
+};
+// Also read when present: data-count-today, data-count-earlier, data-count-total and data-count-done
+// (A sets them on #view-planning), with the visible counts of 45.0.6 as the fallback.
+if (arg('--sel')) Object.assign(SEL, JSON.parse(fs.readFileSync(path.resolve(arg('--sel')), 'utf8')));
+const q = (key, vars = {}) => (SEL[key] || key).replace(/\{(\w+)\}/g, (_, k) => vars[k]);
+// Where to look when a control is not on screen yet: open one of these first.
+const REACH = { pullTop3: ['reviewEarlier', 'planTools'], parkStale: ['planTools', 'reviewEarlier'], smartBalance: ['planTools'], dateOption: ['datePicker'], allDates: ['datePicker'], goToday: ['datePicker'] };
+
+// ---------------------------------------------------------------- synthetic fixtures (stored shape, already normalised)
+const plan = (id, title, planDate, extra = {}) => ({
+  id, title, category: 'work', buId: 'holding', planDate, horizon: '', daySlot: 'morning', estMin: 20, priority: 'p2', kind: 'task',
+  completed: false, hasAlarm: false, dueAt: 0, matureAt: 0, isFocusOutcome: false, notes: '', recur: 'none',
+  createdAt: NOW - 50 * 24 * HOUR, updatedAt: NOW - 24 * HOUR, ...extra
+});
+const hold = (hours, extra = {}) => ({ kind: 'wait', hasAlarm: true, dueAt: NOW + hours * HOUR, matureAt: NOW + hours * HOUR, ...extra });
 const ROSTER = [
   { id: 'tm_1', name: 'Karim', role: 'Plant Manager', bu: 'manufacturing', phone: '' },
   { id: 'tm_2', name: 'Jad', role: 'Sales Lead', bu: 'trading', phone: '' }
@@ -72,6 +200,29 @@ const EARLIER_TITLES = [
   'Call WTC quarry supplier', 'Plan Palms winter rota', 'Reconcile Korri receivables', 'Book tenant walkthrough',
   'Prepare board summary', 'Rotate ISABI demo data', 'Schedule plant maintenance', 'مراجعة عقد المورد Supplier contract review'
 ];
+
+// Independent oracle for where a plan belongs (mirrors the rules in design/planner/direction).
+const isHold = (r) => Number(r.matureAt) > 0 || r.kind === 'wait' || r.kind === 'payment' || ['verify', 'shipping', 'payments'].includes(r.category);
+function bucket(r) {
+  if (r.deleted) return 'deleted';
+  if (r.completed) return 'done';
+  const t = Number(r.matureAt || r.dueAt || 0);
+  if (r.delegationStatus === 'done' || (isHold(r) && t > 0 && NOW >= t)) return 'today'; // ready to verify
+  if (r.kind === 'parked' || r.category === 'ideas' || r.category === 'want_to_do') return 'parked';
+  if (isHold(r) && t > NOW) return 'waiting';
+  if (!r.planDate) return 'undated';
+  return r.planDate < TODAY ? 'earlier' : r.planDate === TODAY ? 'today' : 'upcoming';
+}
+function tally(reminders) {
+  const out = { today: 0, earlier: 0, upcoming: 0, waiting: 0, parked: 0, undated: 0, done: 0, deleted: 0 };
+  for (const r of reminders) out[bucket(r)] += 1;
+  out.total = reminders.length - out.done - out.deleted;
+  out.tuesday = reminders.filter((r) => bucket(r) === 'upcoming' && r.planDate === TUESDAY).length;
+  out.todayMin = reminders.filter((r) => bucket(r) === 'today').reduce((s, r) => s + Number(r.estMin || 20), 0);
+  return out;
+}
+const PRI = { p1: 0, p2: 1, p3: 2 };
+const byUrgencyThenAge = (a, b) => PRI[a.priority] - PRI[b.priority] || a.planDate.localeCompare(b.planDate);
 
 function buildFixtures() {
   // A. The screenshot case: exactly 22 plans, none today, 20 on earlier dates, 2 on Tuesday.
@@ -88,6 +239,13 @@ function buildFixtures() {
     plan('b_tue_1', 'Site visit with contractor', TUESDAY, { buId: 'realestate_ins', estMin: 45 }),
     plan('b_tue_2', 'Review Shacman price list', TUESDAY, { buId: 'trading', daySlot: 'afternoon', estMin: 30 })
   );
+  // A2. The same 22 plus three holds that must never be counted as earlier, parked or rescheduled:
+  // a matured hold dated two days ago (ready), a waiting hold, and a waiting hold with an old date.
+  const holds = [
+    plan('h_ready', 'Verify Whish transfer', day(-2), { category: 'verify', estMin: 15, amount: 250, ...hold(-1) }),
+    plan('h_wait', 'Track filter press shipment', day(2), { category: 'shipping', buId: 'manufacturing', ...hold(50) }),
+    plan('h_wait_old', 'Hold supplier wire', day(-10), { category: 'payments', amount: 6000, ...hold(30, { kind: 'payment' }) })
+  ];
   // B. A populated day (after the plan's second sketch): scheduled work, ready checks, earlier
   // plans, future dates, holds, every delegation stage, an idea, completed history and scores.
   const done = (id, title, agoHours, extra = {}) => plan(id, title, day(-Math.ceil(agoHours / 24)), { completed: true, completedAt: NOW - agoHours * HOUR, ...extra });
@@ -95,64 +253,186 @@ function buildFixtures() {
   const populated = [
     plan('p_today_1', 'Review WTC production sheet', TODAY, { buId: 'manufacturing', estMin: 30, priority: 'p1', isFocusOutcome: true, horizon: 'today' }),
     plan('p_today_2', 'Call auditor for VAT file', TODAY, { category: 'people', daySlot: 'afternoon', horizon: 'today' }),
-    plan('p_ready_hold', 'Verify Whish transfer', day(-2), { category: 'verify', kind: 'wait', hasAlarm: true, dueAt: NOW - HOUR, matureAt: NOW - HOUR, estMin: 15, amount: 250 }),
+    plan('p_ready_hold', 'Verify Whish transfer', day(-2), { category: 'verify', estMin: 15, amount: 250, ...hold(-1) }),
     plan('p_del_done', 'Confirm cement delivery', day(-1), { buId: 'manufacturing', ...delegated('Karim', 'done') }),
     plan('p_old_1', 'Renew 4235 lease annex', day(-9), { buId: 'realestate_ins' }),
     plan('p_old_2', 'مراجعة عقد المورد Supplier contract review with a long title that has to wrap on a phone', day(-19), { buId: 'trading', priority: 'p3' }),
-    plan('p_del_working', 'Check mixer 4 bearings', day(1), { buId: 'manufacturing', ...delegated('Karim', 'working') }),
+    plan('p_del_working', 'Check mixer 4 bearings', TOMORROW, { buId: 'manufacturing', ...delegated('Karim', 'working') }),
     plan('p_del_sent', 'Send Shacman VIN list', day(2), { buId: 'trading', ...delegated('Jad', 'sent') }),
     plan('p_del_assigned', 'Collect Korri customs papers', TUESDAY, { buId: 'trading', ...delegated('Jad', 'assigned') }),
     plan('p_tue', 'Site visit with contractor', TUESDAY, { buId: 'realestate_ins', estMin: 45 }),
     plan('p_week', 'Draft Blanca winter menu brief', '', { buId: 'hospitality', horizon: 'week' }),
-    plan('p_idea', 'Idea: shared maintenance calendar', '', { category: 'ideas', buId: 'tech', horizon: 'backlog' }),
-    plan('p_ship', 'Track filter press shipment', '', { category: 'shipping', kind: 'wait', buId: 'manufacturing', hasAlarm: true, dueAt: NOW + 50 * HOUR, matureAt: NOW + 50 * HOUR }),
-    plan('p_pay', 'Hold supplier wire', '', { category: 'payments', kind: 'payment', buId: 'holding', hasAlarm: true, dueAt: NOW + 120 * HOUR, matureAt: NOW + 120 * HOUR, amount: 6000 }),
+    plan('p_idea', 'Idea: shared maintenance calendar', '', { category: 'ideas', buId: 'tech', horizon: 'backlog', kind: 'parked' }),
+    plan('p_ship', 'Track filter press shipment', '', { category: 'shipping', buId: 'manufacturing', ...hold(50) }),
+    plan('p_pay', 'Hold supplier wire', '', { category: 'payments', amount: 6000, ...hold(120, { kind: 'payment' }) }),
     plan('p_recur', 'Weekly plant walk', day(4), { buId: 'manufacturing', recur: 'weekly' }),
     done('p_done_1', 'Approve payroll run', 2),
     done('p_done_2', 'Sign NSSF clearance', 26),
     done('p_done_3', 'Reply to tenant notice', 70, { buId: 'realestate_ins' }),
     done('p_done_4', 'Close October books', 190)
   ];
+  // C. An overloaded day: 6h planned against a 4h budget. Protected: the P1 and the P2 (the app
+  // labels P2 "High"), the pinned outcome, the fixed 19:30 alarm, the matured hold and the waiting
+  // hold. Five unpinned P3 plans may move; moving four of them brings the day under budget.
+  const overload = [
+    plan('o_p1', 'Sign bank facility letter', TODAY, { priority: 'p1', estMin: 60 }),
+    plan('o_high', 'Approve supplier contract', TODAY, { priority: 'p2', estMin: 35, daySlot: 'afternoon' }),
+    plan('o_focus', 'Prepare board summary', TODAY, { isFocusOutcome: true, estMin: 45 }),
+    plan('o_alarm', 'Dinner with partners', TODAY, { daySlot: 'evening', hasAlarm: true, dueAt: Date.parse('2026-12-19T19:30:00+02:00'), estMin: 30 }),
+    plan('o_ready', 'Verify Whish transfer', day(-1), { category: 'verify', estMin: 15, amount: 250, ...hold(-1) }),
+    plan('o_wait', 'Track filter press shipment', day(2), { category: 'shipping', buId: 'manufacturing', ...hold(50) }),
+    ...['Reply to tenant notice', 'Update price list', 'Review rota draft', 'Call quarry supplier', 'Tidy demo data'].map((title, i) =>
+      plan(`o_free_${i + 1}`, title, TODAY, { priority: 'p3', estMin: 35, daySlot: ['morning', 'afternoon', 'evening'][i % 3], buId: BUS[i % BUS.length] })
+    ),
+    ...[3, 8, 12, 20].map((ago, i) => plan(`o_old_${i + 1}`, EARLIER_TITLES[i], day(-ago), { buId: BUS[i] })),
+    plan('o_tue_1', 'Site visit with contractor', TUESDAY, { buId: 'realestate_ins', estMin: 45 }),
+    plan('o_tue_2', 'Review Shacman price list', TUESDAY, { buId: 'trading', estMin: 30 })
+  ];
   const state = (reminders, dailyScores = {}) => ({ reminders, deletedIds: [], dailyScores, teamRoster: ROSTER, updatedAt: NOW });
   const fixtures = {
-    backlog22: { state: state(backlog), expect: { day: 0, earlier: 20, tuesday: 2, active: 22, done: 0, delegated: 3 } },
+    backlog22: { state: state(backlog), holds: [], expect: { day: 0, earlier: 20, tuesday: 2, active: 22, done: 0, delegated: 3 } },
+    holds22: { state: state([...backlog, ...holds]), holds: holds.map((h) => h.id), expect: { day: 1, earlier: 20, tuesday: 2, active: 25, done: 0 } },
     populated: {
       state: state(populated, {
         [day(-1)]: { date: day(-1), dos: { wake: 'full' }, donts: { series: 'slip' }, updatedAt: NOW - 20 * HOUR },
         [day(-2)]: { date: day(-2), dos: { wake: 'half' }, donts: {}, updatedAt: NOW - 44 * HOUR }
       }),
+      holds: ['p_ready_hold', 'p_ship', 'p_pay'],
       // Day = two scheduled + the matured hold + the delegation reported done. Earlier = the two old plans.
       expect: { day: 4, earlier: 2, tuesday: 2, active: 15, done: 4, delegated: 5 }
-    }
+    },
+    overload: { state: state(overload), holds: ['o_ready', 'o_wait'], protected: ['o_p1', 'o_high', 'o_focus', 'o_alarm', 'o_ready', 'o_wait'], expect: { day: 10, earlier: 4, tuesday: 2, active: 17, done: 0 } }
   };
-  // The 22-plan fixture has to be exact before it is rendered.
+  // Every fixture has to match its own expectations before it is rendered; the 22 must be exact.
+  for (const [name, f] of Object.entries(fixtures)) {
+    const c = tally(f.state.reminders);
+    assert.deepStrictEqual({ day: c.today, earlier: c.earlier, tuesday: c.tuesday, active: c.total, done: c.done }, { day: f.expect.day, earlier: f.expect.earlier, tuesday: f.expect.tuesday, active: f.expect.active, done: f.expect.done }, `fixture ${name}`);
+    assert.strictEqual(new Set(f.state.reminders.map((r) => r.id)).size, f.state.reminders.length, `fixture ${name}: ids are unique`);
+  }
   const dates = backlog.map((r) => r.planDate);
   assert.deepStrictEqual(
-    { total: backlog.length, earlier: dates.filter((d) => d < TODAY).length, today: dates.filter((d) => d === TODAY).length, tuesday: dates.filter((d) => d === TUESDAY).length, later: dates.filter((d) => d > TODAY).length, ids: new Set(backlog.map((r) => r.id)).size },
-    { total: 22, earlier: 20, today: 0, tuesday: 2, later: 2, ids: 22 },
+    { total: backlog.length, earlier: dates.filter((d) => d < TODAY).length, today: dates.filter((d) => d === TODAY).length, tuesday: dates.filter((d) => d === TUESDAY).length, later: dates.filter((d) => d > TODAY).length },
+    { total: 22, earlier: 20, today: 0, tuesday: 2, later: 2 },
     'backlog22 fixture must be 22 plans: 20 earlier, 0 today, 2 on Tuesday'
   );
   assert.strictEqual(new Date(`${TUESDAY}T12:00:00Z`).getUTCDay(), 2, 'the two future plans must fall on a Tuesday');
+  assert.ok(tally(overload).todayMin > BUDGET_MIN, 'overload fixture must exceed the 4h budget');
   return fixtures;
 }
 
-const seedScript = (fixtureState, theme) => `(() => {
+// ---------------------------------------------------------------- in-page helpers (run before the app on every load)
+// Fixed clock, seeded storage, recorded stand-ins for everything that would leave the page, and
+// window.__t, the small query library the checks use.
+function pageSetup(o) {
   const RealDate = Date;
   class FixedDate extends RealDate {
-    constructor(...a) { super(...(a.length ? a : [${NOW}])); }
-    static now() { return ${NOW}; }
+    constructor(...a) { super(...(a.length ? a : [o.now])); }
+    static now() { return o.now; }
   }
   window.Date = FixedDate;
   window.__PLANNER_HEADLESS_TEST = true;
   window.__PLANNER_ALLOW_PAIR_MOCK_FETCH = true;
-  if (localStorage.getItem('theo_command_state_v1')) return;
-  localStorage.setItem('theo_cmd_store_key_v1', '${STORE_KEY}');
-  localStorage.setItem('theo_cmd_theme_v2', '${theme}');
-  localStorage.setItem('theo_command_state_v1', ${JSON.stringify(JSON.stringify(fixtureState))});
-})()`;
+  if (!localStorage.getItem('theo_command_state_v1')) {
+    localStorage.setItem('theo_cmd_store_key_v1', o.storeKey);
+    localStorage.setItem('theo_cmd_theme_v2', o.theme);
+    localStorage.setItem('theo_command_state_v1', o.state);
+  }
+  // Outbound actions: never performed, only recorded.
+  const out = [];
+  const perm = { state: o.permission, result: o.permissionResult, asks: 0 };
+  const def = (obj, name, value) => { try { Object.defineProperty(obj, name, { configurable: true, value }); } catch {} };
+  window.open = (u) => { out.push(`open ${u}`); return null; };
+  def(navigator, 'share', async (d) => { out.push(`share ${(d && (d.url || d.text)) || ''}`); });
+  def(navigator, 'geolocation', { getCurrentPosition: (ok, err) => { out.push('geolocation'); if (err) err({ code: 1, message: 'denied in test' }); }, watchPosition: () => 0, clearWatch() {} });
+  class FakeNotification {
+    constructor(title) { out.push(`notification ${title}`); }
+    static get permission() { return perm.state; }
+    static requestPermission(cb) { perm.asks += 1; perm.state = perm.result; if (cb) cb(perm.state); return Promise.resolve(perm.state); }
+  }
+  window.Notification = FakeNotification;
+  if (window.PushManager) PushManager.prototype.subscribe = async () => { out.push('push-subscribe'); throw new DOMException('blocked in test', 'NotAllowedError'); };
+
+  const txt = (el) => (el ? el.innerText || el.textContent || '' : '').replace(/\s+/g, ' ').trim();
+  // Rendered and not inside [hidden], a closed <details> or a visibility:hidden parent.
+  const shown = (el) => {
+    if (!el || el.closest('[hidden]')) return false;
+    if (el.checkVisibility && !el.checkVisibility({ visibilityProperty: true })) return false;
+    const r = el.getBoundingClientRect();
+    return r.width > 0 && r.height > 0 && getComputedStyle(el).visibility !== 'hidden';
+  };
+  // Visible matches in document order; when a sheet is open, matches inside it win.
+  const all = (sel, sheetSel) => {
+    let found = [];
+    try { found = [...document.querySelectorAll(sel)].filter(shown); } catch { return []; }
+    const sheet = sheetSel ? [...document.querySelectorAll(sheetSel)].filter(shown).pop() : null;
+    const inSheet = sheet ? found.filter((el) => sheet.contains(el)) : [];
+    return inSheet.length ? inSheet : found;
+  };
+  const num = (s) => { const m = /-?\d+/.exec(s == null ? '' : String(s)); return m ? Number(m[0]) : null; };
+  const rect = (el) => { const r = el.getBoundingClientRect(); return { x: Math.round(r.left), y: Math.round(r.top), w: Math.round(r.width), h: Math.round(r.height) }; };
+  const reminders = () => (JSON.parse(localStorage.getItem('theo_command_state_v1') || '{}').reminders || []);
+  const label = (el) => txt(el) || el.getAttribute('aria-label') || el.getAttribute('placeholder') || '';
+  window.__t = {
+    out, perm, txt, shown, all, num, rect, reminders,
+    text: (sel, sheetSel) => { const el = all(sel, sheetSel)[0]; return el ? label(el) : null; },
+    texts: (sel) => all(sel).map(label),
+    attrs: (sel, names) => all(sel).map((el) => names.map((n) => el.getAttribute(n)).find((v) => v !== null) || ''),
+    rects: (sel) => all(sel).map(rect),
+    click: (sel, sheetSel) => { const el = all(sel, sheetSel)[0]; if (el) el.click(); return Boolean(el); },
+    focus: (sel, sheetSel, clear) => {
+      const el = all(sel, sheetSel)[0];
+      if (!el) return false;
+      el.focus();
+      if (clear && 'value' in el) {
+        Object.getOwnPropertyDescriptor(Object.getPrototypeOf(el), 'value').set.call(el, '');
+        el.dispatchEvent(new Event('input', { bubbles: true }));
+      }
+      return true;
+    },
+    value: (sel, sheetSel) => { const el = all(sel, sheetSel)[0]; return el ? el.value : null; },
+    // What matters about each plan, as one comparable string per plan.
+    proj: () => JSON.stringify(reminders().map((r) => [r.id, r.title, r.planDate || '', r.horizon || '', r.daySlot || '', r.kind || 'task', r.category || '', r.priority || 'p3', Boolean(r.completed), Boolean(r.deleted), Boolean(r.hasAlarm), Number(r.dueAt) || 0, Number(r.matureAt) || 0, Boolean(r.isFocusOutcome), r.assigneeName || '', r.delegationStatus || '', r.notes || '', Number(r.estMin) || 20, r.buId || ''].join('\u241f')).sort()),
+    // Counts as the screen states them; null when a count is not shown.
+    counts: (s) => {
+      const data = (name) => { const el = document.querySelector(`[data-count-${name}]`); return el ? num(el.getAttribute(`data-count-${name}`)) : null; };
+      const plans = (el) => {
+        if (!el) return null;
+        if (el.hasAttribute('data-count')) return num(el.getAttribute('data-count'));
+        const m = /(\d+)\s+(?:earlier|carried|plans?\b)/i.exec(txt(el));
+        return m ? Number(m[1]) : num(txt(el.querySelector('.horizon-day-count')));
+      };
+      const pick = (...v) => { const hit = v.find((x) => x !== null && x !== undefined); return hit === undefined ? null : hit; };
+      return {
+        today: pick(data('today'), num(txt(all(s.lensDay)[0]))),
+        earlier: pick(data('earlier'), plans(all(s.earlierCard)[0])),
+        total: pick(data('total'), num(txt(all(`${s.allDates} .horizon-day-count`)[0]))),
+        done: pick(data('done'), num(txt(all(s.lensDone)[0]))),
+        tuesday: plans(all(s.tuesday)[0])
+      };
+    },
+    focusInfo: (sheetSel) => {
+      const el = document.activeElement;
+      if (!el || el === document.body) return null;
+      // A focus ring may be drawn on the control or on a wrapper (:focus-within), up to three levels up.
+      const ringed = (n) => { const cs = getComputedStyle(n); return (cs.outlineStyle !== 'none' && parseFloat(cs.outlineWidth) > 0) || (cs.boxShadow !== 'none' && cs.boxShadow !== ''); };
+      const sheet = [...document.querySelectorAll(sheetSel)].filter(shown).pop();
+      return {
+        key: el.id ? `#${el.id}` : el.getAttribute('data-act') ? `act:${el.getAttribute('data-act')}` : `${el.tagName.toLowerCase()}${el.classList[0] ? `.${el.classList[0]}` : ''}`,
+        id: el.getAttribute('data-id') || '',
+        name: label(el).slice(0, 40),
+        shown: shown(el),
+        ring: [el, el.parentElement, el.parentElement && el.parentElement.parentElement].filter(Boolean).some(ringed),
+        inSheet: sheet ? sheet.contains(el) : null,
+        editable: /^(INPUT|TEXTAREA|SELECT)$/.test(el.tagName)
+      };
+    }
+  };
+}
 
 // ---------------------------------------------------------------- harness (as verify_planner_architect.cjs)
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+const J = JSON.stringify;
+class Pending extends Error {}
 
 function findBrowser() {
   const found = ['C:\\Program Files (x86)\\Microsoft\\Edge\\Application\\msedge.exe', 'C:\\Program Files\\Microsoft\\Edge\\Application\\msedge.exe', 'C:\\Program Files\\Google\\Chrome\\Application\\chrome.exe'].find((p) => fs.existsSync(p));
@@ -233,39 +513,48 @@ async function acquireSharedLightSeat(label) {
   }
 }
 
+const VK = { Enter: 13, Escape: 27, Tab: 9, ' ': 32 };
+
 // One fresh browser context per page: seeded storage, fixed clock and time zone, network fenced in.
-async function openPage(cdp, base, { viewport, theme, fixtureState, url = '' }) {
+async function openPage(cdp, base, { viewport, theme = 'light', fixtureState, url = '', permission = 'default', permissionResult = 'denied' }) {
   const { browserContextId } = await cdp.send('Target.createBrowserContext');
   const { targetId } = await cdp.send('Target.createTarget', { url: 'about:blank', browserContextId });
   const { sessionId } = await cdp.send('Target.attachToTarget', { targetId, flatten: true });
   const S = (m, p) => cdp.send(m, p, sessionId);
-  const log = { errors: [], relayOps: [], blockedHosts: new Set() };
+  const log = { errors: [], relayOps: [], blockedHosts: new Set(), fileChoosers: 0 };
+  const t = { S, log, actions: 0, relay: null };
   cdp.handlers.push((msg) => {
     if (msg.sessionId !== sessionId) return;
     if (msg.method === 'Runtime.consoleAPICalled' && msg.params.type === 'error') {
       log.errors.push(msg.params.args.map((a) => a.value || a.description || '').join(' '));
     } else if (msg.method === 'Runtime.exceptionThrown') {
       log.errors.push(`uncaught: ${msg.params.exceptionDetails.exception?.description || msg.params.exceptionDetails.text}`);
+    } else if (msg.method === 'Page.fileChooserOpened') {
+      log.fileChoosers += 1;
     } else if (msg.method === 'Fetch.requestPaused') {
       const { requestId, request } = msg.params;
       const host = new URL(request.url).hostname;
       if (FONTS && FONT_HOSTS.includes(host) && request.method === 'GET') {
         S('Fetch.continueRequest', { requestId }).catch(() => {});
       } else if (host === RELAY_HOST) {
-        let op = '';
-        try { op = JSON.parse(request.postData || 'null')?.op || ''; } catch {}
-        log.relayOps.push(op || new URL(request.url).pathname);
-        S('Fetch.fulfillRequest', {
-          requestId,
-          responseCode: 200,
-          responseHeaders: [
-            { name: 'Content-Type', value: 'application/json' },
-            { name: 'Access-Control-Allow-Origin', value: request.headers.Origin || request.headers.origin || base },
-            { name: 'Access-Control-Allow-Headers', value: 'Content-Type, Authorization' },
-            { name: 'Access-Control-Allow-Methods', value: 'POST, OPTIONS' }
-          ],
-          body: Buffer.from(JSON.stringify({ ok: true, serverTime: new Date(NOW).toISOString(), docs: {} })).toString('base64')
-        }).catch(() => {});
+        // The relay is never reached: every call is answered here.
+        let body = null;
+        try { body = JSON.parse(request.postData || 'null'); } catch {}
+        const op = body?.op || new URL(request.url).pathname;
+        log.relayOps.push(op);
+        Promise.resolve(t.relay ? t.relay(op, body) : null).then((payload) =>
+          S('Fetch.fulfillRequest', {
+            requestId,
+            responseCode: 200,
+            responseHeaders: [
+              { name: 'Content-Type', value: 'application/json' },
+              { name: 'Access-Control-Allow-Origin', value: request.headers.Origin || request.headers.origin || base },
+              { name: 'Access-Control-Allow-Headers', value: 'Content-Type, Authorization' },
+              { name: 'Access-Control-Allow-Methods', value: 'POST, OPTIONS' }
+            ],
+            body: Buffer.from(J(payload || { ok: true, serverTime: new Date(NOW).toISOString(), docs: {} })).toString('base64')
+          })
+        ).catch(() => {});
       } else {
         log.blockedHosts.add(host);
         S('Fetch.failRequest', { requestId, errorReason: 'BlockedByClient' }).catch(() => {});
@@ -277,64 +566,122 @@ async function openPage(cdp, base, { viewport, theme, fixtureState, url = '' }) 
   await S('Network.enable');
   await S('Network.setBlockedURLs', { urls: ['ws://*', 'wss://*'] });
   await S('Fetch.enable', { patterns: [{ urlPattern: 'https://*' }] });
+  await S('Page.setInterceptFileChooserDialog', { enabled: true }).catch(() => {});
+  await S('Emulation.setFocusEmulationEnabled', { enabled: true }).catch(() => {});
   await S('Emulation.setTimezoneOverride', { timezoneId: TIMEZONE });
-  const setViewport = (height = viewport.height) =>
+  t.setViewport = (height = viewport.height) =>
     S('Emulation.setDeviceMetricsOverride', { width: viewport.width, height, deviceScaleFactor: viewport.mobile ? 2 : 1, mobile: viewport.mobile });
-  await setViewport();
-  await S('Page.addScriptToEvaluateOnNewDocument', { source: seedScript(fixtureState, theme) });
+  await t.setViewport();
+  await S('Page.addScriptToEvaluateOnNewDocument', {
+    source: `(${pageSetup})(${J({ now: NOW, storeKey: STORE_KEY, theme, state: J(fixtureState), permission, permissionResult })})`
+  });
 
   const ev = async (expression) => {
     const r = await S('Runtime.evaluate', { expression, awaitPromise: true, returnByValue: true });
     if (r.exceptionDetails) throw new Error(`eval failed: ${r.exceptionDetails.exception?.description || r.exceptionDetails.text}`);
     return r.result.value;
   };
-  const waitFor = async (expression, label, timeoutMs = 10000) => {
+  const poll = async (expression, ms) => {
     const t0 = Date.now();
-    while (Date.now() - t0 < timeoutMs) {
-      try {
-        if (await ev(expression)) return;
-      } catch {}
-      await sleep(100);
-    }
-    throw new Error(`timed out waiting for ${label}${log.errors.length ? `\n  page errors: ${log.errors.slice(-3).join('\n  ')}` : ''}`);
+    do {
+      try { if (await ev(expression)) return true; } catch {}
+      await sleep(80);
+    } while (Date.now() - t0 < ms);
+    return false;
   };
-  const go = async (relUrl) => {
-    await S('Page.navigate', { url: `${base}/${relUrl}` });
-    await waitFor('document.readyState === "complete" && !!document.querySelector(".cmd-view:not([hidden])")?.children.length', `boot ${relUrl || '/'}`);
-    await sleep(500);
-  };
-  const shoot = async (file) => {
-    const buf = Buffer.from((await S('Page.captureScreenshot', { format: 'png' })).data, 'base64');
-    fs.writeFileSync(file, buf);
-    return { bytes: buf.length, width: buf.readUInt32BE(16), height: buf.readUInt32BE(20) };
-  };
-  const key = async (k, code) => {
-    await S('Input.dispatchKeyEvent', { type: 'keyDown', key: k, code, ...(k.length === 1 ? { text: k } : {}) });
-    await S('Input.dispatchKeyEvent', { type: 'keyUp', key: k, code });
-  };
-  await go(url);
-  return { S, ev, waitFor, go, shoot, key, setViewport, log, close: () => cdp.send('Target.disposeBrowserContext', { browserContextId }).catch(() => {}) };
+  const SHEET = J(SEL.sheet);
+  Object.assign(t, {
+    ev,
+    waitFor: async (expression, label, ms = 10000) => {
+      if (!(await poll(expression, ms))) throw new Error(`timed out waiting for ${label}${log.errors.length ? `\n  page errors: ${log.errors.slice(-3).join('\n  ')}` : ''}`);
+    },
+    go: async (relUrl) => {
+      await S('Page.navigate', { url: `${base}/${relUrl}` });
+      await t.waitFor(`document.readyState === "complete" && !!document.querySelector(${J(SEL.view)})?.children.length`, `boot ${relUrl || '/'}`);
+      await sleep(500);
+    },
+    reload: () => t.go(''),
+    shoot: async (file) => {
+      const buf = Buffer.from((await S('Page.captureScreenshot', { format: 'png' })).data, 'base64');
+      fs.writeFileSync(file, buf);
+      return { bytes: buf.length, width: buf.readUInt32BE(16), height: buf.readUInt32BE(20) };
+    },
+    key: async (k, modifiers = 0) => {
+      const base2 = { key: k, code: k === ' ' ? 'Space' : k.length === 1 ? `Key${k.toUpperCase()}` : k, windowsVirtualKeyCode: VK[k] || k.toUpperCase().charCodeAt(0), modifiers };
+      await S('Input.dispatchKeyEvent', { type: 'keyDown', ...base2, ...(k === 'Enter' ? { text: '\r' } : k.length === 1 ? { text: k } : {}) });
+      await S('Input.dispatchKeyEvent', { type: 'keyUp', ...base2 });
+      await sleep(120);
+    },
+    // Selector-contract helpers. A missing control raises Pending with the contract key.
+    has: (key, vars) => ev(`__t.all(${J(q(key, vars))}, ${SHEET}).length > 0`),
+    count: (key, vars) => ev(`__t.all(${J(q(key, vars))}).length`),
+    text: (key, vars) => ev(`__t.text(${J(q(key, vars))}, ${SHEET})`),
+    texts: (key, vars) => ev(`__t.texts(${J(q(key, vars))})`),
+    attrs: (key, names, vars) => ev(`__t.attrs(${J(q(key, vars))}, ${J(names)})`),
+    rect: async (key, vars) => (await ev(`__t.rects(${J(q(key, vars))})`))[0] || null,
+    rects: (key, vars) => ev(`__t.rects(${J(q(key, vars))})`),
+    value: (key, vars) => ev(`__t.value(${J(q(key, vars))}, ${SHEET})`),
+    appear: (key, vars, ms = 1500) => poll(`__t.all(${J(q(key, vars))}, ${SHEET}).length > 0`, ms),
+    gone: (key, vars, ms = 1500) => poll(`__t.all(${J(q(key, vars))}).length === 0`, ms),
+    need: async (key, vars, ms) => { if (!(await t.appear(key, vars, ms))) throw new Pending(key); },
+    click: async (key, vars) => {
+      await t.need(key, vars);
+      t.actions += 1;
+      await ev(`__t.click(${J(q(key, vars))}, ${SHEET})`);
+      await sleep(160);
+    },
+    reach: async (key, vars) => {
+      if (await t.appear(key, vars, 300)) return;
+      for (const opener of REACH[key] || []) {
+        if (!(await t.has(opener))) continue;
+        await t.click(opener);
+        if (await t.appear(key, vars, 800)) return;
+      }
+      throw new Pending(key);
+    },
+    type: async (key, text, vars) => {
+      await t.need(key, vars);
+      await ev(`__t.focus(${J(q(key, vars))}, ${SHEET}, true)`);
+      if (text) await S('Input.insertText', { text });
+      await sleep(300);
+    },
+    closeSheet: async () => {
+      if (await t.has('sheetClose')) await ev(`__t.click(${J(SEL.sheetClose)}, ${SHEET})`);
+      else await t.key('Escape');
+      await sleep(250);
+    },
+    lens: async (mode) => {
+      await t.click('lens', { mode });
+      await t.appear('lensOn', { mode }, 2000);
+      await sleep(200);
+    },
+    tab: async (tab) => {
+      await ev(`document.querySelector(${J(q('tab', { tab }))}).click()`);
+      await poll(`document.querySelector(${J(SEL.view)})?.dataset.view === ${J(tab)}`, 3000);
+      await sleep(200);
+    },
+    reminders: () => ev('__t.reminders()'),
+    proj: () => ev('__t.proj()'),
+    out: () => ev('__t.out.slice()'),
+    feedback: async () => (await ev(`__t.texts(${J(SEL.feedback)})`)).join(' | '),
+    counts: () => ev(`__t.counts(${J({ lensDay: q('lens', { mode: 'day' }), lensDone: q('lens', { mode: 'completed' }), earlierCard: SEL.earlierCard, allDates: SEL.allDates, tuesday: q('upcoming', { date: TUESDAY }) })})`),
+    offline: (off) => S('Network.emulateNetworkConditions', { offline: off, latency: 0, downloadThroughput: -1, uploadThroughput: -1 }),
+    close: () => cdp.send('Target.disposeBrowserContext', { browserContextId }).catch(() => {})
+  });
+  await t.go(url);
+  return t;
 }
+const pageErrors = (t) => [...new Set(t.log.errors.filter((e) => !/Failed to load resource|net::ERR_|favicon/i.test(e)).map((e) => e.split('\n')[0]))];
 
-// ---------------------------------------------------------------- in-page probe (runs in the browser)
-function probe() {
+// ---------------------------------------------------------------- layout probe (runs in the browser)
+function probe(s) {
+  const { all, txt, shown, rect } = window.__t;
   const vw = innerWidth;
   const vh = innerHeight;
-  const txt = (el) => (el ? el.innerText || el.textContent || '' : '').replace(/\s+/g, ' ').trim();
-  const num = (s) => (/(\d+)/.exec(s || '') ? Number(/(\d+)/.exec(s)[1]) : null);
-  const shown = (el) => {
-    if (!el || el.closest('[hidden]')) return false;
-    const r = el.getBoundingClientRect();
-    return r.width > 0 && r.height > 0 && getComputedStyle(el).visibility !== 'hidden';
-  };
-  const box = (el) => {
-    if (!shown(el)) return null;
-    const r = el.getBoundingClientRect();
-    return { x: Math.round(r.left), y: Math.round(r.top), w: Math.round(r.width), h: Math.round(r.height) };
-  };
-  const view = document.querySelector('.cmd-view:not([hidden])');
-  const stage = document.getElementById('cmd-stage');
-  const q = (sel) => (view ? [...view.querySelectorAll(sel)].filter(shown) : []);
+  const box = (el) => (shown(el) ? rect(el) : null);
+  const view = document.querySelector(s.view);
+  const stage = document.getElementById('cmd-stage') || document.scrollingElement;
+  const inView = (sel) => all(sel).filter((el) => view && view.contains(el));
   // Stable name for a control: its action, else its first data attribute, else its id.
   const keyOf = (el) => {
     if (el.dataset.act) return `act:${el.dataset.act}`;
@@ -343,11 +690,22 @@ function probe() {
     }
     return el.id ? `#${el.id}` : el.tagName.toLowerCase() + (el.classList[0] ? `.${el.classList[0]}` : '');
   };
-  const toasts = [...document.querySelectorAll('#toast-stack > *')].filter(shown).map((t) => t.getBoundingClientRect());
+  const toasts = all(s.feedback).map((el) => el.getBoundingClientRect());
   const actions = { chrome: {}, view: {} };
   const labels = {};
   const offscreen = new Set();
   const dataAttrs = new Set();
+  const small = new Set();
+  // A control drawn smaller than 44px still passes when its tappable area reaches 22px from its
+  // centre in all four directions (padding added with a pseudo-element, for example).
+  const padded = (el, r) => {
+    const cx = r.left + r.width / 2;
+    const cy = r.top + r.height / 2;
+    return [[cx - 21, cy], [cx + 21, cy], [cx, cy - 21], [cx, cy + 21]].every(([x, y]) => {
+      const hit = x >= 0 && y >= 0 && x < vw && y < vh ? document.elementFromPoint(x, y) : null;
+      return Boolean(hit && (hit === el || el.contains(hit)));
+    });
+  };
   let smallTargets = 0;
   let underToast = 0;
   let controls = 0;
@@ -361,39 +719,41 @@ function probe() {
     for (const a of el.attributes) if (a.name.startsWith('data-')) dataAttrs.add(a.name);
     if (!labels[k]) labels[k] = (el.getAttribute('aria-label') || txt(el) || el.getAttribute('placeholder') || '').slice(0, 60);
     if (r.right > vw + 1 || r.left < -1) offscreen.add(k);
-    if (Math.min(r.width, r.height) < 44) smallTargets += 1;
+    if (Math.min(r.width, r.height) < 44 && !padded(el, r)) {
+      smallTargets += 1;
+      small.add(k);
+    }
     if (toasts.some((t) => r.left < t.right && r.right > t.left && r.top < t.bottom && r.bottom > t.top)) underToast += 1;
   }
   const wide = vw >= 1120;
-  const dock = document.getElementById('cmd-bottom-dock');
-  const nav = document.getElementById(wide ? 'hud-desktop-nav' : 'cmd-bottom-dock');
+  const dock = document.querySelector(s.dock);
+  const nav = wide ? document.getElementById('hud-desktop-nav') : dock;
   const usableBottom = shown(dock) ? dock.getBoundingClientRect().top : vh;
   const fits = (b) => Boolean(b && b.y >= 0 && b.y + b.h <= usableBottom);
-  const ready = q('.day-outcomes-card').find((c) => /ready to verify/i.test(txt(c.querySelector('.day-outcomes-head'))));
-  const review = view ? view.querySelector('.carried-triage-card') : null;
+  const ready = inView(s.readyCard)[0];
+  const review = inView(s.earlierCard)[0];
   const first = box(ready || review);
-  const rowIds = q('[data-row-id], [data-del-card-id]').map((e) => e.dataset.rowId || e.dataset.delCardId);
+  const rowIds = inView('[data-row-id], [data-del-card-id]').map((e) => e.dataset.rowId || e.dataset.delCardId);
   const bg = getComputedStyle(document.body).backgroundColor.match(/[\d.]+/g) || [];
+  const lensOn = all(s.lensOnAny)[0];
   return {
     theme: document.documentElement.getAttribute('data-theme'),
     bgLuma: bg.length >= 3 ? Math.round(0.2126 * bg[0] + 0.7152 * bg[1] + 0.0722 * bg[2]) : null,
     font: getComputedStyle(document.body).fontFamily.split(',')[0].replace(/["']/g, '').trim(),
     webFontLoaded: [...document.fonts].some((f) => f.status === 'loaded'),
     gateHidden: !shown(document.getElementById('planner-auth-gate')),
-    sheetOpen: shown(document.getElementById('sheet-backdrop')),
+    sheetOpen: all(s.sheet).length > 0,
     activeView: view ? view.dataset.view : '',
-    activeMode: txt(document.querySelector('.planning-mode-btn.active')) ? document.querySelector('.planning-mode-btn.active').dataset.planningMode : '',
+    activeMode: lensOn ? lensOn.dataset.planningMode : '',
     search: location.search,
     counts: {
-      modes: Object.fromEntries(q('.planning-mode-btn').map((b) => [b.dataset.planningMode, num(txt(b))])),
-      strip: Object.fromEntries(q('.horizon-day-cell').map((c) => [c.dataset.planDate, Number(txt(c.querySelector('.horizon-day-count')))])),
-      stripActive: q('.horizon-day-cell.active').map((c) => c.dataset.planDate).join(','),
-      carried: review ? num(txt(review.querySelector('.carried-triage-title'))) : 0,
-      ready: ready ? num(txt(ready.querySelector('.day-outcomes-head'))) : 0,
-      summary: txt(view && view.querySelector('.day-summary-heading')),
-      weekColumns: q('.horizon-col').map((c) => `${txt(c.querySelector('.horizon-col-title'))}: ${txt(c.querySelector('.bento-count'))}`),
-      domainCards: q('.bu-plan-card').length,
-      filters: q('.filter-pill').map(txt),
+      ...window.__t.counts(s.counts),
+      strip: Object.fromEntries(inView('.horizon-day-cell').map((c) => [c.dataset.planDate, Number(txt(c.querySelector('.horizon-day-count')))])),
+      selectedDate: all(s.selectedDate).map((c) => c.getAttribute('data-selected-date') || c.dataset.planDate).join(','),
+      title: txt(all(s.dayTitle)[0]),
+      weekColumns: inView('.horizon-col').map((c) => `${txt(c.querySelector('.horizon-col-title'))}: ${txt(c.querySelector('.bento-count'))}`),
+      domainCards: inView(s.domainCard).length,
+      filters: inView('.filter-pill').map(txt),
       rows: rowIds.length,
       distinctRows: new Set(rowIds).size,
       badges: Object.fromEntries(['planning', 'tasks', 'delegated', 'score', 'prayers'].map((t) => {
@@ -411,10 +771,11 @@ function probe() {
       navButtons: nav ? [...nav.querySelectorAll('[data-tab]')].map(box).filter((b) => b && b.x >= 0 && b.x + b.w <= vw && b.y >= 0 && b.y + b.h <= vh).length : 0,
       firstAction: first ? { kind: ready ? 'ready' : 'review', top: first.y, bottom: first.y + first.h, fits: fits(first) } : null,
       // Desktop acceptance: date and load, the next action and the backlog are visible together.
-      together: { dateAndLoad: fits(box(view && view.querySelector('.day-architect-summary'))), nextAction: fits(box(ready || q('.arch-task-row')[0] || review)), backlog: fits(box(review)) },
+      together: { dateAndLoad: fits(box(all(s.dayLoad)[0])), nextAction: fits(box(ready || inView('[data-row-id]')[0] || review)), backlog: fits(box(review)) },
       controls,
       offscreen: [...offscreen].sort(),
       smallTargets,
+      small: [...small].sort().slice(0, 20),
       toasts: toasts.length,
       underToast,
       banners: ['planner-push-banner', 'planner-pair-banner', 'planner-migrate-banner'].filter((id) => shown(document.getElementById(id)))
@@ -424,10 +785,16 @@ function probe() {
     dataAttrs: [...dataAttrs]
   };
 }
+const PROBE_SEL = {
+  view: SEL.view, dock: SEL.dock, feedback: SEL.feedback, sheet: SEL.sheet, readyCard: SEL.readyCard, earlierCard: SEL.earlierCard, dayLoad: SEL.dayLoad,
+  dayTitle: SEL.dayTitle, selectedDate: SEL.selectedDate, domainCard: SEL.domainCard,
+  lensOnAny: '[data-planning-mode].active, [data-planning-mode][aria-selected="true"]',
+  counts: { lensDay: q('lens', { mode: 'day' }), lensDone: q('lens', { mode: 'completed' }), earlierCard: SEL.earlierCard, allDates: SEL.allDates, tuesday: q('upcoming', { date: TUESDAY }) }
+};
 
 // ---------------------------------------------------------------- static inventory (from source)
 function staticInventory() {
-  const read = (rel) => fs.readFileSync(path.join(REPO_ROOT, rel), 'utf8');
+  const read = (rel) => fs.readFileSync(path.join(APP_ROOT, rel), 'utf8');
   const app = read('js/app.js');
   const html = read('index.html');
   const manifest = JSON.parse(read('manifest.json'));
@@ -442,36 +809,779 @@ function staticInventory() {
     tabAliases: uniq(/t === '([a-z]+)'/g, app.slice(app.indexOf('function normalizeCommandTab'), app.indexOf('function normalizeCommandTab') + 600)),
     manifestShortcuts: manifest.shortcuts.map((s) => ({ name: s.short_name, url: s.url })),
     shareTarget: manifest.share_target.params,
-    iosShortcutFiles: fs.readdirSync(path.join(REPO_ROOT, 'assets')).filter((f) => f.endsWith('.shortcut')).sort()
+    iosShortcutFiles: fs.readdirSync(path.join(APP_ROOT, 'assets')).filter((f) => f.endsWith('.shortcut')).sort()
   };
 }
 
+// ---------------------------------------------------------------- Wave 2 flows
+// Each flow gets its own fresh page. t.check records a failure and carries on, t.need / t.click stop
+// the flow as PENDING when a contract selector is missing, t.soft notes a missing optional hook.
+const FLOWS = [];
+const flow = (id, req, fixture, run, opts = {}) => FLOWS.push({ id, req, fixture, run, vps: ['phone', 'desktop'], ...opts });
+const lines = (proj) => new Map(JSON.parse(proj).map((l) => [l.split('\u241f')[0], l]));
+const changed = (a, b) => { const A = lines(a); const B = lines(b); return [...new Set([...A.keys(), ...B.keys()])].filter((id) => A.get(id) !== B.get(id)).sort(); };
+const timers = (r) => J([r.kind || 'task', Boolean(r.hasAlarm), Number(r.dueAt) || 0, Number(r.matureAt) || 0, Boolean(r.completed), Boolean(r.deleted)]);
+const byId = (list) => new Map(list.map((r) => [r.id, r]));
+const sameSet = (a, b) => J([...a].sort()) === J([...b].sort());
+const newOnes = (before, after) => { const had = new Set(before.map((r) => r.id)); return after.filter((r) => !had.has(r.id)); };
+const realDate = (iso) => {
+  if (iso === '') return true;
+  const d = new Date(`${iso}T12:00:00Z`);
+  return /^\d{4}-\d{2}-\d{2}$/.test(iso) && !Number.isNaN(d.getTime()) && d.toISOString().slice(0, 10) === iso;
+};
+
+// Holds keep their timers whatever a bulk action does; waiting holds also keep their date.
+async function holdsIntact(t, fx, before, what) {
+  const now = byId(await t.reminders());
+  const was = byId(before);
+  for (const id of fx.holds) {
+    t.check(timers(now.get(id)) === timers(was.get(id)), `${what}: hold ${id} lost or changed its timer`);
+    if (bucket(was.get(id)) === 'waiting') t.check(now.get(id).planDate === was.get(id).planDate, `${what}: waiting hold ${id} was rescheduled`);
+  }
+}
+
+// A bulk action must show a preview that changes nothing and can be cancelled, then apply.
+// Returns the preview text ('' when the build applied at once, which is recorded as a failure).
+async function previewThenApply(t, openKey, applyKey, name) {
+  const before = await t.proj();
+  await t.reach(openKey);
+  await t.click(openKey);
+  if (!(await t.appear(applyKey, {}, 1200))) {
+    if ((await t.proj()) === before) throw new Pending(applyKey);
+    t.check(false, `${name} changed plans at once, with no preview to check or cancel`);
+    return '';
+  }
+  t.check((await t.proj()) === before, `${name}: opening the preview must not change any plan`);
+  const text = (await t.text('sheet')) || '';
+  await t.closeSheet();
+  t.check((await t.proj()) === before, `${name}: cancelling the preview must leave every plan unchanged`);
+  await t.reach(openKey);
+  await t.click(openKey);
+  await t.click(applyKey);
+  await sleep(300);
+  return text;
+}
+
+async function undoRestores(t, before, what) {
+  if (!(await t.appear('undo', {}, 1500))) return t.check(false, `${what}: no Undo is offered`);
+  await t.click('undo');
+  await sleep(300);
+  return t.check((await t.proj()) === before, `${what}: Undo did not restore every plan`);
+}
+
+// Enter in the capture box, then the plans it created.
+async function capture(t, text, { submits = 1 } = {}) {
+  const before = await t.reminders();
+  await t.type('captureInput', text);
+  for (let i = 0; i < submits; i++) await t.key('Enter');
+  await t.waitFor(`__t.reminders().length > ${before.length}`, `"${text}" to be saved`, 4000).catch(() => {});
+  await sleep(500);
+  return newOnes(before, await t.reminders());
+}
+
+flow('open-today', 'Day opens on Today; counts on screen are 0 today, 20 earlier, 2 on Tuesday', 'backlog22', async (t) => {
+  await t.need('dayTitle');
+  const title = await t.text('dayTitle');
+  t.check(/today|sat/i.test(title) && /19/.test(title), `the Day title reads "${title}", expected today, Sat 19 Dec`);
+  await t.need('selectedDate');
+  const selected = (await t.attrs('selectedDate', ['data-selected-date', 'data-plan-date']))[0];
+  t.check(selected === TODAY, `the selected date on a cold open is "${selected}", expected ${TODAY} (never All dates)`);
+  await t.shows({ today: 0, earlier: 20, tuesday: 2 }, 'cold open');
+});
+
+flow('pick-date', 'Choosing a date keeps title, rows and counts consistent; Tuesday stays out of Today', 'backlog22', async (t) => {
+  await t.reach('dateOption', { date: TUESDAY });
+  await t.click('dateOption', { date: TUESDAY });
+  const title = await t.text('dayTitle');
+  t.check(/tue/i.test(title || '') && /22/.test(title || ''), `after choosing Tuesday the title reads "${title}"`);
+  const rows = await t.attrs('anyRow', ['data-row-id']);
+  t.check(J(rows.slice().sort()) === J(['b_tue_1', 'b_tue_2']), `Tuesday shows rows [${rows}] instead of its two plans, once each`);
+  const selected = (await t.attrs('selectedDate', ['data-selected-date', 'data-plan-date']))[0];
+  t.check(selected === TUESDAY, `selected date is "${selected}" after choosing Tuesday`);
+  await t.reach('goToday');
+  await t.click('goToday');
+  const back = (await t.attrs('selectedDate', ['data-selected-date', 'data-plan-date']))[0];
+  t.check(back === TODAY, `Back to Today selects "${back}"`);
+  await t.shows({ today: 0, earlier: 20 }, 'back on Today');
+});
+
+flow('all-dates', 'All dates is a separate overview with totals by date that add up to all 22 plans', 'backlog22', async (t) => {
+  await t.reach('allDates');
+  await t.click('allDates');
+  await t.need('allDateRow');
+  // Each group states its own total; the totals and the rows under them must both add up to 22.
+  const rows = await t.ev(`__t.all(${J(SEL.allDateRow)}).map((el) => [el.getAttribute('data-all-group'), __t.num(el.getAttribute('data-count') || __t.txt(el.querySelector('.pl-sec-count'))), el.querySelectorAll('[data-row-id]').length])`);
+  const sum = rows.reduce((s, r) => s + r[1], 0);
+  t.check(sum === 22, `All dates totals add up to ${sum}, expected 22`);
+  t.check(rows.every((r) => r[1] === r[2]), `a group total differs from the rows listed under it: ${J(rows)}`);
+  t.check(rows.some((r) => r[0] === TUESDAY && r[1] === 2), 'All dates must list Tue 22 Dec with 2 plans');
+  const listed = await t.attrs('anyRow', ['data-row-id']);
+  t.check(new Set(listed).size === 22 && listed.length === 22, `All dates lists ${listed.length} rows for ${new Set(listed).size} plans, expected each of the 22 once`);
+  t.check(!/today/i.test((await t.text('dayTitle')) || ''), 'the overview must not be titled Today');
+  await t.shows({ total: 22 }, 'All dates');
+});
+
+flow('day-order', 'Ready first, earlier plans right after it and above the agenda; Verify and Review N plans are different actions', 'populated', async (t) => {
+  await t.need('readyCard');
+  await t.need('earlierCard');
+  await t.need('period');
+  const [ready, earlier, period] = [await t.rect('readyCard'), await t.rect('earlierCard'), await t.rect('period')];
+  t.check(ready.y < earlier.y, `Ready (${ready.y}px) must come before earlier plans (${earlier.y}px)`);
+  t.check(earlier.y < period.y, `earlier plans (${earlier.y}px) must sit above the agenda (${period.y}px), never below it`);
+  const review = await t.ev(`(() => { const el = __t.all(${J(SEL.reviewEarlier)})[0]; return el ? [__t.txt(el), el.getAttribute('aria-label') || ''].join(' / ') : ''; })()`);
+  t.check(/review 2( earlier)? plans/i.test(review), `the earlier-plans action is named "${review}", expected "Review 2 plans"`);
+  await t.need('verify', { id: 'p_ready_hold' });
+  const verify = await t.text('verify', { id: 'p_ready_hold' });
+  t.check(/verify/i.test(verify) && !/review/i.test(verify), `the ready action reads "${verify}", expected Verify`);
+});
+
+flow('day-once', 'Every plan due today appears exactly once in Day', 'populated', async (t, fx) => {
+  const rows = await t.attrs('anyRow', ['data-row-id']);
+  for (const r of fx.state.reminders.filter((x) => bucket(x) === 'today')) {
+    const n = rows.filter((id) => id === r.id).length;
+    t.check(n === 1, `"${r.title}" appears ${n} times in Day`);
+  }
+});
+
+flow('day-rows', 'Rows carry limited controls and a menu for contextual actions', 'populated', async (t) => {
+  const v = { id: 'p_today_2' };
+  await t.need('row', v);
+  const controls = await t.count('rowControls', v);
+  t.check(controls <= 4, `a row shows ${controls} controls; expected a checkbox, at most two actions and a menu`);
+  await t.need('rowMenu', v);
+  const before = await t.proj();
+  await t.click('rowMenu', v);
+  await t.need('menu');
+  const menu = await t.text('menu');
+  t.check(/move/i.test(menu) && /delete/i.test(menu), `the row menu reads "${menu}", expected Move and Delete among its actions`);
+  await t.key('Escape');
+  t.check(await t.gone('menu'), 'Escape must close the row menu');
+  t.check((await t.proj()) === before, 'opening and closing the row menu must not change any plan');
+});
+
+flow('day-empty-review', 'An empty day leads with "Review 20 plans" in the main column; Leave for later changes nothing', 'backlog22', async (t, fx, vp) => {
+  await t.need('earlierCard');
+  const cta = (await t.text('reviewEarlier')) || '';
+  t.check(/review 20 plans/i.test(cta), `the main action reads "${cta}", expected "Review 20 plans"`);
+  const card = await t.rect('earlierCard');
+  const btn = await t.rect('reviewEarlier');
+  const dock = await t.rect('dock');
+  if (vp === 'phone') {
+    t.check(card.y <= FIRST_ACTION_MAX_TOP, `the review card starts at ${card.y}px, limit ${FIRST_ACTION_MAX_TOP}px`);
+    t.check(btn && btn.y + btn.h <= (dock ? dock.y : VIEWPORTS.phone.height), 'the Review button must be fully usable without scrolling');
+  }
+  const tall = (await t.rects('period')).filter((r) => r.h > 64).length;
+  t.check(tall === 0, `${tall} empty periods still take a full card each; they should collapse to an add line`);
+  const before = await t.proj();
+  await t.click('leaveEarlier');
+  t.check((await t.proj()) === before, 'Leave for later must not park or reschedule anything');
+  t.check(await t.has('reviewEarlier'), 'after Leave for later the review must stay reachable');
+  await t.shows({ today: 0, earlier: 20, tuesday: 2 }, 'after Leave for later');
+});
+
+flow('day-context', 'Day shows the next prayer and an upcoming link; desktop is one centred column', 'backlog22', async (t, fx, vp) => {
+  if (vp === 'desktop') {
+    const main = await t.rect('dayMain');
+    const right = VIEWPORTS.desktop.width - (main.x + main.w);
+    t.check(main.w <= SINGLE_COLUMN_MAX && Math.abs(main.x - right) <= 24, `the Day column is ${main.w}px wide at x=${main.x}; expected one centred column of at most ${SINGLE_COLUMN_MAX}px`);
+  }
+  await t.need('upcoming', { date: TUESDAY });
+  await t.shows({ tuesday: 2 }, 'upcoming');
+  if (await t.soft('nextPrayer')) {
+    const prayer = await t.text('nextPrayer');
+    t.check(/dohor|الظهر/i.test(prayer) && /11:36/.test(prayer), `next prayer reads "${prayer}", expected Dohor 11:36`);
+  }
+  await t.click('upcoming', { date: TUESDAY });
+  const title = (await t.text('dayTitle')) || '';
+  t.check(/tue/i.test(title) && /22/.test(title), `the upcoming link opened "${title}", expected Tue 22 Dec`);
+  t.check(sameSet(new Set(await t.attrs('anyRow', ['data-row-id'])), ['b_tue_1', 'b_tue_2']), 'Tuesday must list its two plans and nothing else');
+});
+
+// The 22-plan scenario: review, preview, cancel, bring three forward, undo, reload.
+async function earlierFlow(t, fx) {
+  const start = tally(fx.state.reminders);
+  const before = await t.proj();
+  const beforeList = await t.reminders();
+  const order = fx.state.reminders.filter((r) => bucket(r) === 'earlier').sort(byUrgencyThenAge).map((r) => r.id);
+  await t.shows({ today: start.today, earlier: start.earlier, tuesday: start.tuesday }, 'at the start');
+  await t.click('reviewEarlier');
+  await t.need('reviewRow');
+  const listed = await t.attrs('reviewRow', ['data-pick-id', 'data-row-id']);
+  t.check(sameSet(listed, order), `the review lists ${listed.length} plans, expected exactly the ${order.length} earlier ones (holds, ideas and done excluded)`);
+  t.check(J(listed) === J(order), 'the review list must be ordered by urgency, then oldest first');
+  if (await t.soft('reviewSummary')) {
+    const summary = await t.text('reviewSummary');
+    t.check(/\d+\s*(m|min|h)\b/i.test(summary), `the review summary reads "${summary}", expected the destination and remaining minutes`);
+  }
+  const apply = async () => {
+    const text = await previewThenApply(t, 'pullTop3', 'reviewApply', 'Pull top 3');
+    if (text) t.check(/today/i.test(text), 'the Pull top 3 preview must name Today as the destination');
+  };
+  await apply();
+  const after = await t.proj();
+  const moved = changed(before, after);
+  t.check(sameSet(moved, order.slice(0, 3)), `brought forward [${moved}], expected the three most urgent and oldest [${order.slice(0, 3)}]`);
+  const now = tally(await t.reminders());
+  t.check(now.today === start.today + 3 && now.earlier === start.earlier - 3 && now.tuesday === start.tuesday && now.total === start.total, `after bringing 3 forward: ${now.today} today, ${now.earlier} earlier, ${now.tuesday} Tuesday, ${now.total} in all`);
+  await holdsIntact(t, fx, beforeList, 'Pull top 3');
+  await t.shows({ today: start.today + 3, earlier: start.earlier - 3, tuesday: start.tuesday }, 'after bringing 3 forward');
+  await undoRestores(t, before, 'Pull top 3');
+  await t.reload();
+  if ((await t.proj()) === before) {
+    await t.shows({ today: start.today, earlier: start.earlier, tuesday: start.tuesday }, 'after undo and reload');
+    await apply();
+  }
+  await t.reload();
+  const kept = tally(await t.reminders());
+  t.check(kept.today === start.today + 3 && kept.earlier === start.earlier - 3 && kept.total === start.total, `after reload: ${kept.today} today, ${kept.earlier} earlier, ${kept.total} in all`);
+  await t.shows({ today: start.today + 3, earlier: start.earlier - 3, tuesday: start.tuesday }, 'after reload');
+}
+flow('earlier-22', 'The 22 plans reconcile before and after review, preview cancel, move, undo and reload', 'backlog22', earlierFlow);
+flow('earlier-holds', 'Holds are never listed as earlier and keep their timers through review, move and undo', 'holds22', earlierFlow, { vps: ['phone'] });
+
+flow('park-stale', 'Park stale previews its list, can be cancelled, leaves holds alone and can be undone', 'holds22', async (t, fx) => {
+  const before = await t.proj();
+  const beforeList = await t.reminders();
+  const stale = fx.state.reminders.filter((r) => bucket(r) === 'earlier' && r.planDate <= day(-7)).map((r) => r.id);
+  const text = await previewThenApply(t, 'parkStale', 'parkApply', 'Park stale');
+  const parked = changed(before, await t.proj());
+  const title = (id) => fx.state.reminders.find((r) => r.id === id).title;
+  t.check(parked.length > 0 && parked.every((id) => stale.includes(id)), `parked [${parked}]; only earlier plans older than 7 days may be parked`);
+  if (text) t.check(text.includes(String(parked.length)), `the Park stale preview must state how many plans it parks (${parked.length})`);
+  // Older plans that are deliberately left alone (for example ones sent to staff) must be named.
+  const skipped = stale.filter((id) => !parked.includes(id));
+  t.check(skipped.every((id) => text.includes(title(id))), `${skipped.length} older plans were not parked and the preview did not list them as kept: ${skipped.map(title).join('; ')}`);
+  const now = tally(await t.reminders());
+  t.check(now.total === tally(beforeList).total && now.done === 0 && now.deleted === 0, 'parking must not complete, delete or lose a plan');
+  await holdsIntact(t, fx, beforeList, 'Park stale');
+  await undoRestores(t, before, 'Park stale');
+}, { vps: ['phone'] });
+
+flow('smart-balance', 'Smart Balance previews, can be cancelled, and never moves high priority, pinned, timed or held plans', 'overload', async (t, fx) => {
+  const before = await t.proj();
+  const beforeList = await t.reminders();
+  const was = byId(beforeList);
+  const text = await previewThenApply(t, 'smartBalance', 'balanceApply', 'Smart Balance');
+  const now = byId(await t.reminders());
+  const moved = changed(before, await t.proj());
+  for (const id of fx.protected) {
+    const keepsDate = id === 'o_ready' || now.get(id).planDate === was.get(id).planDate; // a matured hold may be shown under Today
+    t.check(keepsDate && timers(now.get(id)) === timers(was.get(id)) && now.get(id).daySlot === was.get(id).daySlot, `Smart Balance moved or changed protected plan ${id} (${was.get(id).title})`);
+  }
+  const movedAway = moved.filter((id) => !fx.protected.includes(id) && now.get(id).planDate !== was.get(id).planDate);
+  t.check(movedAway.length > 0 && movedAway.every((id) => id.startsWith('o_free_')), `Smart Balance rescheduled [${movedAway}], expected only unpinned P2/P3 plans from today`);
+  const after = tally([...now.values()]);
+  t.check(after.total === tally(beforeList).total, 'Smart Balance must not lose a plan');
+  t.check(after.todayMin <= BUDGET_MIN, `today still carries ${after.todayMin} min after Smart Balance (budget ${BUDGET_MIN})`);
+  if (text) {
+    t.check(movedAway.every((id) => text.includes(was.get(id).title)), 'the Smart Balance preview must name every plan it moves');
+    t.check(/sign bank facility letter|protected|kept|excluded/i.test(text), 'the Smart Balance preview must list what it leaves alone');
+  }
+  await undoRestores(t, before, 'Smart Balance');
+});
+
+// Opens Move for one row. Returns false when the build moved the plan directly (old Tmrw chip).
+async function openMove(t, v) {
+  if (await t.has('rowMove', v)) await t.click('rowMove', v);
+  else if (await t.has('rowMenu', v)) {
+    await t.click('rowMenu', v);
+    await t.click('menuMove');
+  } else if (await t.has('legacyTomorrow', v)) {
+    await t.click('legacyTomorrow', v);
+    return false;
+  } else throw new Pending('rowMove');
+  return true;
+}
+
+flow('row-move', 'Moving a plan takes at most three actions from its row, says where it went and can be undone', 'populated', async (t) => {
+  const v = { id: 'p_today_2' };
+  const before = await t.proj();
+  await t.need('row', v);
+  t.actions = 0;
+  if (await openMove(t, v)) {
+    await t.click('moveOption', { date: TOMORROW });
+    if (await t.appear('moveApply', {}, 500)) await t.click('moveApply');
+  }
+  t.check(t.actions <= 3, `the move took ${t.actions} actions, limit 3`);
+  const note = await t.feedback();
+  const now = byId(await t.reminders());
+  t.check(now.get(v.id).planDate === TOMORROW, `the plan is dated "${now.get(v.id).planDate}", expected ${TOMORROW}`);
+  t.check(J(changed(before, await t.proj())) === J([v.id]), 'only the moved plan may change');
+  t.check(/tomorrow|sun|20 dec/i.test(note), `feedback after the move reads "${note}", expected the destination`);
+  t.check((await t.count('row', v)) === 0, 'the moved plan must leave Today');
+  await t.shows({ today: 3 }, 'after the move');
+  await undoRestores(t, before, 'Move');
+});
+
+flow('move-overbook', 'Move previews the new load and warns before overbooking a day', 'overload', async (t) => {
+  const before = await t.proj();
+  await t.reach('dateOption', { date: TUESDAY });
+  await t.click('dateOption', { date: TUESDAY });
+  const v = { id: 'o_tue_1' };
+  await t.need('row', v);
+  if (!(await openMove(t, v))) throw new Pending('rowMove');
+  await t.click('moveOption', { date: TODAY });
+  await t.need('moveWarning');
+  const warning = await t.text('moveWarning');
+  t.check(/over|4h|budget|full/i.test(warning), `the overbooking warning reads "${warning}"`);
+  t.check((await t.proj()) === before, 'choosing a destination must not move the plan before it is confirmed');
+  await t.closeSheet();
+  t.check((await t.proj()) === before, 'closing Move must leave the plan where it was');
+}, { vps: ['phone'] });
+
+flow('capture-enter', 'A plain title saves with one Enter, for today, with no alarm, and appears once', 'backlog22', async (t) => {
+  const made = await capture(t, 'Check cement stock');
+  t.check(made.length === 1, `one Enter created ${made.length} plans, expected 1`);
+  const r = made[0];
+  if (!r) return;
+  t.check(r.title === 'Check cement stock' && r.planDate === TODAY, `saved as "${r.title}" on ${r.planDate}, expected today`);
+  t.check(!r.hasAlarm && !Number(r.dueAt) && !Number(r.matureAt) && (r.kind || 'task') === 'task', 'a plain plan must not get an alarm, timer or hold');
+  t.check((await t.count('row', { id: r.id })) === 1, 'the new plan must appear exactly once in Day');
+  t.check((await t.value('captureInput')) === '', 'the capture box must clear after saving');
+  await t.shows({ today: 1, earlier: 20, tuesday: 2 }, 'after capture');
+});
+
+flow('capture-parsed', '"Call Karim tomorrow after Dohor" shows editable date, time anchor and person before saving; nothing is sent', 'populated', async (t) => {
+  const before = await t.proj();
+  const beforeList = await t.reminders();
+  await t.type('captureInput', 'Call Karim tomorrow after Dohor');
+  await t.need('capturePreview');
+  const preview = await t.text('capturePreview');
+  t.check(/karim/i.test(preview) && /tomorrow|sun|20 dec/i.test(preview) && /afternoon|dohor/i.test(preview), `the preview reads "${preview}", expected Karim, tomorrow and after Dohor`);
+  t.check((await t.proj()) === before, 'parsing must not save anything');
+  for (const chip of ['chipDate', 'chipSlot', 'chipPerson']) await t.soft(chip); // each must be an editable control
+  await t.key('Enter');
+  await sleep(700);
+  const made = newOnes(beforeList, await t.reminders());
+  t.check(made.length === 1, `saving created ${made.length} plans, expected 1`);
+  const r = made[0];
+  if (r) {
+    t.check(r.planDate === TOMORROW && r.daySlot === 'afternoon' && r.assigneeName === 'Karim', `saved for ${r.planDate}, ${r.daySlot}, ${r.assigneeName || 'no one'}; expected tomorrow afternoon for Karim`);
+    t.check(!r.hasAlarm && !Number(r.dueAt), 'a reminder must be explicit, never added by the parse');
+    t.check(!['sent', 'seen', 'working', 'done'].includes(r.delegationStatus || ''), `the plan is marked "${r.delegationStatus}" though nothing was sent`);
+  }
+});
+
+flow('capture-multi', 'A multi-item capture previews every item, can be cancelled, and a double submit saves once', 'backlog22', async (t) => {
+  const text = 'pay wtc cement $1,800 tomorrow morning, tell karim check mixer 4 today afternoon, dinner with family tonight';
+  const before = await t.proj();
+  await t.type('captureInput', text);
+  await t.need('previewRow');
+  t.check((await t.count('previewRow')) === 3, `the preview lists ${await t.count('previewRow')} items, expected 3`);
+  t.check((await t.proj()) === before, 'the preview must not save anything');
+  if (await t.has('previewCancel')) await t.click('previewCancel');
+  else await t.type('captureInput', '');
+  t.check(await t.gone('previewRow'), 'cancelling must clear the preview');
+  t.check((await t.proj()) === before, 'cancelling the preview must leave every plan unchanged');
+  const made = await capture(t, text, { submits: 2 });
+  t.check(made.length === 3, `a double submit saved ${made.length} plans, expected 3`);
+  t.check(new Set(made.map((r) => r.title)).size === made.length, 'a double submit must not duplicate plans');
+}, { vps: ['phone'] });
+
+const FAKE_MIC = `(() => {
+  const track = { stop() {}, addEventListener() {} };
+  Object.defineProperty(navigator, 'mediaDevices', { configurable: true, value: { getUserMedia: async () => { if (window.__micDenied) throw new DOMException('Permission denied', 'NotAllowedError'); return { getTracks: () => [track] }; } } });
+  window.MediaRecorder = class {
+    constructor(stream, opts = {}) { this.mimeType = opts.mimeType || 'audio/mp4'; this.state = 'inactive'; this.l = {}; }
+    static isTypeSupported() { return true; }
+    addEventListener(name, fn) { (this.l[name] = this.l[name] || []).push(fn); }
+    start() { this.state = 'recording'; }
+    stop() {
+      this.state = 'inactive';
+      const blob = new Blob([new Uint8Array(512).fill(66)], { type: this.mimeType });
+      for (const fn of this.l.dataavailable || []) fn({ data: blob });
+      for (const fn of this.l.stop || []) fn();
+    }
+  };
+})()`;
+
+flow('voice-denied', 'A denied microphone is explained, saves nothing and can be retried', 'backlog22', async (t) => {
+  const before = await t.proj();
+  await t.ev(FAKE_MIC);
+  await t.ev('void (window.__micDenied = true)');
+  await t.click('mic');
+  await sleep(500);
+  const note = await t.feedback();
+  t.check(!(await t.has('micOn')), 'the microphone must not look like it is recording after a denial');
+  t.check(/micro|permission|allow/i.test(note), `after a denied microphone the app says "${note}", expected an explanation`);
+  t.check((await t.proj()) === before && (await t.value('captureInput')) === '', 'a denied microphone must not create or draft anything');
+  t.check(!t.log.relayOps.includes('transcribe_voice'), 'nothing may be sent for transcription after a denial');
+  await t.ev('void (window.__micDenied = false)');
+  await t.click('mic');
+  t.check(await t.appear('micOn', {}, 2000), 'after access is allowed the microphone must work on the next try');
+  await t.click('micCancel');
+  t.check((await t.gone('micOn')) && (await t.value('captureInput')) === '', 'cancelling a recording must leave the capture box empty');
+  t.check((await t.proj()) === before, 'cancelling a recording must not save anything');
+}, { vps: ['phone'] });
+
+flow('voice-preview', 'A voice note opens an editable preview that can be cancelled without saving', 'backlog22', async (t) => {
+  const before = await t.proj();
+  t.relay = (op) => (op === 'transcribe_voice' ? { ok: true, transcript: 'Tell Karim check WTC filter press tomorrow after dohor, hold $2,400 supplier wire', wordCount: 13 } : null);
+  await t.ev(FAKE_MIC);
+  await t.click('mic');
+  await t.need('micOn', {}, 2000);
+  await t.click('mic');
+  t.check(await t.appear('previewRow', {}, 4000), 'the transcript must open a preview');
+  t.check(/filter press/i.test((await t.value('captureInput')) || ''), 'the transcript must be editable in the capture box');
+  t.check((await t.proj()) === before, 'a transcript must not save anything by itself');
+  if (await t.has('previewCancel')) await t.click('previewCancel');
+  else await t.type('captureInput', '');
+  t.check((await t.gone('previewRow')) && (await t.proj()) === before, 'cancelling the voice preview must leave every plan unchanged');
+}, { vps: ['phone'], allow: ['transcribe_voice'] });
+
+const FAKE_SCAN = (sel) => `(async () => {
+  const c = document.createElement('canvas');
+  c.width = 200; c.height = 80;
+  const ctx = c.getContext('2d');
+  ctx.fillStyle = '#fff'; ctx.fillRect(0, 0, 200, 80);
+  ctx.fillStyle = '#111'; ctx.font = 'bold 16px sans-serif'; ctx.fillText('WHISH $250 KARIM', 12, 46);
+  const blob = await new Promise((res) => c.toBlob(res, 'image/jpeg', 0.9));
+  const dt = new DataTransfer();
+  dt.items.add(new File([blob], 'receipt.jpg', { type: 'image/jpeg' }));
+  const inp = document.querySelector(${J(sel)});
+  Object.defineProperty(inp, 'files', { value: dt.files, configurable: true });
+  inp.dispatchEvent(new Event('change', { bubbles: true }));
+})()`;
+
+flow('scan-empty', 'An empty scan is explained and saves nothing; a good scan waits for confirmation and can be cancelled', 'backlog22', async (t) => {
+  const before = await t.proj();
+  await t.need('scan');
+  t.check((await t.ev(`!!document.querySelector(${J(SEL.scanFile)})`)) === true, 'the scan file input is missing');
+  let reply = { ok: true, planText: '', notes: '', extracted: {} };
+  t.relay = (op) => (op === 'scan_image' ? reply : null);
+  await t.ev(FAKE_SCAN(SEL.scanFile));
+  await sleep(1200);
+  const note = await t.feedback();
+  t.check(/could not|couldn't|nothing|no plan|no text|try again|empty/i.test(note), `after an empty scan the app says "${note}", expected an explanation`);
+  t.check(!(await t.has('scanBanner')) && (await t.value('captureInput')) === '', 'an empty scan must not fill a draft');
+  t.check((await t.proj()) === before, 'an empty scan must not save anything');
+  reply = { ok: true, planText: 'Verify $250 Whish transfer to Karim tomorrow morning', notes: 'Scan: Whish receipt #WH-8841', extracted: { kind: 'receipt', amount: '$250', counterparty: 'Karim', dateHint: 'tomorrow morning', confidence: 'high' } };
+  await t.ev(FAKE_SCAN(SEL.scanFile));
+  t.check(await t.appear('scanBanner', {}, 4000), 'a readable scan must open its review');
+  t.check(/\$250/.test((await t.text('scanBanner')) || ''), 'the scan review must show the amount it read');
+  t.check((await t.proj()) === before, 'a scan must never save before it is confirmed');
+  if (await t.has('previewCancel')) await t.click('previewCancel');
+  else await t.type('captureInput', '');
+  t.check((await t.gone('scanBanner')) && (await t.proj()) === before, 'cancelling the scan review must leave every plan unchanged');
+}, { vps: ['phone'], allow: ['scan_image'] });
+
+flow('break-down', 'Break Down asks once however often it is tapped, previews steps, and cancels without saving', 'backlog22', async (t) => {
+  const before = await t.proj();
+  t.relay = async (op, body) => {
+    if (op !== 'smart_plan') return null;
+    await sleep(500);
+    return { ok: true, usedAi: true, summary: 'Steps', items: [{ title: String(body.text || 'Goal').slice(0, 80), category: 'work', buId: 'hospitality', daySlot: 'morning', estMin: 35, priority: 'p2', planDate: TODAY, horizon: 'today', checklist: [{ id: 'a1', text: 'Audit inventory', done: false }, { id: 'a2', text: 'Schedule walk-through', done: false }] }] };
+  };
+  await t.type('captureInput', 'Prepare Blanca winter seasonal readiness across kitchens');
+  await t.need('breakDown', {}, 2500);
+  await t.ev(`(() => { const b = document.querySelector(${J(SEL.breakDown)}); b.click(); b.click(); })()`);
+  t.check(await t.appear('previewStep', {}, 4000), 'Break Down must preview its steps');
+  const calls = t.log.relayOps.filter((op) => op === 'smart_plan').length;
+  t.check(calls === 1, `two quick taps sent ${calls} requests, expected 1`);
+  t.check((await t.proj()) === before, 'Break Down must not save anything before it is confirmed');
+  await t.soft('previewRetry');
+  if (await t.has('previewCancel')) await t.click('previewCancel');
+  else await t.type('captureInput', '');
+  t.check((await t.gone('previewStep')) && (await t.proj()) === before, 'cancelling Break Down must leave every plan unchanged');
+}, { vps: ['phone'], allow: ['smart_plan'] });
+
+flow('arabic-english', 'Mixed Arabic and English titles save unchanged, read in the right direction and stay inside the screen', 'backlog22', async (t, fx, vp) => {
+  await t.type('captureInput', 'اتصل بكريم بكرة بعد الظهر about WTC mixer');
+  await t.need('capturePreview');
+  const preview = await t.text('capturePreview');
+  t.check(/tomorrow|sun|20 dec/i.test(preview) && /afternoon|dohor/i.test(preview), `the Arabic date words were read as "${preview}", expected tomorrow afternoon`);
+  const title = 'راجع عقد المورد Supplier contract review';
+  const made = await capture(t, title);
+  t.check(made.length === 1 && made[0].title === title, `saved as "${made[0] && made[0].title}", expected the title unchanged`);
+  if (!made[0]) return;
+  const v = { id: made[0].id };
+  await t.need('rowTitle', v);
+  t.check((await t.text('rowTitle', v)) === title, 'the row must show the title as typed');
+  const bidi = await t.ev(`(() => { const el = __t.all(${J(q('rowTitle', v))})[0]; return Boolean(el.closest('[dir="auto"]')) || getComputedStyle(el).unicodeBidi === 'plaintext'; })()`);
+  t.check(bidi, 'user-written titles need dir="auto" or unicode-bidi: plaintext so mixed text reads naturally');
+  const row = await t.rect('row', v);
+  t.check(row.x >= 0 && row.x + row.w <= VIEWPORTS[vp].width, 'the row must stay inside the screen');
+  t.check((await t.ev('document.documentElement.scrollWidth - innerWidth')) <= 0, 'the page must not scroll sideways');
+});
+
+flow('invalid-dates', 'Impossible dates never reach storage or the screen', 'backlog22', async (t) => {
+  // Either the plan is saved with a real date (or none), or it is not saved and the app says why.
+  for (const text of ['pay supplier 31/02', 'review on 2026-13-45', 'call bank 30/02/2027']) {
+    const made = await capture(t, text);
+    const said = `${await t.feedback()} ${(await t.text('capturePreview')) || ''}`.trim();
+    t.check(made.length <= 1, `"${text}" created ${made.length} plans`);
+    for (const r of made) t.check(realDate(r.planDate || ''), `"${text}" was saved with the impossible date ${r.planDate}`);
+    if (!made.length) t.check(/date/i.test(said) && /valid|exist|real|check|not a|unknown/i.test(said), `"${text}" was not saved and the app only said "${said.slice(0, 140)}"; an impossible date must be dropped or explained`);
+    await t.type('captureInput', '');
+  }
+  const page = await t.ev(`__t.txt(document.querySelector(${J(SEL.view)}))`);
+  const odd = /.{0,30}(invalid date|\bNaN\b|\bundefined\b).{0,30}/i.exec(page);
+  t.check(!odd, `the screen shows "${odd && odd[0]}"`);
+}, { vps: ['phone'] });
+
+flow('offline-drafts', 'Drafts survive going offline and background refreshes; an offline save is kept once and labelled honestly', 'backlog22', async (t) => {
+  const before = await t.reminders();
+  await t.type('captureInput', 'Order mixer belts');
+  await t.offline(true);
+  await sleep(400);
+  await t.ev(`(() => { window.dispatchEvent(new Event('focus')); window.dispatchEvent(new Event('resize')); window.dispatchEvent(new StorageEvent('storage', { key: 'theo_command_state_v1' })); })()`);
+  await sleep(500);
+  t.check((await t.value('captureInput')) === 'Order mixer belts', `the draft became "${await t.value('captureInput')}" after going offline and a background refresh`);
+  t.check((await t.ev('navigator.onLine')) === false, 'the page did not go offline');
+  // Not checked here: the wording of the sync status. The app hides #btn-sync-now whenever it runs
+  // under test (isHeadlessQuarantine in runSingleSync), so "Saved locally" cannot be observed headless.
+  await t.ev(`__t.focus(${J(SEL.captureInput)})`);
+  await t.key('Enter');
+  await sleep(700);
+  let made = newOnes(before, await t.reminders());
+  t.check(made.length === 1 && made[0].title === 'Order mixer belts', `saving offline kept ${made.length} plans, expected 1`);
+  if (made[0]) t.check((await t.count('row', { id: made[0].id })) === 1, 'the plan saved offline must appear in Day');
+  await t.offline(false);
+  await sleep(900);
+  made = newOnes(before, await t.reminders());
+  t.check(made.length === 1, `after reconnecting there are ${made.length} copies of the plan, expected 1`);
+  t.check(!/offline/i.test((await t.text('syncPill')) || ''), 'back online the sync status must stop saying Offline');
+  // A draft left in the New Plan sheet is never saved by closing the sheet.
+  await t.ev('document.activeElement && document.activeElement.blur()');
+  await t.key('n');
+  if (await t.appear('newPlanTitle', {}, 1200)) {
+    await t.type('newPlanTitle', 'Half written plan');
+    await t.key('Escape');
+    await t.gone('newPlanTitle');
+    t.check(newOnes(before, await t.reminders()).length === 1, 'closing a sheet with a draft must not save it');
+  }
+}, { vps: ['phone'] });
+
+flow('keyboard', 'n, Enter, Escape, Tab and Space work; focus is visible, stays inside an open sheet and returns to its opener', 'populated', async (t) => {
+  const blur = () => t.ev('document.activeElement && document.activeElement.blur()');
+  // Tab order: every stop is visible, named and shows a focus ring.
+  await blur();
+  const bad = [];
+  let stops = 0;
+  for (let i = 0; i < 14; i++) {
+    await t.key('Tab');
+    const f = await t.ev(`__t.focusInfo(${J(SEL.sheet)})`);
+    if (!f) continue;
+    stops += 1;
+    if (!f.shown) bad.push(`${f.key} is focused but not visible`);
+    else if (!f.name) bad.push(`${f.key} has no name`);
+    else if (!f.ring) bad.push(`${f.key} shows no focus ring`);
+  }
+  t.check(stops >= 10, `Tab reached ${stops} controls in 14 presses`);
+  t.check(bad.length === 0, `keyboard focus problems: ${[...new Set(bad)].join('; ')}`);
+  // n opens a new plan (or focuses capture); Tab stays inside the sheet; Escape closes it.
+  await blur();
+  await t.key('n');
+  const sheet = await t.appear('sheet', {}, 1200);
+  const focus = await t.ev(`__t.focusInfo(${J(SEL.sheet)})`);
+  t.check(sheet || (focus && focus.key === SEL.captureInput), 'n must open New Plan or focus the capture box');
+  if (sheet) {
+    const escaped = [];
+    for (let i = 0; i < 10; i++) {
+      await t.key('Tab');
+      const f = await t.ev(`__t.focusInfo(${J(SEL.sheet)})`);
+      if (f && f.inSheet === false) escaped.push(f.key);
+    }
+    t.check(escaped.length === 0, `Tab left the open sheet and reached [${[...new Set(escaped)]}] behind it`);
+    await t.key('Escape');
+    t.check(await t.gone('sheet'), 'Escape must close the sheet');
+  }
+  // Lens tabs by keyboard.
+  await t.ev(`__t.all(${J(q('lens', { mode: 'week' }))})[0].focus()`);
+  await t.key('Enter');
+  t.check(await t.appear('lensOn', { mode: 'week' }, 1500), 'Enter on the Week tab must open Week');
+  await t.lens('day');
+  // Detail opened from the keyboard returns focus to its opener.
+  const v = { id: 'p_today_1' };
+  await t.need('rowOpen', v);
+  await t.ev(`__t.all(${J(q('rowOpen', v))})[0].focus()`);
+  await t.key('Enter');
+  t.check(await t.appear('sheet', {}, 1500), 'Enter on a row must open its detail');
+  await t.key('Escape');
+  await t.gone('sheet');
+  const back = await t.ev(`__t.focusInfo(${J(SEL.sheet)})`);
+  t.check(back && back.id === v.id, `after Escape focus is on ${back ? back.key : 'nothing'}, expected the row that opened the detail`);
+  // Space completes an ordinary plan.
+  const w = { id: 'p_today_2' };
+  await t.ev(`__t.all(${J(q('rowToggle', w))})[0].focus()`);
+  await t.key(' ');
+  t.check(await t.waitFor(`__t.reminders().find((r) => r.id === 'p_today_2').completed === true`, 'completion', 4000).then(() => true, () => false), 'Space on a row checkbox must complete the plan');
+}, { vps: ['desktop'] });
+
+flow('alerts-permission', 'No alert setup banner and no permission prompt until alerts are chosen under the bell; a refusal is explained', 'populated', async (t) => {
+  for (const tab of ['tasks', 'prayers', 'score', 'planning']) await t.tab(tab);
+  t.check((await t.ev('__t.perm.asks')) === 0, 'the page asked for notification permission before the user chose alerts');
+  t.check(!(await t.has('setupBanner')), 'the standing "Enable alerts" banner must go; alert setup lives under the bell');
+  await t.click('bell');
+  await t.need('sheet');
+  t.check((await t.ev('__t.perm.asks')) === 0, 'opening the bell must not ask for permission by itself');
+  await t.click('alertsEnable');
+  await sleep(500);
+  t.check((await t.ev('__t.perm.asks')) === 1, `choosing alerts asked for permission ${await t.ev('__t.perm.asks')} times, expected once`);
+  const said = `${(await t.text('sheet')) || ''} ${await t.feedback()}`;
+  t.check(/blocked|denied|not allowed|turned off|settings/i.test(said), 'a refused permission must be explained with how to retry');
+  t.check(await t.has('alertsEnable'), 'after a refusal the user must be able to try again');
+  t.check(!(await t.out()).includes('push-subscribe'), 'a refused permission must not try to subscribe this device');
+}, { vps: ['phone'] });
+
+flow('alerts-blocked', 'With notifications already blocked, the bell explains it and how to retry; due items stay visible in the list', 'populated', async (t) => {
+  t.check((await t.count('row', { id: 'p_ready_hold' })) >= 1, 'a due item must stay visible inline in Day');
+  const covered = await t.ev(`(() => { const notes = __t.all(${J(SEL.feedback)}).map((n) => n.getBoundingClientRect()); return __t.all(${J(`${SEL.view} button`)}).filter((b) => { const r = b.getBoundingClientRect(); return notes.some((n) => r.left < n.right && r.right > n.left && r.top < n.bottom && r.bottom > n.top); }).length; })()`);
+  t.check(covered === 0, `${covered} controls sit under a floating notice`);
+  await t.click('bell');
+  await t.need('sheet');
+  const said = (await t.text('sheet')) || '';
+  t.check(/blocked|denied|not allowed|turned off|settings/i.test(said), 'with notifications blocked the bell must say so and how to change it');
+  t.check(/this device|this browser|home screen/i.test(said), 'the bell must say whether this device is set up for alerts');
+  t.check((await t.ev('__t.perm.asks')) === 0, 'a blocked permission must not be requested again automatically');
+}, { vps: ['phone'], page: { permission: 'denied' } });
+
+flow('verify-vs-complete', 'Verify opens a review and completes nothing by itself; a checkbox completes an ordinary plan and can be undone', 'populated', async (t) => {
+  const before = await t.proj();
+  const ready = { id: 'p_ready_hold' };
+  await t.need('verify', ready);
+  t.check((await t.count('rowToggle', ready)) === 0, 'a ready-to-verify row must not offer the plain checkbox');
+  await t.click('verify', ready);
+  t.check(await t.appear('sheet', {}, 1500), 'Verify must open the review step');
+  t.check((await t.proj()) === before, 'opening the review must not complete the item');
+  await t.closeSheet();
+  t.check((await t.proj()) === before, 'leaving the review must not complete the item');
+  const row = { id: 'p_today_2' };
+  t.actions = 0;
+  await t.click('rowToggle', row);
+  const done = await t.waitFor(`__t.reminders().find((r) => r.id === 'p_today_2').completed === true`, 'completion', 4000).then(() => true, () => false);
+  t.check(done && t.actions === 1, 'one tap on the checkbox must complete an ordinary plan');
+  await undoRestores(t, before, 'Complete');
+});
+
+flow('detail-cancel', 'Edits in task detail can be cancelled without saving', 'populated', async (t) => {
+  const v = { id: 'p_today_1' };
+  const before = await t.proj();
+  await t.click('rowOpen', v);
+  await t.need('detailTitle');
+  await t.type('detailTitle', 'Changed title that must not be saved');
+  if (await t.has('detailCancel')) await t.click('detailCancel');
+  else await t.key('Escape');
+  t.check(await t.gone('detailTitle'), 'cancelling must close the detail');
+  t.check((await t.proj()) === before, 'cancelling the detail must leave the plan unchanged');
+  await t.click('rowOpen', v);
+  await t.need('detailTitle');
+  t.check((await t.value('detailTitle')) === 'Review WTC production sheet', 'reopening the detail must show the saved title');
+});
+
+flow('done-reopen', 'Done is searchable and grouped by date; Reopen puts every plan in the same, stated, visible place', 'populated', async (t, fx) => {
+  await t.lens('completed');
+  const doneIds = fx.state.reminders.filter((r) => r.completed).map((r) => r.id);
+  await t.need('reopen', { id: 'p_done_2' });
+  if (await t.soft('doneSearch')) {
+    await t.type('doneSearch', 'payroll');
+    const left = [];
+    for (const id of doneIds) if (await t.has('reopen', { id })) left.push(id);
+    t.check(J(left) === J(['p_done_1']), `searching "payroll" leaves [${left}], expected only the payroll plan`);
+    await t.type('doneSearch', '');
+  }
+  if (await t.soft('doneGroup')) t.check((await t.count('doneGroup')) >= 2, 'Done must be grouped by completion date');
+  const was = byId(fx.state.reminders);
+  const start = tally(fx.state.reminders);
+  const rules = [];
+  for (const id of ['p_done_2', 'p_done_4']) {
+    await t.click('reopen', { id });
+    const open = await t.waitFor(`__t.reminders().find((r) => r.id === ${J(id)}).completed === false`, 'reopen', 4000).then(() => true, () => false);
+    t.check(open, `Reopen did not reopen ${id}`);
+    const note = await t.feedback();
+    const r = byId(await t.reminders()).get(id);
+    rules.push(r.planDate === TODAY ? 'today' : r.planDate === was.get(id).planDate ? 'original date' : `other (${r.planDate})`);
+    t.check(/today|dec|nov|earlier/i.test(note), `after Reopen the app says "${note}", expected where the plan went`);
+  }
+  t.check(new Set(rules).size === 1 && !rules[0].startsWith('other'), `reopened plans landed on [${rules}]; every reopen must follow one rule`);
+  const now = tally(await t.reminders());
+  t.check(now.total === start.total + 2 && now.done === start.done - 2, 'reopening two plans must move exactly two from Done to active');
+  await t.lens('day');
+  if (rules[0] === 'today') for (const id of ['p_done_2', 'p_done_4']) t.check((await t.count('row', { id })) === 1, `${id} was reopened into Today but is not shown there`);
+  else await t.shows({ earlier: start.earlier + 2 }, 'after reopening into earlier dates');
+});
+
+flow('week', 'Week shows seven dated loads, the agenda for the chosen date and labelled drawers', 'populated', async (t) => {
+  await t.lens('week');
+  const dates = await t.attrs('weekDay', ['data-week-date', 'data-plan-date']);
+  t.check(J(dates) === J([0, 1, 2, 3, 4, 5, 6].map(day)), `Week lists [${dates}], expected seven days from today`);
+  const loads = await t.texts('weekDay');
+  t.check(/\d+\s*(m|min|h)\b/i.test(loads[3] || ''), `Tuesday reads "${loads[3]}", expected its load in minutes`);
+  await t.ev(`__t.all(${J(SEL.weekDay)})[3].click()`);
+  await sleep(300);
+  const rows = await t.attrs('anyRow', ['data-row-id']);
+  t.check(['p_del_assigned', 'p_tue'].every((id) => rows.includes(id)), `choosing Tuesday in Week shows [${rows}], expected its two plans`);
+  if (await t.soft('drawer')) {
+    const names = (await t.texts('drawer')).join(' | ');
+    t.check(/hold/i.test(names) && /idea/i.test(names) && /unscheduled|no date|undated|someday/i.test(names), `drawers read "${names}", expected holds, unscheduled work and ideas`);
+  }
+  t.check(await t.has('lensOn', { mode: 'week' }), 'choosing a day must keep the Week view open');
+});
+
+flow('domains', 'Domains shows workload by unit and adds a plan with that unit preselected', 'populated', async (t) => {
+  await t.lens('domains');
+  t.check((await t.count('domainCard')) >= 3, `Domains shows ${await t.count('domainCard')} units`);
+  const before = await t.reminders();
+  const v = { bu: 'manufacturing' };
+  if (!(await t.has('domainAdd', v)) && (await t.has('domainOpen', v))) await t.click('domainOpen', v);
+  await t.need('domainAdd', v);
+  const isInput = await t.ev(`/^(INPUT|TEXTAREA)$/.test(__t.all(${J(q('domainAdd', v))})[0].tagName)`);
+  if (isInput) await t.ev(`__t.all(${J(q('domainAdd', v))})[0].focus()`);
+  else await t.click('domainAdd', v);
+  await sleep(300);
+  const f = await t.ev(`__t.focusInfo(${J(SEL.sheet)})`);
+  if (!f || !f.editable) throw new Pending('domainAdd (no text field received focus)');
+  await t.S('Input.insertText', { text: 'Inspect kiln lining' });
+  await t.key('Enter');
+  await sleep(700);
+  const made = newOnes(before, await t.reminders());
+  t.check(made.length === 1 && made[0].buId === 'manufacturing', `adding from the Manufacturing unit saved ${made.length} plans with unit "${made[0] && made[0].buId}"`);
+}, { vps: ['phone'] });
+
 // ---------------------------------------------------------------- run
+function list() {
+  console.log('Selector contract (key: selector list, Wave 2 markup first, build 45.0.6 fallback after):');
+  for (const [k, v] of Object.entries(SEL)) console.log(`  ${k.padEnd(15)} ${v}`);
+  console.log('  Also read: data-count-today, data-count-earlier, data-count-total, data-count-done and data-selected-date on #view-planning; data-id on every control that belongs to one plan.');
+  console.log(`\nFlows (${FLOWS.length}):`);
+  for (const f of FLOWS) console.log(`  ${f.id.padEnd(19)} [${f.fixture}, ${f.vps.join('+')}] ${f.req}`);
+}
+
 async function main() {
+  if (flag('--list')) return list();
   const fixtures = buildFixtures();
-  const swVer = (fs.readFileSync(path.join(REPO_ROOT, 'sw.js'), 'utf8').match(/CACHE_NAME\s*=\s*'bhf-planner-v([\d.]+)'/) || [])[1] || '';
+  const swVer = (fs.readFileSync(path.join(APP_ROOT, 'sw.js'), 'utf8').match(/CACHE_NAME\s*=\s*'bhf-planner-v([\d.]+)'/) || [])[1] || '';
   let commit = '';
-  try { commit = execFileSync('git', ['rev-parse', '--short', 'HEAD'], { cwd: REPO_ROOT, encoding: 'utf8' }).trim(); } catch {}
+  try {
+    commit = execFileSync('git', ['rev-parse', '--short', 'HEAD'], { cwd: APP_ROOT, encoding: 'utf8' }).trim();
+    if (execFileSync('git', ['status', '--porcelain', '--', 'index.html', 'js', 'css', 'sw.js', 'manifest.json'], { cwd: APP_ROOT, encoding: 'utf8' }).trim()) commit += '+uncommitted';
+  } catch {}
+  const file = path.join(OUT, 'inventory.json');
+  if (fs.existsSync(file) && !flag('--overwrite')) {
+    const old = JSON.parse(fs.readFileSync(file, 'utf8'));
+    assert.ok(old.suite === SUITE && old.app === APP_ROOT, `${file} was written by another suite version or for another app. Keep it: choose a different --out (or pass --overwrite).`);
+  }
   const shotsDir = path.join(OUT, 'shots');
-  fs.rmSync(shotsDir, { recursive: true, force: true });
+  if (!ONLY.length) fs.rmSync(shotsDir, { recursive: true, force: true });
   fs.mkdirSync(shotsDir, { recursive: true });
 
   const matrix = [];
-  for (const fixture of SMOKE ? ['backlog22'] : Object.keys(fixtures)) {
+  for (const fixture of SMOKE ? ['backlog22'] : ['backlog22', 'populated']) {
     for (const vp of SMOKE ? ['phone'] : Object.keys(VIEWPORTS)) {
-      for (const theme of SMOKE ? ['light'] : THEMES) matrix.push({ fixture, vp, theme });
+      for (const theme of SMOKE ? ['light'] : THEMES) if (wanted(`${fixture}-${vp}-${theme}`)) matrix.push({ fixture, vp, theme });
     }
   }
   const views = SMOKE ? VIEWS.slice(0, 1) : VIEWS;
   const runs = [];
-  const findings = []; // redesign targets the current layout misses (expected at baseline)
-  const defects = []; // things that are broken in the app today (fail the run after the baseline is saved)
+  const flows = [];
+  const findings = []; // redesign targets the layout misses (expected before the redesign lands)
+  const defects = []; // things that are broken in the app (fail the run after the results are saved)
   const labels = {};
   const seenAttrs = new Set();
   const relayOps = new Set();
   const blockedHosts = new Set();
-  let routes = [];
-  let keyboard = [];
+  const routes = [];
+  const keyboard = [];
   let fontNote = '';
 
   let seat = null;
@@ -484,7 +1594,7 @@ async function main() {
     const cdpPort = await freePort();
     userDataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'planner-layout-verify-'));
     let port;
-    ({ srv, port } = await startStatic(REPO_ROOT));
+    ({ srv, port } = await startStatic(APP_ROOT));
     const base = `http://127.0.0.1:${port}`;
     proc = spawn(findBrowser(), ['--headless=new', `--remote-debugging-port=${cdpPort}`, `--user-data-dir=${userDataDir}`, '--no-first-run', '--no-default-browser-check', '--disable-gpu', '--mute-audio', '--hide-scrollbars', 'about:blank'], { stdio: 'ignore', windowsHide: true });
     let version = null;
@@ -496,15 +1606,16 @@ async function main() {
     cdp = new Cdp(version.webSocketDebuggerUrl);
     await cdp.ready;
 
-    // Checks the page stayed read-only and returns its console errors and uncaught exceptions.
-    const finish = (t, name) => {
-      const writes = t.log.relayOps.filter((op) => op !== 'get_control');
-      assert.deepStrictEqual(writes, [], `${name}: the page must not send anything but reads to the (mocked) relay`);
+    // Checks the page only read from the (mocked) relay, apart from the calls a flow declares.
+    const finish = (t, name, allow = []) => {
+      const writes = t.log.relayOps.filter((op) => op !== 'get_control' && !allow.includes(op));
       t.log.relayOps.forEach((op) => relayOps.add(op));
       t.log.blockedHosts.forEach((h) => blockedHosts.add(h));
-      return [...new Set(t.log.errors.filter((e) => !/Failed to load resource|net::ERR_|favicon/i.test(e)).map((e) => e.split('\n')[0]))];
+      assert.deepStrictEqual(writes, [], `${name}: unexpected calls to the (mocked) relay`);
+      return pageErrors(t);
     };
 
+    // ---- layout matrix
     for (const { fixture, vp, theme } of matrix) {
       const viewport = VIEWPORTS[vp];
       const { state, expect } = fixtures[fixture];
@@ -513,15 +1624,12 @@ async function main() {
       try {
         for (const [i, v] of views.entries()) {
           const id = `${group}-${i + 1}-${v.name}`;
-          await t.ev(`document.querySelector('[data-tab="${v.tab}"]').click()`);
-          if (v.mode) await t.ev(`document.querySelector('.planning-mode-btn[data-planning-mode="${v.mode}"]').click()`);
-          await t.waitFor(
-            `(() => { const el = document.querySelector('.cmd-view:not([hidden])'); return !!el && el.dataset.view === '${v.tab}' && el.children.length > 0 && ${v.mode ? `document.querySelector('.planning-mode-btn.active')?.dataset.planningMode === '${v.mode}'` : 'true'}; })()`,
-            id
-          );
-          await t.ev(`void (document.getElementById('cmd-stage').scrollTop = 0)`);
+          await t.tab(v.tab);
+          if (v.mode) await t.lens(v.mode);
+          await t.waitFor(`(() => { const el = document.querySelector(${J(SEL.view)}); return !!el && el.dataset.view === '${v.tab}' && el.children.length > 0; })()`, id);
+          await t.ev(`void ((document.getElementById('cmd-stage') || document.scrollingElement).scrollTop = 0)`);
           await sleep(350);
-          const p = await t.ev(`(${probe})()`);
+          const p = await t.ev(`(${probe})(${J(PROBE_SEL)})`);
           const shot = await t.shoot(path.join(shotsDir, `${id}.png`));
           let full = null;
           if (p.bounds.stageScroll > 0) {
@@ -533,10 +1641,11 @@ async function main() {
             await sleep(200);
           }
 
-          // Hard checks: the baseline itself must be sound.
+          // Hard checks: the render itself must be sound.
           const scale = viewport.mobile ? 2 : 1;
           assert.ok(p.gateHidden, `${id}: sign-in gate must stay hidden for the seeded device`);
           assert.strictEqual(p.activeView, v.tab, `${id}: active view`);
+          if (v.mode) assert.strictEqual(p.activeMode, v.mode, `${id}: active lens`);
           assert.strictEqual(p.theme, theme, `${id}: theme attribute`);
           assert.ok(theme === 'light' ? p.bgLuma > 170 : p.bgLuma < 80, `${id}: ${theme} background luma ${p.bgLuma}`);
           assert.deepStrictEqual([shot.width, shot.height], [viewport.width * scale, viewport.height * scale], `${id}: screenshot size`);
@@ -544,30 +1653,32 @@ async function main() {
           assert.ok(p.bounds.pageOverflowX <= 0, `${id}: page scrolls sideways by ${p.bounds.pageOverflowX}px`);
           assert.strictEqual(p.bounds.navButtons, 5, `${id}: five destinations must sit inside the viewport`);
           assert.ok(p.bounds.controls > 0 && Object.keys(p.actions.view).length > 0, `${id}: view has no controls`);
+          const miss = (rule, value, target) => findings.push({ run: id, view: v.name, rule, value, target });
           if (v.tab === 'planning') {
+            // Any count the screen states must be right; a count it no longer states is a finding.
             const c = p.counts;
-            assert.deepStrictEqual(
-              { day: c.modes.day, active: c.modes.domains, done: c.modes.completed, all: c.strip.all, today: c.strip[TODAY], tuesday: c.strip[TUESDAY], badge: c.badges.planning },
-              { day: expect.day, active: expect.active, done: expect.done, all: expect.active, today: expect.day, tuesday: expect.tuesday, badge: String(expect.active) },
-              `${id}: plan counts`
-            );
-            assert.strictEqual(c.badges.delegated, String(expect.delegated), `${id}: delegation badge`);
-            if (v.mode === 'day') assert.strictEqual(c.carried, expect.earlier, `${id}: earlier plans`);
+            const want = { today: expect.day, total: expect.active, done: expect.done, tuesday: expect.tuesday, ...(v.mode === 'day' ? { earlier: expect.earlier } : {}) };
+            for (const [k, n] of Object.entries(want)) if (c[k] !== null) assert.strictEqual(c[k], n, `${id}: ${k} count on screen`);
+            if (v.mode === 'day') {
+              for (const k of ['today', 'earlier']) if (c[k] === null) miss(`Day states the ${k} count`, 'not found', 'shown or data-count-' + k);
+              if (c.rows !== c.distinctRows) miss('each plan appears once in Day', `${c.rows} rows for ${c.distinctRows} plans`, 'equal');
+              if (c.selectedDate && c.selectedDate !== TODAY) miss('Day opens on Today', `selected "${c.selectedDate}"`, TODAY);
+            }
           }
 
           // Redesign targets: recorded for the baseline, enforced with --strict.
-          const miss = (rule, value, target) => findings.push({ run: id, rule, value, target });
           if (v.name === 'day' && vp === 'phone') {
             const fa = p.bounds.firstAction;
             if (!fa || fa.top > FIRST_ACTION_MAX_TOP || !fa.fits) miss('phone first action starts within 320px and fits above the dock', fa ? `top ${fa.top}, bottom ${fa.bottom}, usable to ${p.bounds.usableBottom}` : 'none', `top <= ${FIRST_ACTION_MAX_TOP}`);
           }
           if (v.name === 'day' && vp === 'desktop') {
             const tg = p.bounds.together;
-            if (!tg.dateAndLoad || !tg.nextAction || !tg.backlog) miss('desktop date, load, next action and backlog visible together', JSON.stringify(tg), 'all true');
+            if (!tg.dateAndLoad || !tg.nextAction || !tg.backlog) miss('desktop date, load, next action and backlog visible together', J(tg), 'all true');
           }
           if (p.bounds.offscreen.length) miss('controls beyond the viewport edge', p.bounds.offscreen.join(', '), 'none');
           if (p.bounds.underToast) miss('controls covered by a floating notice', p.bounds.underToast, 0);
-          if (vp === 'phone' && p.bounds.smallTargets) miss(`phone touch targets under ${MIN_TOUCH}px`, `${p.bounds.smallTargets} of ${p.bounds.controls}`, 0);
+          if (p.bounds.banners.length) miss('no standing setup banners', p.bounds.banners.join(', '), 'none');
+          if (vp === 'phone' && p.bounds.smallTargets) miss(`phone touch targets under ${MIN_TOUCH}px`, `${p.bounds.smallTargets} of ${p.bounds.controls}: ${p.bounds.small.join(', ')}`, 0);
 
           Object.assign(labels, { ...p.labels, ...labels });
           p.dataAttrs.forEach((a) => seenAttrs.add(a));
@@ -581,40 +1692,85 @@ async function main() {
       }
     }
 
-    if (!SMOKE) {
-      // Routes and keyboard shortcuts, checked once on the populated desktop fixture (read-only).
-      const t = await openPage(cdp, base, { viewport: VIEWPORTS.desktop, theme: 'light', fixtureState: fixtures.populated.state });
+    // ---- routes and keyboard shortcuts, once on the populated desktop fixture (read-only)
+    if (!SMOKE && wanted('routes')) {
+      const t = await openPage(cdp, base, { viewport: VIEWPORTS.desktop, fixtureState: fixtures.populated.state });
       try {
-        const manifest = JSON.parse(fs.readFileSync(path.join(REPO_ROOT, 'manifest.json'), 'utf8'));
-        const wanted = [
+        const manifest = JSON.parse(fs.readFileSync(path.join(APP_ROOT, 'manifest.json'), 'utf8'));
+        const wantedRoutes = [
           ...manifest.shortcuts.map((s) => [s.url.replace(/^\.\//, ''), new URL(s.url, 'http://x/').searchParams.get('tab'), false]),
           ['?prayer=1', 'prayers', false],
           ['?tab=score&close=1', 'score', true],
           ['?taskId=p_today_1', 'tasks', false]
         ];
-        for (const [url, tab, sheet] of wanted) {
+        for (const [url, tab, sheet] of wantedRoutes) {
           await t.go(url);
-          const opened = !sheet || (await t.waitFor(`!document.getElementById('sheet-backdrop').hidden`, `${url} sheet`, 4000).then(() => true, () => false));
-          const p = await t.ev(`(${probe})()`);
+          const opened = !sheet || (await t.appear('sheet', {}, 4000));
+          const p = await t.ev(`(${probe})(${J(PROBE_SEL)})`);
           assert.strictEqual(p.activeView, tab, `route ${url} opens ${tab}`);
           assert.strictEqual(p.search, '', `route ${url} is cleared from the address after it is handled`);
           routes.push({ url, opens: p.activeView, sheetOpen: p.sheetOpen, sheetExpected: sheet });
           if (!opened) defects.push({ where: `route ${url}`, problem: 'the sheet this link should open did not open' });
-          if (p.sheetOpen) await t.ev(`document.getElementById('sheet-close-btn').click()`);
+          if (p.sheetOpen) await t.closeSheet();
         }
         await t.go('?tab=planning');
         await t.ev(`document.activeElement && document.activeElement.blur()`);
-        await t.key('n', 'KeyN');
-        await t.waitFor(`!document.getElementById('sheet-backdrop').hidden`, 'n opens New Plan');
-        keyboard.push({ key: 'n', where: 'Planning or Tasks, not typing', result: `sheet: ${await t.ev(`document.getElementById('sheet-title-wrap').innerText.replace(/\\s+/g, ' ').trim().slice(0, 60)`)}` });
-        await t.key('Escape', 'Escape');
-        await t.waitFor(`document.getElementById('sheet-backdrop').hidden`, 'Escape closes the sheet');
+        await t.key('n');
+        const sheet = await t.appear('sheet', {}, 1500);
+        const focus = await t.ev(`__t.focusInfo(${J(SEL.sheet)})`);
+        assert.ok(sheet || (focus && focus.key === SEL.captureInput), 'n opens New Plan or focuses the capture box');
+        keyboard.push({ key: 'n', where: 'Planning or Tasks, not typing', result: sheet ? 'sheet opened' : 'capture box focused' });
+        await t.key('Escape');
+        assert.ok(await t.gone('sheet'), 'Escape closes the sheet');
         keyboard.push({ key: 'Escape', where: 'open sheet', result: 'sheet closed' });
-        assert.strictEqual(await t.ev(`JSON.parse(localStorage.getItem('theo_command_state_v1')).reminders.length`), fixtures.populated.state.reminders.length, 'route and keyboard checks must not add or remove plans');
+        assert.strictEqual((await t.reminders()).length, fixtures.populated.state.reminders.length, 'route and keyboard checks must not add or remove plans');
         for (const error of finish(t, 'routes')) defects.push({ where: 'routes and keyboard pass', problem: error });
         console.log(`[${defects.length ? 'FAIL' : 'PASS'}] routes (${routes.length}) and keyboard (${keyboard.length})`);
       } finally {
         await t.close();
+      }
+    }
+
+    // ---- Wave 2 flows
+    for (const f of SMOKE ? [] : FLOWS) {
+      for (const vp of f.vps) {
+        const id = `flow:${f.id}@${vp}`;
+        if (!wanted(id)) continue;
+        const fx = fixtures[f.fixture];
+        const run = { id, flow: f.id, viewport: vp, fixture: f.fixture, requirement: f.req, status: 'PASS', fails: [], pending: [] };
+        const t = await openPage(cdp, base, { viewport: VIEWPORTS[vp], fixtureState: fx.state, ...(f.page || {}) });
+        t.check = (ok, msg) => { if (!ok) run.fails.push(msg); return Boolean(ok); };
+        t.soft = async (key, vars) => { const ok = await t.appear(key, vars, 600); if (!ok) run.pending.push(key); return ok; };
+        t.shows = async (want, when) => {
+          const c = await t.counts();
+          for (const [k, n] of Object.entries(want)) {
+            if (c[k] === null) run.pending.push(`count:${k}`);
+            else t.check(c[k] === n, `${when}: the screen says ${c[k]} ${k}, expected ${n}`);
+          }
+        };
+        try {
+          try {
+            await f.run(t, fx, vp);
+          } catch (e) {
+            if (e instanceof Pending) run.pending.push(e.message);
+            else run.fails.push(`stopped: ${String(e.message).split('\n')[0]}`);
+          }
+          await t.offline(false).catch(() => {});
+          for (const e of finish(t, id, f.allow)) run.fails.push(`page error: ${e}`);
+          const left = (await t.out().catch(() => [])).filter((o) => /^(open|share|push-subscribe)/.test(o));
+          if (left.length) run.fails.push(`tried to leave the page: ${left.join(', ')}`);
+          run.fails = [...new Set(run.fails)];
+          run.pending = [...new Set(run.pending)];
+          run.status = run.fails.length ? 'FAIL' : run.pending.length ? 'PENDING' : 'PASS';
+          if (run.status !== 'PASS') {
+            run.shot = `shots/${id.replace(/[:@]/g, '-')}.png`;
+            await t.shoot(path.join(OUT, run.shot)).catch(() => {});
+          }
+        } finally {
+          await t.close();
+        }
+        flows.push(run);
+        console.log(`[${run.status}] ${id}${run.fails.map((m) => `\n         - ${m}`).join('')}${run.pending.length ? `\n         - needs: ${run.pending.join(', ')}` : ''}`);
       }
     }
   } finally {
@@ -628,40 +1784,49 @@ async function main() {
 
   const src = staticInventory();
   const rendered = new Set(runs.flatMap((r) => [...Object.keys(r.actions.view), ...Object.keys(r.actions.chrome)]).filter((k) => k.startsWith('act:')).map((k) => k.slice(4)));
+  const count = (status) => flows.filter((f) => f.status === status).length;
   const inventory = {
+    suite: SUITE,
+    app: APP_ROOT,
     generatedAt: new Date().toISOString(),
     build: swVer,
     commit,
-    mode: SMOKE ? 'smoke' : 'full',
+    mode: SMOKE ? 'smoke' : ONLY.length ? `only ${ONLY.join(',')}` : 'full',
     clock: { now: new Date(NOW).toISOString(), today: TODAY, tuesday: TUESDAY, timeZone: TIMEZONE },
-    isolation: { browser: 'headless, fresh temporary profile', relay: `mocked; ops seen: ${[...relayOps].join(', ') || 'none'}`, blockedHosts: [...blockedHosts].sort(), fonts: fontNote },
+    isolation: { browser: 'headless, fresh temporary profile', relay: `mocked; ops seen: ${[...relayOps].join(', ') || 'none'}`, blockedHosts: [...blockedHosts].sort(), outbound: 'window.open, share, push subscribe, geolocation and notifications are stand-ins', fonts: fontNote },
     viewports: VIEWPORTS,
     themes: THEMES,
     views: VIEWS,
-    fixtures: Object.fromEntries(Object.entries(fixtures).map(([k, f]) => [k, { reminders: f.state.reminders.length, expect: f.expect }])),
+    fixtures: Object.fromEntries(Object.entries(fixtures).map(([k, f]) => [k, { reminders: f.state.reminders.length, expect: f.expect, holds: f.holds }])),
+    selectors: SEL,
     // "Not rendered" = only reachable through a sheet, an expanded row or another state; check those by hand.
     source: { ...src, actionsRenderedAtBaseline: [...rendered].sort(), actionsNotRenderedAtBaseline: src.actions.filter((a) => !rendered.has(a)), dataAttributesNotOnAVisibleControl: src.dataAttributes.filter((a) => !seenAttrs.has(a)) },
     routes,
     keyboard,
     labels: Object.fromEntries(Object.entries(labels).sort()),
     defects,
+    flowSummary: { pass: count('PASS'), fail: count('FAIL'), pending: count('PENDING') },
+    flows,
     findings,
     runs
   };
-  const file = path.join(OUT, 'inventory.json');
   fs.writeFileSync(file, JSON.stringify(inventory, null, 1));
 
   const byRule = {};
   for (const f of findings) byRule[f.rule] = (byRule[f.rule] || 0) + 1;
   for (const r of runs.filter((x) => x.view === 'day')) {
     const fa = r.bounds.firstAction;
-    console.log(`  ${r.id}: day ${r.counts.modes.day}, earlier ${r.counts.carried}, active ${r.counts.modes.domains}, done ${r.counts.modes.completed}, first action ${fa ? `${fa.kind} at ${fa.top}px` : 'none'}, strip highlight '${r.counts.stripActive}'`);
+    console.log(`  ${r.id}: today ${r.counts.today}, earlier ${r.counts.earlier}, all ${r.counts.total}, done ${r.counts.done}, first action ${fa ? `${fa.kind} at ${fa.top}px` : 'none'}, selected '${r.counts.selectedDate}'`);
   }
-  console.log(`Redesign targets missed at baseline: ${findings.length}${Object.entries(byRule).map(([k, n]) => `\n  ${n} x ${k}`).join('')}`);
-  console.log(`Screenshots: ${fs.readdirSync(shotsDir).length} in ${shotsDir}\nInventory:   ${file}`);
-  if (defects.length) throw new Error(`baseline saved, but the app has ${defects.length} defect(s):\n${defects.map((d) => `  ${d.where}: ${d.problem}`).join('\n')}`);
-  if (STRICT && findings.length) throw new Error(`--strict: ${findings.length} redesign target(s) missed`);
-  console.log(`verify_planner_layout: ${SMOKE ? 'SMOKE FIXTURE PASSED' : `ALL ${runs.length} VIEW BASELINES PASSED`}`);
+  const gated = findings.filter((f) => !STRICT_VIEWS.length || STRICT_VIEWS.includes(f.view));
+  const byView = {};
+  for (const f of findings) byView[f.view] = (byView[f.view] || 0) + 1;
+  if (runs.length) console.log(`Layout targets missed: ${findings.length} (${Object.entries(byView).map(([k, n]) => `${k} ${n}`).join(', ') || 'none'})${Object.entries(byRule).map(([k, n]) => `\n  ${n} x ${k}`).join('')}`);
+  if (flows.length) console.log(`Flows: ${count('PASS')} pass, ${count('FAIL')} fail, ${count('PENDING')} pending`);
+  console.log(`App:         ${APP_ROOT} (build ${swVer}, ${commit})\nScreenshots: ${fs.readdirSync(shotsDir).length} in ${shotsDir}\nInventory:   ${file}`);
+  if (defects.length) throw new Error(`results saved, but the app has ${defects.length} defect(s):\n${defects.map((d) => `  ${d.where}: ${d.problem}`).join('\n')}`);
+  if (STRICT && (gated.length || count('FAIL') || count('PENDING'))) throw new Error(`--strict: ${gated.length} layout target(s) missed${STRICT_VIEWS.length ? ` in ${STRICT_VIEWS.join(', ')}` : ''}, ${count('FAIL')} flow(s) failed, ${count('PENDING')} pending`);
+  console.log(`verify_planner_layout: ${SMOKE ? 'SMOKE FIXTURE PASSED' : `DONE (${runs.length} views, ${flows.length} flow runs${STRICT ? ', strict' : ''})`}`);
 }
 
 main().catch((err) => {
