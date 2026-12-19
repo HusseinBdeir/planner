@@ -1062,7 +1062,11 @@
     boardGroupBy: 'cluster',
     taskFilter: 'all',
     timerFilter: 'all',
-    delegatedViewMode: 'pipeline', // 'pipeline' | 'people' | 'list'
+    delegatedViewMode: 'followups', // 'followups' | 'pipeline' | 'people' | 'list' | 'completed'
+    tkFilters: { cat: '', unit: '', pri: '', recur: '', date: '' },
+    tkQuery: '',
+    dlShare: null,
+    dlDigest: null,
     delegatedBuFilter: 'all',
     delegatedStatusFilter: 'all',
     showInlineNewPerson: false,
@@ -5694,27 +5698,23 @@
     return `${base}?task=${encodeURIComponent(item.id)}&token=${encodeURIComponent(item.taskToken || '')}`;
   }
 
-  function dispatchWhatsAppDelegation(remId, isNudge = false) {
-    const item = state.reminders.find((r) => r.id === remId);
-    if (!item) return;
-    if (!item.taskToken) {
-      item.taskToken = randomToken(12);
-    }
-    item.isDelegated = true;
-    if (!item.delegationStatus || item.delegationStatus === 'assigned') {
-      item.delegationStatus = 'sent';
-    }
-    item.ownerStatusAt = Date.now();
-    item.updatedAt = Date.now();
-    saveLocalState();
-    renderAll();
-    syncAll(item).catch(() => {});
-
-    const member = state.teamRoster.find(
+  function findRosterMemberFor(item) {
+    return state.teamRoster.find(
       (m) =>
         (item.assigneeId && m.id === item.assigneeId) ||
-        (item.assigneeName && m.name.toLowerCase() === item.assigneeName.toLowerCase())
+        (item.assigneeName && m.name.toLowerCase() === String(item.assigneeName).toLowerCase())
     );
+  }
+
+  // Builds the WhatsApp text and link for one assignment. Ensures a staff status token exists; sends nothing.
+  function buildDelegationShare(item, isNudge = false) {
+    if (!item.taskToken) {
+      item.taskToken = randomToken(12);
+      item.updatedAt = Date.now();
+      saveLocalState();
+      syncAll(item).catch(() => {});
+    }
+    const member = findRosterMemberFor(item);
     const phone = (member?.phone || '').replace(/[^0-9]/g, '');
     const buMeta = BHFIRMS_BUS.find((b) => b.id === (item.buId || member?.bu));
     const priMeta = PRIORITY_LEVELS.find((p) => p.id === item.priority);
@@ -5728,7 +5728,6 @@
             minute: '2-digit'
           })
         : 'Today / As soon as possible';
-
     const stepsBlock =
       Array.isArray(item.checklist) && item.checklist.length > 0
         ? `\n\n*Deliverable Steps:*\n${item.checklist
@@ -5740,21 +5739,36 @@
       item.priority === 'p1' || item.priority === 'p2'
         ? `\n• *Priority:* ${priMeta ? priMeta.label : item.priority.toUpperCase()}`
         : '';
-
     const link = getDelegationMagicUrl(item);
     const msg = isNudge
       ? `🔔 *Follow-Up — Hussein Bdeir (BHFIRMS)*\nHi ${item.assigneeName || 'team'}, please update the live status on:\n• *${item.title}*${stepsBlock}\n\n👇 *Tap to mark Seen / Working / Done:*\n${link}`
       : `📋 *Task Assignment — Hussein Bdeir (BHFIRMS)*\n• *Task:* ${item.title}${buMeta ? `\n• *Unit:* ${buMeta.short}` : ''}${priBlock}\n• *Target:* ${targetStr}${notesBlock}${stepsBlock}\n\n👇 *Tap to update live status (Seen / Working / Done):*\n${link}`;
-
     const waUrl = phone
       ? `https://wa.me/${phone}?text=${encodeURIComponent(msg)}`
       : `https://wa.me/?text=${encodeURIComponent(msg)}`;
-    window.open(waUrl, '_blank', 'noopener');
+    return { member, phone, msg, link, waUrl };
   }
 
-  function dispatchPersonDigestWhatsApp(personName) {
+  // Opens WhatsApp only after the user confirmed the preview. Marks the plan as shared (never delivered).
+  function performWhatsAppShare(remId, isNudge = false) {
+    const item = state.reminders.find((r) => r.id === remId);
+    if (!item) return null;
+    const share = buildDelegationShare(item, isNudge);
+    const prev = { id: item.id, delegationStatus: item.delegationStatus || 'assigned', ownerStatusAt: item.ownerStatusAt || 0 };
+    item.isDelegated = true;
+    if (!item.delegationStatus || item.delegationStatus === 'assigned') item.delegationStatus = 'sent';
+    item.ownerStatusAt = Date.now();
+    item.updatedAt = Date.now();
+    saveLocalState();
+    renderAll();
+    syncAll(item).catch(() => {});
+    window.open(share.waUrl, '_blank', 'noopener');
+    return prev;
+  }
+
+  function buildDigestShare(personName) {
     const cleanPerson = String(personName || '').trim();
-    if (!cleanPerson) return;
+    if (!cleanPerson) return null;
     const member = state.teamRoster.find(
       (m) => m.name.toLowerCase() === cleanPerson.toLowerCase() || m.id === cleanPerson
     );
@@ -5766,24 +5780,19 @@
         isDelegatedItem(r) &&
         String(r.assigneeName || '').toLowerCase() === targetName.toLowerCase()
     );
-    if (!items.length) {
-      showToast(`No active tasks assigned to ${targetName}`);
-      return;
-    }
-
-    const now = Date.now();
+    if (!items.length) return { targetName, member, items, phone: '', msg: '', waUrl: '' };
+    let minted = false;
     for (const it of items) {
-      if (!it.taskToken) it.taskToken = randomToken(12);
-      if (!it.delegationStatus || it.delegationStatus === 'assigned') {
-        it.delegationStatus = 'sent';
+      if (!it.taskToken) {
+        it.taskToken = randomToken(12);
+        it.updatedAt = Date.now();
+        minted = true;
       }
-      it.ownerStatusAt = now;
-      it.updatedAt = now;
     }
-    saveLocalState();
-    renderAll();
-    syncAll(items[0]).catch(() => {});
-
+    if (minted) {
+      saveLocalState();
+      syncAll(items[0]).catch(() => {});
+    }
     const phone = (member?.phone || '').replace(/[^0-9]/g, '');
     const lines = items.map((it, idx) => {
       const link = getDelegationMagicUrl(it);
@@ -5798,17 +5807,41 @@
       const priTag = it.priority === 'p1' ? ' [P1 URGENT]' : it.priority === 'p2' ? ' [P2 HIGH]' : '';
       return `*${idx + 1}. ${it.title}*${priTag} (${stLabel})\n   ↳ Status Link: ${link}`;
     });
-
     const msg =
       `📋 *BHFIRMS Active Task Digest — ${targetName}*\n` +
       `Hi ${targetName}, here are your *${items.length}* active item${items.length === 1 ? '' : 's'} with Hussein Bdeir:\n\n` +
       lines.join('\n\n') +
       `\n\n👇 *Tap each link as you start (Working) or finish (Completed).*`;
-
     const waUrl = phone
       ? `https://wa.me/${phone}?text=${encodeURIComponent(msg)}`
       : `https://wa.me/?text=${encodeURIComponent(msg)}`;
-    window.open(waUrl, '_blank', 'noopener');
+    return { targetName, member, items, phone, msg, waUrl };
+  }
+
+  function performDigestShare(personName) {
+    const d = buildDigestShare(personName);
+    if (!d || !d.items.length) return null;
+    const now = Date.now();
+    const prev = d.items.map((it) => ({ id: it.id, delegationStatus: it.delegationStatus || 'assigned', ownerStatusAt: it.ownerStatusAt || 0 }));
+    for (const it of d.items) {
+      if (!it.delegationStatus || it.delegationStatus === 'assigned') it.delegationStatus = 'sent';
+      it.ownerStatusAt = now;
+      it.updatedAt = now;
+    }
+    saveLocalState();
+    renderAll();
+    syncAll(d.items[0]).catch(() => {});
+    window.open(d.waUrl, '_blank', 'noopener');
+    return prev;
+  }
+
+  // Every WhatsApp handoff goes through a preview first. These names stay for existing callers.
+  function dispatchWhatsAppDelegation(remId, isNudge = false) {
+    dlOpenSharePreview(remId, isNudge);
+  }
+
+  function dispatchPersonDigestWhatsApp(personName) {
+    dlOpenDigestPreview(personName);
   }
 
   /* ============================================================================
@@ -6951,6 +6984,8 @@
 
   function plMetaHtml(item, now, opts = {}) {
     const bits = [];
+    if (opts.why) bits.push(`<span class="pl-meta-why">${esc(opts.why)}</span>`);
+    if (opts.whyNext) bits.push(`<span class="pl-meta-hold tabular">${esc(opts.whyNext)}</span>`);
     const t = Number(item.matureAt || item.dueAt || 0);
     const hold = isHoldOrTimerRecord(item);
     if (item.hasAlarm && t > 0 && !hold && !item.completed) {
@@ -6964,7 +6999,7 @@
     if (Number(item.amount) > 0) bits.push(`<span class="tabular">$${fmtInt(item.amount)}</span>`);
     const steps = Array.isArray(item.checklist) ? item.checklist : [];
     if (steps.length) bits.push(`<span class="tabular">${steps.filter((s) => s.done).length}/${steps.length} steps</span>`);
-    if (hold && t > now && !item.completed) {
+    if (hold && t > now && !item.completed && !opts.whyNext) {
       bits.push(`<span class="pl-meta-hold">${plIcon('clock', 'sm')}Unlocks ${esc(plUnlockText(t))}</span>`);
     }
     if (opts.showDate) {
@@ -8001,9 +8036,15 @@
         })
       );
     }
+    if (!item.completed && !futureHold && item.hasAlarm && Number(item.dueAt) > 0) {
+      parts.push(plMenuItem({ icon: 'clock', label: 'Remind me 24 hours later', attrs: { 'data-act': 'snooze-1d', 'data-id': id } }));
+    }
     parts.push(plMenuItem({ icon: 'edit', label: 'Edit details', attrs: { 'data-act': 'open-workbench', 'data-id': id } }));
     if (!item.completed && item.assigneeName) {
-      parts.push(plMenuItem({ icon: 'people', label: `Send to ${item.assigneeName} on WhatsApp`, attrs: { 'data-act': 'whatsapp', 'data-id': id }, external: true }));
+      parts.push(plMenuItem({ icon: 'people', label: `Share with ${item.assigneeName} on WhatsApp`, hint: 'Preview', attrs: { 'data-act': 'whatsapp', 'data-id': id }, external: true }));
+      parts.push(plMenuItem({ icon: 'link', label: 'Copy staff status link', attrs: { 'data-act': 'copy-link', 'data-id': id } }));
+    } else if (!item.completed) {
+      parts.push(plMenuItem({ icon: 'people', label: 'Delegate to someone', attrs: { 'data-act': 'whatsapp', 'data-id': id } }));
     }
     if (!item.completed && isTheo) {
       parts.push(plMenuItem({ icon: 'link', label: 'Hand to THEO', attrs: { 'data-act': 'hand-to-theo', 'data-id': id }, external: true }));
@@ -8627,7 +8668,7 @@
         document.querySelector('#view-planning [data-act="open-earlier-review"], #planning-head [data-act="open-date-picker"]')?.focus({ preventScroll: true });
         return true;
       default:
-        return false;
+        return w3HandleAct(act, btn);
     }
   }
 
@@ -8785,198 +8826,390 @@
     return !isTimerItem(r);
   }
 
+  /* ============================================================================
+     TAB 2: TASKS: WHAT CAN I FINISH? READY, ACTIVE, WAITING, SEARCH & FILTERS
+     ============================================================================ */
+  const TK_CATEGORIES = [
+    ['ready', 'Ready to verify'],
+    ['action', 'Action tasks'],
+    ['timers', 'Wait timers and holds'],
+    ['verify', 'Verify on app'],
+    ['shipping', 'Shipping'],
+    ['payments', 'Payment holds'],
+    ['recurring', 'Recurring'],
+    ['ideas', 'Ideas and parked'],
+    ['delegated', 'Delegated']
+  ];
+  const TK_FILTER_LABELS = {
+    cat: 'Category',
+    unit: 'Unit',
+    pri: 'Priority',
+    recur: 'Repeats',
+    date: 'Date'
+  };
+
+  function tkFilters() {
+    if (!state.tkFilters) state.tkFilters = { cat: '', unit: '', pri: '', recur: '', date: '' };
+    // Older deep links and buttons still set state.taskFilter; honour them once.
+    if (state.taskFilter && state.taskFilter !== 'all') {
+      if (state.taskFilter === 'done') {
+        state.tkFilters.cat = '';
+      } else if (TK_CATEGORIES.some(([id]) => id === state.taskFilter)) {
+        state.tkFilters.cat = state.taskFilter;
+      }
+      state.taskFilter = 'all';
+    }
+    return state.tkFilters;
+  }
+
+  function tkMatchesCategory(r, cat, now) {
+    switch (cat) {
+      case 'ready':
+        return isReadyNowItem(r, now);
+      case 'action':
+        return isActionTaskItem(r) && !isReadyNowItem(r, now) && !isDelegatedItem(r);
+      case 'timers':
+        return isTimerItem(r);
+      case 'verify':
+      case 'shipping':
+      case 'payments':
+        return r.category === cat;
+      case 'recurring':
+        return Boolean(r.recur && r.recur !== 'none');
+      case 'ideas':
+        return r.category === 'ideas' || r.category === 'want_to_do' || r.kind === 'parked';
+      case 'delegated':
+        return isDelegatedItem(r);
+      default:
+        return true;
+    }
+  }
+
+  function tkMatches(r, f, q, model) {
+    const now = model.now;
+    if (f.cat && !tkMatchesCategory(r, f.cat, now)) return false;
+    if (f.unit && (f.unit === '__personal__' ? Boolean(r.buId) : r.buId !== f.unit)) return false;
+    if (f.pri && (f.pri === 'p3' ? r.priority === 'p1' || r.priority === 'p2' : r.priority !== f.pri)) return false;
+    if (f.recur === 'recurring' && !(r.recur && r.recur !== 'none')) return false;
+    if (f.recur === 'once' && r.recur && r.recur !== 'none') return false;
+    if (f.date) {
+      const b = plBucket(r, now, model.tIso);
+      const iso = itemIsoDate(r);
+      if (f.date === 'today' && b !== 'today') return false;
+      if (f.date === 'earlier' && b !== 'earlier') return false;
+      if (f.date === 'week' && !(b === 'today' || (iso && iso > model.tIso && iso <= shiftIsoDate(model.tIso, 7)))) return false;
+      if (f.date === 'none' && iso) return false;
+    }
+    if (q) {
+      const hay = [r.title, r.notes, r.assigneeName, plUnitLabel(r), r.staffNote].map((v) => String(v || '').toLowerCase()).join(' ');
+      if (!hay.includes(q)) return false;
+    }
+    return true;
+  }
+
+  function tkWaitWhy(r, now) {
+    if (isDelegatedItem(r) && r.assigneeName) return `Waiting on @${r.assigneeName}: ${dlStage(r, now).label.toLowerCase()}`;
+    if (r.category === 'verify') return 'Waiting for the bank or app to confirm';
+    if (r.category === 'shipping') return 'Shipping countdown';
+    if (r.category === 'payments') return 'Payment cooling-off';
+    if (r.kind === 'wait') return 'Wait timer';
+    return 'Waiting';
+  }
+
+  function tkIsWaiting(r, now) {
+    if (isReadyNowItem(r, now)) return false;
+    const t = Number(r.matureAt || r.dueAt || 0);
+    if (isHoldOrTimerRecord(r) && t > now) return true;
+    return isDelegatedItem(r) && Boolean(r.assigneeName);
+  }
+
+  function tkWaitRowHtml(r, now) {
+    const t = Number(r.matureAt || r.dueAt || 0);
+    const unlock =
+      isHoldOrTimerRecord(r) && t > now
+        ? `Becomes actionable ${plUnlockText(t)} (in ${plDur(Math.round((t - now) / 60000))})`
+        : isDelegatedItem(r)
+          ? `Last update ${dlRelTime(dlLastUpdateAt(r), now)}`
+          : '';
+    return plRowHtml(r, now, { why: tkWaitWhy(r, now), whyNext: unlock });
+  }
+
+  function tkSortActive(list, model) {
+    const rank = (r) => {
+      const t = Number(r.dueAt || 0);
+      if (r.hasAlarm && t > 0 && t <= model.now) return 0;
+      const b = plBucket(r, model.now, model.tIso);
+      return { today: 1, earlier: 2, upcoming: 3, someday: 4, waiting: 5 }[b] ?? 6;
+    };
+    return [...list].sort(
+      (a, b) =>
+        rank(a) - rank(b) ||
+        plPriRank(a) - plPriRank(b) ||
+        String(itemIsoDate(a) || '9999').localeCompare(String(itemIsoDate(b) || '9999'))
+    );
+  }
+
   function renderTasksView() {
     const root = document.getElementById('view-tasks');
     if (!root) return;
-    const now = Date.now();
-    const active = state.reminders.filter((r) => !r.completed && !r.deleted);
-    const completed = state.reminders
-      .filter((r) => r.completed && !r.deleted)
-      .sort(
-        (a, b) =>
-          Number(b.completedAt || b.updatedAt || b.createdAt || 0) -
-          Number(a.completedAt || a.updatedAt || a.createdAt || 0)
-      );
-    const readyList = active.filter((r) => isReadyNowItem(r, now));
-    const actionList = active.filter(isActionTaskItem);
-    const timerList = active.filter(isTimerItem);
-    const verifyList = active.filter((r) => r.category === 'verify');
-    const shippingList = active.filter((r) => r.category === 'shipping');
-    const paymentList = active.filter((r) => r.category === 'payments');
-    const recurList = active.filter((r) => r.recur && r.recur !== 'none');
-    const ideasList = active.filter((r) => r.category === 'ideas' || r.category === 'want_to_do' || r.kind === 'parked');
-
-    const fId = state.taskFilter || 'all';
-    const filters = [
-      { id: 'all', lbl: `All Active (${active.length})`, count: active.length, always: true },
-      { id: 'done', lbl: `✓ Completed (${completed.length})`, count: completed.length, always: true },
-      { id: 'ready', lbl: `Ready Now (${readyList.length})`, count: readyList.length, always: false },
-      { id: 'action', lbl: `Action Tasks (${actionList.length})`, count: actionList.length, always: false },
-      { id: 'timers', lbl: `Wait Timers (${timerList.length})`, count: timerList.length, always: false },
-      { id: 'verify', lbl: `Verify / App (${verifyList.length})`, count: verifyList.length, always: false },
-      { id: 'shipping', lbl: `Shipping (${shippingList.length})`, count: shippingList.length, always: false },
-      { id: 'payments', lbl: `Payment Holds (${paymentList.length})`, count: paymentList.length, always: false },
-      { id: 'recurring', lbl: `Recurring (${recurList.length})`, count: recurList.length, always: false },
-      { id: 'ideas', lbl: `Ideas & Parked (${ideasList.length})`, count: ideasList.length, always: false }
-    ].filter((f) => f.always || f.count > 0 || f.id === fId);
-    let contentHtml = '';
-
-    if (fId === 'all') {
-      const sections = [
-        {
-          title: `Ready Now & Matured Holds`,
-          items: readyList
-        },
-        {
-          title: `Action Tasks & Executive Follow-Ups`,
-          items: actionList.filter((r) => !isReadyNowItem(r, now))
-        },
-        {
-          title: `Active Wait Timers (Verify, Shipping & Payment Holds)`,
-          items: timerList
-            .filter((r) => !isReadyNowItem(r, now))
-            .sort((a, b) => Number(a.matureAt || a.dueAt || 0) - Number(b.matureAt || b.dueAt || 0))
-        },
-        {
-          title: `Want To Do & Strategic Ideas`,
-          items: active.filter(
-            (r) =>
-              (r.category === 'ideas' || r.category === 'want_to_do') &&
-              !isReadyNowItem(r, now) &&
-              !isTimerItem(r)
-          )
-        }
-      ].filter((s) => s.items.length > 0);
-
-      contentHtml = sections.length
-        ? sections
-            .map(
-              (s) => `
-            <div class="ticker-group-header">
-              <span>${esc(s.title)}</span>
-              <span>${s.items.length}</span>
-            </div>
-            ${s.items.map((it) => renderTickerRowHtml(it, now)).join('')}
-          `
-            )
-            .join('')
-        : `<div style="padding:28px;text-align:center;color:var(--text-muted)">All clear! Capture a task, @Person delegation, verify check, shipping countdown, or payment hold in the bar above.</div>`;
-    } else {
-      const mapByFilter = {
-        ready: readyList,
-        action: actionList,
-        timers: timerList.sort((a, b) => Number(a.matureAt || a.dueAt || 0) - Number(b.matureAt || b.dueAt || 0)),
-        verify: verifyList,
-        shipping: shippingList,
-        payments: paymentList,
-        recurring: recurList,
-        ideas: ideasList,
-        done: completed
-      };
-      const rows = mapByFilter[fId] || active;
-      contentHtml = rows.length
-        ? rows.map((it) => renderTickerRowHtml(it, now)).join('')
-        : `<div style="padding:28px;text-align:center;color:var(--text-muted)">No items in this filter right now.</div>`;
-    }
-
-    root.innerHTML = `
-      <div class="view-filter-bar">
-        <div class="horiz-pill-strip">
-          ${filters
-            .map(
-              (f) => `
-            <button type="button" class="filter-pill ${fId === f.id ? 'active' : ''}" data-task-filter="${f.id}">
-              ${esc(f.lbl)}
-            </button>
-          `
-            )
-            .join('')}
-        </div>
+    const model = plModel();
+    const now = model.now;
+    const f = tkFilters();
+    const q = String(state.tkQuery || '').trim().toLowerCase();
+    const active = model.active;
+    const filtered = active.filter((r) => tkMatches(r, f, q, model));
+    const ready = filtered.filter((r) => isReadyNowItem(r, now));
+    const waiting = filtered
+      .filter((r) => tkIsWaiting(r, now))
+      .sort((a, b) => Number(a.matureAt || a.dueAt || 9e15) - Number(b.matureAt || b.dueAt || 9e15));
+    const someday = filtered.filter(
+      (r) => !isReadyNowItem(r, now) && !tkIsWaiting(r, now) && (r.category === 'ideas' || r.category === 'want_to_do' || r.kind === 'parked')
+    );
+    const work = tkSortActive(
+      filtered.filter((r) => !isReadyNowItem(r, now) && !tkIsWaiting(r, now) && !someday.includes(r)),
+      model
+    );
+    const applied = Object.entries(f).filter(([, v]) => v);
+    const catLabel = (id) => (TK_CATEGORIES.find(([c]) => c === id) || [id, id])[1];
+    const valueLabel = (k, v) => {
+      if (k === 'cat') return catLabel(v);
+      if (k === 'unit') return v === '__personal__' ? 'Personal' : (BHFIRMS_BUS.find((b) => b.id === v)?.short || v);
+      if (k === 'pri') return { p1: 'Critical', p2: 'High', p3: 'Normal' }[v] || v;
+      if (k === 'recur') return v === 'recurring' ? 'Repeats' : 'One-off';
+      if (k === 'date') return { today: 'Today', earlier: 'Earlier', week: 'Next 7 days', none: 'No date' }[v] || v;
+      return v;
+    };
+    const section = (id, title, rows, hint = '') =>
+      rows
+        ? `<section class="pl-sec tk-sec" data-tk-section="${id}" aria-labelledby="tk-h-${id}">
+            <div class="pl-sec-head"><h2 id="tk-h-${id}">${esc(title)}</h2><span class="pl-sec-count tabular">${rows.count}</span></div>
+            ${hint ? `<p class="pl-quiet">${esc(hint)}</p>` : ''}
+            ${rows.html}
+          </section>`
+        : '';
+    const rowsOf = (list, fn) => (list.length ? { count: list.length, html: `<div class="pl-rows">${list.map(fn).join('')}</div>` } : null);
+    const body = [
+      section('ready', 'Ready to verify', rowsOf(ready, (r) => plRowHtml(r, now))),
+      section('active', 'Active', rowsOf(work, (r) => plRowHtml(r, now, { showDate: true }))),
+      section('waiting', 'Waiting', rowsOf(waiting, (r) => tkWaitRowHtml(r, now)), 'Each item says why it waits and when it can be acted on.'),
+      someday.length
+        ? `<details class="pl-drawer" data-tk-section="someday"${f.cat === 'ideas' ? ' open' : ''}>
+            <summary><span>Ideas and parked</span><span class="pl-drawer-n tabular">${someday.length}</span>${plIcon('chevron', 'pl-drawer-chev')}</summary>
+            ${plRowsHtml(someday, now, { showDate: true })}
+          </details>`
+        : ''
+    ].join('');
+    const empty = `
+      <div class="pl-empty" id="tk-empty">
+        <h2>${applied.length || q ? 'Nothing matches' : 'Nothing to finish right now'}</h2>
+        <p>${applied.length || q ? 'Change the search or clear the filters.' : 'New plans you add above appear here when they are actionable.'}</p>
+        ${applied.length || q ? '<button type="button" class="pl-btn secondary sm" data-act="tk-clear-filters">Clear search and filters</button>' : ''}
       </div>
-      <div class="ticker-list">
-        ${contentHtml}
-      </div>
-      ${fId === 'all' ? buildCompletedArchiveSectionHtml(completed, now) : ''}
     `;
+    root.innerHTML = `
+      <div class="tk-head">
+        <div class="tk-head-copy">
+          <h1 class="pl-date-title tk-title">Tasks</h1>
+          <p class="tk-sub tabular">${ready.length} ready · ${work.length} active · ${waiting.length} waiting</p>
+        </div>
+        <button type="button" class="pl-btn ghost sm" data-act="tk-open-done">Done history${plIcon('right', 'sm')}</button>
+      </div>
+      <div class="tk-tools">
+        <div class="pl-search">
+          ${plIcon('search')}
+          <label class="sr-only" for="tk-search">Search tasks</label>
+          <input type="search" id="tk-search" value="${esc(state.tkQuery || '')}" placeholder="Search tasks" autocomplete="off" enterkeyhint="search">
+        </div>
+        <button type="button" class="pl-btn secondary tk-filter-btn" data-act="tk-open-filters" aria-haspopup="dialog">${plIcon('tools')}<span>Filters</span>${applied.length ? `<span class="tk-filter-n tabular">${applied.length}</span>` : ''}</button>
+      </div>
+      ${
+        applied.length
+          ? `<div class="tk-chips" aria-label="Applied filters">
+              ${applied
+                .map(
+                  ([k, v]) =>
+                    `<button type="button" class="pl-chip tk-chip" data-act="tk-clear-filter" data-key="${k}" aria-label="Remove filter ${esc(TK_FILTER_LABELS[k])}: ${esc(valueLabel(k, v))}"><span class="adv-k">${esc(TK_FILTER_LABELS[k])}</span>${esc(valueLabel(k, v))}${plIcon('x', 'sm')}</button>`
+                )
+                .join('')}
+              <button type="button" class="pl-link-btn" data-act="tk-clear-filters">Clear all</button>
+            </div>`
+          : ''
+      }
+      <div class="tk-body" id="tk-body">${body || empty}</div>
+    `;
+    root.setAttribute('data-count-ready', String(ready.length));
+    root.setAttribute('data-count-active', String(work.length));
+    root.setAttribute('data-count-waiting', String(waiting.length));
+    // A notification or ?taskId= deep link brings that plan into view and focus.
+    if (state.expandedRowId) {
+      const rid = state.expandedRowId;
+      state.expandedRowId = '';
+      setTimeout(() => {
+        const row = root.querySelector(`.pl-row[data-row-id="${CSS.escape(rid)}"]`);
+        if (!row) return;
+        row.scrollIntoView({ block: 'center', behavior: plReducedMotion() ? 'auto' : 'smooth' });
+        row.classList.add('is-flash');
+        setTimeout(() => row.classList.remove('is-flash'), 1600);
+        row.querySelector('.pl-row-main')?.focus({ preventScroll: true });
+      }, 40);
+    }
+  }
+
+  function tkOpenFilterSheet() {
+    const f = tkFilters();
+    const model = plModel();
+    const opt = (v, label, cur) => `<option value="${esc(v)}"${cur === v ? ' selected' : ''}>${esc(label)}</option>`;
+    const catCounts = (id) => model.active.filter((r) => tkMatchesCategory(r, id, model.now)).length;
+    const body = `
+      <form id="tk-filter-form" class="tk-filter-form" autocomplete="off">
+        <div class="pl-field"><label for="tk-f-cat">Category</label>
+          <select id="tk-f-cat" class="pl-input">${opt('', 'All categories', f.cat)}${TK_CATEGORIES.map(([id, label]) => opt(id, `${label} (${catCounts(id)})`, f.cat)).join('')}</select></div>
+        <div class="pl-field"><label for="tk-f-unit">Business unit</label>
+          <select id="tk-f-unit" class="pl-input">${opt('', 'All units', f.unit)}${getBusByFrequency().map((b) => opt(b.id, b.short, f.unit)).join('')}${opt('__personal__', 'Personal and general', f.unit)}</select></div>
+        <div class="pl-field"><label for="tk-f-pri">Priority</label>
+          <select id="tk-f-pri" class="pl-input">${opt('', 'Any priority', f.pri)}${opt('p1', 'Critical', f.pri)}${opt('p2', 'High', f.pri)}${opt('p3', 'Normal', f.pri)}</select></div>
+        <div class="pl-field"><label for="tk-f-recur">Repeats</label>
+          <select id="tk-f-recur" class="pl-input">${opt('', 'Any', f.recur)}${opt('recurring', 'Repeating only', f.recur)}${opt('once', 'One-off only', f.recur)}</select></div>
+        <div class="pl-field"><label for="tk-f-date">Date</label>
+          <select id="tk-f-date" class="pl-input">${opt('', 'Any date', f.date)}${opt('today', 'Today', f.date)}${opt('earlier', 'Earlier, not done', f.date)}${opt('week', 'Next 7 days', f.date)}${opt('none', 'No date', f.date)}</select></div>
+        <div class="pl-sheet-foot">
+          <div class="pl-foot-row">
+            <button type="button" class="pl-btn secondary" data-act="tk-clear-filters">Clear all</button>
+            <button type="submit" class="pl-btn primary">Show tasks</button>
+          </div>
+        </div>
+      </form>
+    `;
+    plOpenSheet('task_filters', 'Filter tasks', body, { focus: '#tk-f-cat' });
   }
 
   /* ============================================================================
-     TAB 3: BHFIRMS DELEGATION STUDIO, 4-STAGE PIPELINE & WORKLOAD MATRIX
+     TAB 3: DELEGATION: FOLLOW-UPS FIRST, PIPELINE, PEOPLE, REGISTER, HISTORY,
+     ASSIGN SHEET AND PREVIEWED WHATSAPP HANDOFF
      ============================================================================ */
-  function renderDelegatedCardHtml(it, now = Date.now()) {
-    const buMeta = BHFIRMS_BUS.find((b) => b.id === it.buId);
+  function dlLastUpdateAt(it) {
+    const staff = Number(it.staffUpdatedAt) || Date.parse(it.staffUpdatedAt || '') || 0;
+    return Math.max(staff, Number(it.ownerStatusAt || 0), 0) || Number(it.createdAt || 0);
+  }
+
+  function dlRelTime(ms, now = Date.now()) {
+    if (!ms) return 'not yet';
+    const m = Math.round((now - ms) / 60000);
+    if (m < 1) return 'just now';
+    if (m < 60) return `${m} min ago`;
+    const h = Math.round(m / 60);
+    if (h < 24) return `${h}h ago`;
+    const iso = epochToIsoLocal(ms);
+    return iso === shiftIsoDate(todayIso(), -1) ? 'yesterday' : plShortDate(iso);
+  }
+
+  function dlPromised(it) {
     const t = Number(it.dueAt || it.matureAt || 0);
-    const isOverdue = Boolean(it.hasAlarm) && t > 0 && now > t && it.delegationStatus !== 'done';
+    if (t) return `${plDayWord(epochToIsoLocal(t))} ${plClock(t)}`;
+    const iso = itemIsoDate(it);
+    return iso ? plDayWord(iso) : 'no date';
+  }
+
+  // Stage, wording and the one next action for an assignment. Staff "done" and owner "verified" never share a label.
+  function dlStage(it, now = Date.now()) {
+    if (it.completed) return { key: 'verified', label: 'Verified by you', tone: 'ready', next: null };
+    if (!it.assigneeName) return { key: 'unassigned', label: 'Unassigned', tone: 'hold', next: { act: 'whatsapp', label: 'Pick owner' } };
+    const st = it.delegationStatus || 'assigned';
+    const map = {
+      assigned: { label: 'Not sent yet', tone: 'muted', next: { act: 'dl-share', label: 'Share' } },
+      sent: { label: 'Shared, not seen', tone: 'hold', next: { act: 'dl-nudge', label: 'Nudge' } },
+      seen: { label: 'Seen', tone: 'del', next: { act: 'dl-nudge', label: 'Nudge' } },
+      working: { label: 'Working', tone: 'del', next: { act: 'dl-nudge', label: 'Nudge' } },
+      blocked: { label: 'Blocked', tone: 'urgent', next: { act: 'dl-nudge', label: 'Follow up' } },
+      done: { label: 'Staff reported done', tone: 'ready', next: { act: 'open-verify', label: 'Review and verify' } },
+      verified: { label: 'Verified by you', tone: 'ready', next: null }
+    };
+    return { key: st, ...(map[st] || map.assigned) };
+  }
+
+  function dlNeedsFollowUp(it, now) {
+    const st = it.delegationStatus || 'assigned';
+    if (!['sent', 'seen', 'working'].includes(st) || !it.assigneeName) return false;
+    const due = Number(it.dueAt || it.matureAt || 0);
+    return (due > 0 && now > due) || now - dlLastUpdateAt(it) > 24 * 3600000;
+  }
+
+  function dlRowHtml(it, now) {
+    const id = esc(it.id);
+    const stage = dlStage(it, now);
+    const due = Number(it.dueAt || it.matureAt || 0);
+    const overdue = !it.completed && due > 0 && now > due && stage.key !== 'done';
     const steps = Array.isArray(it.checklist) ? it.checklist : [];
-    const doneSteps = steps.filter((s) => s.done).length;
-    const curStage = it.delegationStatus || 'assigned';
-
+    const next = stage.next;
     return `
-      <div class="del-card" data-del-card-id="${esc(it.id)}">
-        <div class="del-card-top">
-          <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap;min-width:0">
-            <span class="t-pill person">👤 ${esc(it.assigneeName || 'Unassigned')}</span>
-            ${buMeta ? `<span class="t-pill">${esc(buMeta.short)}</span>` : ''}
-            ${it.priority === 'p1' ? `<span class="t-pill p1">P1</span>` : it.priority === 'p2' ? `<span class="t-pill p2">P2</span>` : ''}
-            ${steps.length > 0 ? `<span class="t-pill steps tabular">${doneSteps}/${steps.length} steps</span>` : ''}
-          </div>
-          ${
-            t > 0 && (t > now || isOverdue)
-              ? `<span class="t-pill ${isOverdue ? 'p1' : 'timer'} tabular">${
-                  isOverdue ? 'Due' : esc(formatCountdown(t, now))
-                }</span>`
-              : it.planDate
-                ? `<span class="t-pill tabular">${esc(formatIsoFriendly(it.planDate, false))}</span>`
-                : ''
-          }
-        </div>
-
-        <div class="del-card-title" data-act="open-workbench" data-id="${esc(it.id)}" style="cursor:pointer" title="Click to open Task Workbench">
-          ${esc(it.title)}
-        </div>
-
+      <div class="pl-row dl-row tone-${stage.tone}" data-row-id="${id}" data-stage="${esc(stage.key)}">
+        <button type="button" class="pl-row-main" data-act="open-workbench" data-id="${id}">
+          <span class="pl-row-title">${esc(it.title)}</span>
+          <span class="pl-row-meta">
+            <span class="dl-stage tone-${stage.tone}">${esc(stage.label)}</span>
+            <span class="pl-meta-person">${it.assigneeName ? `@${esc(it.assigneeName)}` : 'No owner'}</span>
+            <span class="tabular${overdue ? ' pl-warn' : ''}">${overdue ? 'Overdue, promised ' : 'Promised '}${esc(dlPromised(it))}</span>
+            <span class="tabular">Updated ${esc(dlRelTime(dlLastUpdateAt(it), now))}</span>
+            ${steps.length ? `<span class="tabular">${steps.filter((s) => s.done).length}/${steps.length} steps</span>` : ''}
+            <span>${esc(plUnitLabel(it))}</span>
+          </span>
+          ${it.staffNote ? `<span class="dl-note"><span class="adv-k">${esc(it.assigneeName || 'Staff')} wrote</span> ${esc(it.staffNote)}</span>` : ''}
+        </button>
         ${
-          it.notes
-            ? `<div style="font-size:11px;color:var(--text-secondary);line-height:1.35">${esc(it.notes.slice(0, 110))}</div>`
-            : ''
+          it.completed
+            ? `<button type="button" class="pl-row-btn" data-act="toggle-done" data-id="${id}" aria-label="Reopen ${esc(it.title)}">Reopen</button>`
+            : next
+              ? `<button type="button" class="pl-row-btn dl-next${next.act === 'open-verify' ? ' is-verify' : ''}" data-act="${next.act}" data-id="${id}" aria-label="${esc(next.label)}: ${esc(it.title)}">${esc(next.label)}</button>`
+              : ''
         }
-
-        ${
-          it.staffNote
-            ? `<div style="padding:5px 8px;border-radius:6px;background:var(--emerald-soft);border:1px solid rgba(16,185,129,0.3);font-size:11px;color:var(--emerald)">
-                💬 <strong>${esc(it.assigneeName || 'Staff')}:</strong> ${esc(it.staffNote)}
-              </div>`
-            : ''
-        }
-
-        <div class="del-card-foot">
-          <div class="del-stage-stepper">
-            ${['assigned', 'sent', 'seen', 'working', 'done']
-              .map(
-                (stKey) => `
-              <button
-                type="button"
-                class="del-stage-pill ${curStage === stKey ? `active-${stKey}` : ''}"
-                data-act="set-del-stage"
-                data-id="${esc(it.id)}"
-                data-stage="${stKey}"
-                title="Set stage to ${stKey}"
-              >${stKey === 'assigned' ? 'Assigned' : stKey === 'sent' ? 'Sent' : stKey === 'seen' ? 'Seen' : stKey === 'working' ? 'Working' : 'Done'}</button>
-            `
-              )
-              .join('')}
-          </div>
-
-          <div style="display:flex;align-items:center;gap:4px">
-            <button type="button" class="mini-chip wa-btn" data-act="whatsapp" data-id="${esc(it.id)}" style="padding:3px 7px;font-size:10.5px">
-              📲 ${curStage === 'assigned' ? 'Send' : 'Nudge'}
-            </button>
-            <button type="button" class="mini-chip" data-act="open-workbench" data-id="${esc(it.id)}" style="padding:3px 7px;font-size:10.5px" title="Edit task & steps">✎</button>
-            <button type="button" class="mini-chip active" data-act="toggle-done" data-id="${esc(it.id)}" style="padding:3px 7px;font-size:10.5px;border-color:var(--emerald);color:var(--emerald)" title="Verify & Complete">✓ Verify</button>
-          </div>
-        </div>
+        <button type="button" class="pl-row-more" data-act="open-dl-menu" data-id="${id}" aria-haspopup="menu" aria-label="More actions for ${esc(it.title)}">${plIcon('more')}</button>
       </div>
     `;
+  }
+
+  function dlRowMenuHtml(it) {
+    const id = it.id;
+    const st = it.delegationStatus || 'assigned';
+    const parts = [];
+    if (it.completed) {
+      parts.push(plMenuItem({ icon: 'undo', label: 'Reopen', attrs: { 'data-act': 'toggle-done', 'data-id': id } }));
+    } else {
+      if (it.assigneeName) {
+        parts.push(plMenuItem({ icon: 'people', label: st === 'assigned' ? 'Share on WhatsApp' : 'Nudge on WhatsApp', hint: 'Preview', attrs: { 'data-act': st === 'assigned' ? 'dl-share' : 'dl-nudge', 'data-id': id }, external: true }));
+        parts.push(plMenuItem({ icon: 'link', label: 'Copy staff status link', attrs: { 'data-act': 'copy-link', 'data-id': id } }));
+      } else {
+        parts.push(plMenuItem({ icon: 'people', label: 'Pick an owner', attrs: { 'data-act': 'whatsapp', 'data-id': id } }));
+      }
+      parts.push('<div class="pl-menu-sep" role="separator"></div>');
+      const stages = [
+        ['assigned', 'Mark as not sent'],
+        ['sent', 'Mark as shared'],
+        ['seen', 'Mark as seen'],
+        ['working', 'Mark as working'],
+        ['blocked', 'Mark as blocked'],
+        ['done', 'Mark as staff reported done']
+      ];
+      for (const [k, label] of stages) {
+        parts.push(plMenuItem({ icon: 'right', label, attrs: { 'data-act': 'set-del-stage', 'data-id': id, 'data-stage': k }, disabled: st === k, current: st === k }));
+      }
+      parts.push('<div class="pl-menu-sep" role="separator"></div>');
+      parts.push(plMenuItem({ icon: 'verify', label: 'Verify and complete', attrs: { 'data-act': st === 'done' ? 'open-verify' : 'toggle-done', 'data-id': id } }));
+      parts.push(plMenuItem({ icon: 'move', label: 'Move', attrs: { 'data-act': 'open-move', 'data-id': id } }));
+    }
+    parts.push(plMenuItem({ icon: 'edit', label: 'Edit details', attrs: { 'data-act': 'open-workbench', 'data-id': id } }));
+    parts.push(plMenuItem({ icon: 'trash', label: 'Delete', danger: true, attrs: { 'data-act': 'delete', 'data-id': id } }));
+    return parts.join('');
+  }
+
+  function dlRosterPeople(delegated) {
+    const people = [...state.teamRoster];
+    for (const r of delegated) {
+      const nm = String(r.assigneeName || '').trim();
+      if (nm && !people.some((m) => m.name.toLowerCase() === nm.toLowerCase())) {
+        people.push({ id: `inferred_${nm.toLowerCase()}`, name: nm, role: 'Team Member', bu: r.buId || '', phone: '' });
+      }
+    }
+    return people;
   }
 
   function renderDelegatedView() {
@@ -8985,440 +9218,432 @@
     const now = Date.now();
     const delegated = state.reminders.filter(isDelegatedItem);
     const completedDelegated = state.reminders
-      .filter(
-        (r) =>
-          r &&
-          r.completed &&
-          !r.deleted &&
-          (r.isDelegated || r.assigneeName || r.category === 'people')
-      )
-      .sort(
-        (a, b) =>
-          Number(b.completedAt || b.updatedAt || b.createdAt || 0) -
-          Number(a.completedAt || a.updatedAt || a.createdAt || 0)
-      );
-    const viewMode = state.delegatedViewMode || 'pipeline';
+      .filter((r) => r && r.completed && !r.deleted && (r.isDelegated || r.assigneeName || r.category === 'people'))
+      .sort((a, b) => Number(b.completedAt || b.updatedAt || 0) - Number(a.completedAt || a.updatedAt || 0));
+    const valid = ['followups', 'pipeline', 'people', 'list', 'completed'];
+    const viewMode = valid.includes(state.delegatedViewMode) ? state.delegatedViewMode : 'followups';
+    state.delegatedViewMode = viewMode;
+    const buF = state.delegatedBuFilter || 'all';
+    const filtered = delegated.filter((r) => buF === 'all' || r.buId === buF);
+    const people = dlRosterPeople(delegated);
 
-    const filtered = delegated.filter((r) => {
-      if (state.delegatedBuFilter !== 'all' && r.buId !== state.delegatedBuFilter) return false;
-      if (state.delegatedStatusFilter === 'waiting') {
-        return !r.delegationStatus || r.delegationStatus === 'assigned' || r.delegationStatus === 'sent';
-      }
-      if (state.delegatedStatusFilter !== 'all' && r.delegationStatus !== state.delegatedStatusFilter) {
-        return false;
-      }
-      return true;
-    });
+    const toVerify = filtered.filter((r) => r.delegationStatus === 'done');
+    const blocked = filtered.filter((r) => r.delegationStatus === 'blocked');
+    const followUp = filtered.filter((r) => dlNeedsFollowUp(r, now));
+    const notSent = filtered.filter((r) => r.assigneeName && (!r.delegationStatus || r.delegationStatus === 'assigned'));
+    const unassigned = filtered.filter((r) => !r.assigneeName);
+    const placed = new Set([...toVerify, ...blocked, ...followUp, ...notSent, ...unassigned].map((r) => r.id));
+    const onTrack = filtered.filter((r) => !placed.has(r.id));
+    const needYou = toVerify.length + blocked.length + followUp.length;
 
-    // Collect all known team members (from roster + any active delegated tasks)
-    const rosterPeople = [...state.teamRoster];
-    for (const r of delegated) {
-      const nm = String(r.assigneeName || '').trim();
-      if (nm && !rosterPeople.some((m) => m.name.toLowerCase() === nm.toLowerCase())) {
-        rosterPeople.push({
-          id: `inferred_${nm.toLowerCase()}`,
-          name: nm,
-          role: 'Team Member',
-          bu: r.buId || 'holding',
-          phone: ''
-        });
-      }
-    }
+    const sec = (id, title, list, hint) =>
+      list.length
+        ? `<section class="pl-sec dl-sec" data-dl-section="${id}" aria-labelledby="dl-h-${id}">
+            <div class="pl-sec-head"><h2 id="dl-h-${id}">${esc(title)}</h2><span class="pl-sec-count tabular">${list.length}</span></div>
+            ${hint ? `<p class="pl-quiet">${esc(hint)}</p>` : ''}
+            <div class="pl-rows">${list.map((r) => dlRowHtml(r, now)).join('')}</div>
+          </section>`
+        : '';
 
-    const selectedStudioPerson = state.studioAssigneeName || state.draft.assigneeName || (rosterPeople[0]?.name || '');
-    const selectedStudioBu = state.studioAssigneeBu || state.draft.assigneeBu || (rosterPeople[0]?.bu || '');
-    const isDesktopStudio = typeof window !== 'undefined' && window.innerWidth >= 1040;
-    const isPhoneStudio = typeof window !== 'undefined' && window.innerWidth <= 680;
-    const showStudioExtras = !isPhoneStudio || Boolean(state.delStudioMoreOpen);
+    const tabs = [
+      ['followups', 'Follow-ups', needYou],
+      ['pipeline', 'Pipeline', filtered.length],
+      ['people', 'People', people.length],
+      ['list', 'Register', null],
+      ['completed', 'Verified', completedDelegated.length]
+    ];
+    const buOpts = getBusByFrequency()
+      .map((b) => {
+        const cnt = delegated.filter((r) => r.buId === b.id).length;
+        return cnt || buF === b.id ? `<option value="${b.id}"${buF === b.id ? ' selected' : ''}>${esc(b.short)} (${cnt})</option>` : '';
+      })
+      .join('');
 
-    const freqBus = getBusByFrequency();
-    const buSelectHtml = `
-      <select id="del-studio-bu" class="del-composer-select">
-        <option value="">Unit (Auto)</option>
-        ${freqBus.map(
-          (b) => `<option value="${b.id}" ${selectedStudioBu === b.id ? 'selected' : ''}>${esc(b.short)}</option>`
-        ).join('')}
-      </select>
-    `;
-    const priSelectHtml = `
-      <select id="del-studio-priority" class="del-composer-select">
-        <option value="p2">P2 · High</option>
-        <option value="p1">P1 · Critical</option>
-        <option value="p3">P3 · Normal</option>
-      </select>
-    `;
-    const waitSelectHtml = `
-      <select id="del-studio-wait" class="del-composer-select">
-        <option value="today">Today 18:00</option>
-        <option value="1d">+24h SLA</option>
-        <option value="tonight">Tonight 20:30</option>
-        <option value="2d">+48h SLA</option>
-        <option value="7d">In 7 Days</option>
-        <option value="park">No Timer</option>
-      </select>
-    `;
-
-    // Fast Delegation Composer Deck
-    const composerDeckHtml = `
-      <div class="del-command-deck">
-        <div class="del-deck-top">
-          <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap">
-            <span class="del-deck-title">Delegation Studio</span>
-            ${
-              !isPhoneStudio
-                ? `<span style="font-size:11px;color:var(--text-muted)">Assign a task &amp; dispatch a live status link via WhatsApp</span>`
-                : ''
-            }
-          </div>
-          <div style="display:flex;align-items:center;gap:6px">
-            <button type="button" class="mini-chip" id="btn-manage-roster">
-              👥 Roster (${state.teamRoster.length})
-            </button>
-            <button type="button" class="mini-chip" id="btn-quick-add-person">
-              + Person
-            </button>
-          </div>
+    const head = `
+      <div class="tk-head">
+        <div class="tk-head-copy">
+          <h1 class="pl-date-title tk-title">Delegation</h1>
+          <p class="tk-sub tabular">${needYou} need you · ${filtered.length - needYou} in progress</p>
         </div>
-
-        <div class="horiz-pill-strip" style="padding-bottom:2px">
-          <span style="font-size:11px;font-weight:700;color:var(--text-secondary);flex-shrink:0">To:</span>
-          ${
-            rosterPeople.length > 0
-              ? rosterPeople
-                  .map((m) => {
-                    const isSel = selectedStudioPerson.toLowerCase() === m.name.toLowerCase();
-                    const bMeta = BHFIRMS_BUS.find((b) => b.id === m.bu);
-                    return `
-                      <button
-                        type="button"
-                        class="mini-chip ${isSel ? 'active' : ''}"
-                        data-studio-pick-person="${esc(m.name)}"
-                        data-studio-pick-bu="${esc(m.bu || '')}"
-                      >
-                        👤 ${esc(m.name)}${bMeta ? ` · ${esc(bMeta.short)}` : ''}
-                      </button>
-                    `;
-                  })
-                  .join('')
-              : `<span style="font-size:11px;color:var(--text-muted)">Type a staff name below</span>`
-          }
-        </div>
-
-        <form id="del-studio-form" style="display:flex;flex-direction:column;gap:7px" autocomplete="off">
-          <div class="del-studio-main-grid">
-            <input
-              type="text"
-              id="del-studio-person"
-              class="del-composer-input"
-              value="${esc(selectedStudioPerson)}"
-              placeholder="Assignee"
-              required
-            >
-            <input
-              type="text"
-              id="del-studio-title"
-              class="del-composer-input"
-              placeholder="What needs to be delivered?"
-              required
-            >
-            ${isDesktopStudio ? `${buSelectHtml}${priSelectHtml}${waitSelectHtml}` : ''}
-          </div>
-
-          ${
-            isPhoneStudio
-              ? `
-            <button type="button" class="np-more-toggle" data-toggle-del-studio-more="1" style="padding:6px 10px">
-              <span>${showStudioExtras ? '▾ Hide SLA, Unit & Steps' : '+ SLA, Priority & Steps (Today 18:00 · P2)'}</span>
-              <span style="font-size:11px;color:var(--text-muted)">${showStudioExtras ? 'Less' : 'Customize'}</span>
-            </button>
-          `
-              : ''
-          }
-
-          <div style="display:${showStudioExtras ? 'flex' : 'none'};flex-direction:column;gap:6px">
-            ${
-              !isDesktopStudio
-                ? `<div class="del-studio-meta-grid">${buSelectHtml}${priSelectHtml}${waitSelectHtml}</div>`
-                : ''
-            }
-            <input
-              type="text"
-              id="del-studio-steps"
-              class="del-composer-input"
-              placeholder="Checklist steps (optional, separate with | e.g. Check invoice | Confirm payment)"
-            >
-          </div>
-
-          <div class="del-studio-btn-row">
-            <button type="submit" class="t-act-btn primary" data-studio-submit="assign" style="padding:7.5px 12px;display:inline-flex;align-items:center;gap:5px">
-              ✓ Assign &amp; Track
-            </button>
-            <button type="submit" class="t-act-btn wa" data-studio-submit="whatsapp" style="padding:7.5px 12px;display:inline-flex;align-items:center;gap:5px">
-              📲 ${isPhoneStudio ? 'WhatsApp' : 'Assign & WhatsApp'}
-            </button>
-          </div>
-        </form>
+        <button type="button" class="pl-btn primary" data-act="dl-assign">${plIcon('plus')}<span>Assign</span></button>
+      </div>
+      <div class="dl-tools">
+        <label class="sr-only" for="dl-bu-filter">Business unit</label>
+        <select id="dl-bu-filter" class="pl-input dl-bu-select"><option value="all"${buF === 'all' ? ' selected' : ''}>All units (${delegated.length})</option>${buOpts}</select>
+        <button type="button" class="pl-btn secondary sm" id="btn-manage-roster">${plIcon('people')}<span>Roster</span><span class="tabular">${state.teamRoster.length}</span></button>
+        <button type="button" class="pl-btn ghost sm" id="btn-quick-add-person">${plIcon('plus')}<span>Person</span></button>
+      </div>
+      <div class="pl-tabs dl-tabs" role="tablist" aria-label="Delegation views">
+        ${tabs
+          .map(
+            ([id, label, n]) =>
+              `<button type="button" role="tab" class="planning-mode-btn${viewMode === id ? ' active' : ''}" id="dl-tab-${id}" data-del-view-mode="${id}" aria-selected="${viewMode === id}" tabindex="${viewMode === id ? 0 : -1}">${label}${n !== null ? `<span class="pl-tab-n tabular">${n}</span>` : ''}</button>`
+          )
+          .join('')}
       </div>
     `;
 
-    const toolbarHtml = `
-      <div class="planning-toolbar">
-        <div class="planning-mode-seg" role="tablist">
-          <button type="button" class="planning-mode-btn ${viewMode === 'pipeline' ? 'active' : ''}" data-del-view-mode="pipeline">
-            4-Stage Pipeline (${filtered.length})
-          </button>
-          <button type="button" class="planning-mode-btn ${viewMode === 'people' ? 'active' : ''}" data-del-view-mode="people">
-            By Person &amp; Digest (${rosterPeople.length})
-          </button>
-          <button type="button" class="planning-mode-btn ${viewMode === 'list' ? 'active' : ''}" data-del-view-mode="list">
-            Full Register
-          </button>
-          <button type="button" class="planning-mode-btn ${viewMode === 'completed' ? 'active' : ''}" data-del-view-mode="completed">
-            ✓ Completed (${completedDelegated.length})
-          </button>
-        </div>
-
-        <div class="horiz-pill-strip">
-          <button type="button" class="filter-pill ${state.delegatedBuFilter === 'all' ? 'active' : ''}" data-del-bu="all">
-            All BUs (${delegated.length})
-          </button>
-          ${freqBus
-            .map((b) => {
-              const cnt = delegated.filter((r) => r.buId === b.id).length;
-              if (cnt === 0 && state.delegatedBuFilter !== b.id) return '';
+    let body = '';
+    if (viewMode === 'followups') {
+      body =
+        sec('verify', 'Staff reported done: verify', toVerify, 'Staff marked these done. They complete only when you verify.') +
+        sec('blocked', 'Blocked', blocked, '') +
+        sec('followup', 'Follow up now', followUp, 'Past the promised time, or no update for a day.') +
+        sec('notsent', 'Not sent yet', notSent, 'Tracked here only. Share opens a preview before WhatsApp.') +
+        sec('unassigned', 'Unassigned', unassigned, 'Pick an owner to start tracking.') +
+        sec('ontrack', 'On track', onTrack, '');
+      if (!body) body = '<div class="pl-empty"><h2>No assignments</h2><p>Use Assign to hand a deliverable to someone and track it here.</p></div>';
+    } else if (viewMode === 'pipeline') {
+      const stages = [
+        ['notsent', 'Not sent', filtered.filter((r) => !r.delegationStatus || r.delegationStatus === 'assigned')],
+        ['sent', 'Shared, awaiting seen', filtered.filter((r) => r.delegationStatus === 'sent')],
+        ['working', 'Seen and working', filtered.filter((r) => ['seen', 'working', 'blocked'].includes(r.delegationStatus))],
+        ['done', 'Staff reported done', filtered.filter((r) => r.delegationStatus === 'done')]
+      ];
+      body = `<div class="dl-pipeline">${stages
+        .map(
+          ([id, title, list]) => `
+          <section class="pl-sec dl-stage-col" data-dl-section="${id}" aria-labelledby="dl-p-${id}">
+            <div class="pl-sec-head"><h2 id="dl-p-${id}">${esc(title)}</h2><span class="pl-sec-count tabular">${list.length}</span></div>
+            ${list.length ? `<div class="pl-rows">${list.map((r) => dlRowHtml(r, now)).join('')}</div>` : '<p class="pl-quiet">Nothing here.</p>'}
+          </section>`
+        )
+        .join('')}</div>`;
+    } else if (viewMode === 'people') {
+      body = people.length
+        ? people
+            .map((m) => {
+              const items = filtered.filter((r) => String(r.assigneeName || '').toLowerCase() === m.name.toLowerCase());
+              const verifyN = items.filter((r) => r.delegationStatus === 'done').length;
+              const bu = BHFIRMS_BUS.find((b) => b.id === m.bu);
               return `
-                <button type="button" class="filter-pill ${state.delegatedBuFilter === b.id ? 'active' : ''}" data-del-bu="${b.id}">
-                  ${esc(b.short)} (${cnt})
-                </button>
+                <section class="dl-person" data-person="${esc(m.name)}" aria-label="${esc(m.name)}">
+                  <div class="dl-person-head">
+                    <span class="dl-avatar" aria-hidden="true">${esc(String(m.name || '?').trim().charAt(0).toUpperCase())}</span>
+                    <div class="dl-person-copy">
+                      <strong>${esc(m.name)}</strong>
+                      <span>${esc([bu ? bu.short : '', m.role || '', m.phone ? m.phone : 'No WhatsApp number'].filter(Boolean).join(' · '))}</span>
+                      <span class="tabular">${items.length} active${verifyN ? ` · ${verifyN} to verify` : ''}</span>
+                    </div>
+                    ${items.length ? `<button type="button" class="pl-btn secondary sm" data-act="person-digest" data-person="${esc(m.name)}">Digest<span class="tabular">${items.length}</span></button>` : ''}
+                  </div>
+                  ${items.length ? `<div class="pl-rows">${items.map((r) => dlRowHtml(r, now)).join('')}</div>` : ''}
+                  <form class="pl-inline-form" data-inline-person-form="${esc(m.name)}" data-inline-person-bu="${esc(m.bu || '')}">
+                    <label class="sr-only" for="dl-assign-${esc(m.id)}">New assignment for ${esc(m.name)}</label>
+                    <input type="text" class="pl-inline-input" id="dl-assign-${esc(m.id)}" placeholder="Assign something to ${esc(m.name)}" required>
+                    <button type="submit" class="pl-btn primary sm">Assign</button>
+                  </form>
+                </section>
               `;
             })
-            .join('')}
-        </div>
-      </div>
-    `;
-
-    // VIEW 4: COMPLETED DELEGATIONS
-    if (viewMode === 'completed') {
-      root.innerHTML = `
-        ${composerDeckHtml}
-        ${toolbarHtml}
-        <div class="ticker-list">
-          ${
-            completedDelegated.length
-              ? completedDelegated.map((it) => renderTickerRowHtml(it, now)).join('')
-              : `<div style="padding:28px;text-align:center;color:var(--text-muted)">No completed delegated tasks yet.</div>`
-          }
-        </div>
-      `;
-      return;
-    }
-
-    // VIEW 1: 4-STAGE ACCOUNTABILITY PIPELINE
-    if (viewMode === 'pipeline') {
-      const stages = [
-        {
-          id: 'assigned',
-          title: '1. Assigned · To Dispatch',
-          sub: 'Ready to send via WhatsApp',
-          accent: 'var(--text-muted)',
-          items: filtered.filter((r) => !r.delegationStatus || r.delegationStatus === 'assigned')
-        },
-        {
-          id: 'sent',
-          title: '2. Dispatched · Awaiting Seen',
-          sub: 'Link sent, waiting for staff open',
-          accent: 'var(--brass)',
-          items: filtered.filter((r) => r.delegationStatus === 'sent')
-        },
-        {
-          id: 'working',
-          title: '3. Seen & In Progress',
-          sub: 'Staff acknowledged or working',
-          accent: 'var(--steel)',
-          items: filtered.filter(
-            (r) =>
-              r.delegationStatus === 'seen' ||
-              r.delegationStatus === 'working' ||
-              r.delegationStatus === 'blocked'
-          )
-        },
-        {
-          id: 'done',
-          title: '4. Staff Completed · Verify',
-          sub: 'Ready for your sign-off',
-          accent: 'var(--emerald)',
-          items: filtered.filter((r) => r.delegationStatus === 'done')
-        }
-      ];
-
-      const visibleStages = stages.filter((st) => st.items.length > 0);
-      const colsHtml = visibleStages.length
-        ? visibleStages
+            .join('')
+        : '<div class="pl-empty"><h2>No people yet</h2><p>Add someone with Person, or assign to a new name.</p></div>';
+    } else if (viewMode === 'list') {
+      const byPerson = new Map();
+      for (const r of filtered) {
+        const who = r.assigneeName || 'Unassigned';
+        if (!byPerson.has(who)) byPerson.set(who, []);
+        byPerson.get(who).push(r);
+      }
+      body = byPerson.size
+        ? Array.from(byPerson.entries())
             .map(
-              (st) => `
-            <div class="del-stage-col">
-              <div class="del-stage-head">
-                <div>
-                  <div class="del-stage-title">${esc(st.title)}</div>
-                  <div style="font-size:10px;color:var(--text-muted)">${esc(st.sub)}</div>
-                </div>
-                <span class="bento-count active tabular">${st.items.length}</span>
-              </div>
-              <div class="del-stage-body">
-                ${st.items.map((it) => renderDelegatedCardHtml(it, now)).join('')}
-              </div>
-            </div>
-          `
+              ([who, items]) => `
+            <section class="pl-sec" data-dl-section="register" aria-label="${esc(who)}">
+              <div class="pl-sec-head"><h2>${esc(who)} <span class="pl-sec-count tabular">${items.length}</span></h2>
+                ${who !== 'Unassigned' ? `<button type="button" class="pl-btn ghost sm" data-act="person-digest" data-person="${esc(who)}">Digest</button>` : ''}</div>
+              <div class="pl-rows">${items.map((r) => dlRowHtml(r, now)).join('')}</div>
+            </section>`
             )
             .join('')
-        : `<div class="del-stage-col" style="padding:24px 16px;align-items:center;text-align:center;gap:6px">
-            <div style="font-size:13px;font-weight:600;color:var(--text-secondary)">No active delegated tasks right now</div>
-            <div style="font-size:11.5px;color:var(--text-muted)">Assign a task above to track its 4-stage WhatsApp progress.</div>
-          </div>`;
+        : '<div class="pl-empty"><h2>No assignments in this unit</h2><p>Choose All units or assign something new.</p></div>';
+    } else {
+      body = completedDelegated.length
+        ? `<section class="pl-sec" data-dl-section="verified"><div class="pl-rows">${completedDelegated.map((r) => dlRowHtml(r, now)).join('')}</div></section>`
+        : '<div class="pl-empty"><h2>Nothing verified yet</h2><p>Assignments you verify move here.</p></div>';
+    }
 
-      root.innerHTML = `
-        ${composerDeckHtml}
-        ${toolbarHtml}
-        <div class="del-pipeline-grid" data-tile-count="${Math.max(1, visibleStages.length)}">
-          ${colsHtml}
+    root.innerHTML = `${head}<div class="dl-body" id="dl-body" role="tabpanel" aria-labelledby="dl-tab-${viewMode}">${body}</div>`;
+    root.setAttribute('data-count-verify', String(toVerify.length));
+    root.setAttribute('data-count-followup', String(followUp.length + blocked.length));
+    root.setAttribute('data-count-notsent', String(notSent.length));
+    root.setAttribute('data-count-unassigned', String(unassigned.length));
+  }
+
+  function dlAssignSummary() {
+    const person = document.getElementById('del-studio-person')?.value?.trim() || '';
+    const pri = document.getElementById('del-studio-priority')?.value || 'p2';
+    const wait = document.getElementById('del-studio-wait')?.value || 'today';
+    const bu = document.getElementById('del-studio-bu')?.value || '';
+    const due = { today: 'Due today 18:00', '1d': 'Due in 24 hours', tonight: 'Due tonight 20:30', '2d': 'Due in 48 hours', '7d': 'Due in 7 days', park: 'No due time' }[wait] || '';
+    const priL = { p1: 'Critical', p2: 'High', p3: 'Normal' }[pri] || '';
+    const buL = BHFIRMS_BUS.find((b) => b.id === bu)?.short || '';
+    const el = document.getElementById('dl-assign-summary');
+    if (el) el.textContent = [person ? `For ${person}` : 'Pick a person', due, `${priL} priority`, buL].filter(Boolean).join(' · ');
+  }
+
+  function dlOpenAssignSheet(prefill = {}) {
+    const people = dlRosterPeople(state.reminders.filter(isDelegatedItem));
+    const freqBus = getBusByFrequency();
+    const body = `
+      <form id="del-studio-form" class="dl-assign-form" autocomplete="off">
+        <div class="pl-field">
+          <label for="del-studio-person">Person</label>
+          <input type="text" id="del-studio-person" class="pl-input" list="dl-people-list" value="${esc(prefill.person || '')}" placeholder="Name" required>
+          <datalist id="dl-people-list">${people.map((m) => `<option value="${esc(m.name)}"></option>`).join('')}</datalist>
+          ${
+            people.length
+              ? `<div class="pl-quick">${people
+                  .slice(0, 8)
+                  .map((m) => `<button type="button" class="pl-chip" data-studio-pick-person="${esc(m.name)}" data-studio-pick-bu="${esc(m.bu || '')}">${esc(m.name)}</button>`)
+                  .join('')}</div>`
+              : ''
+          }
         </div>
-      `;
+        <div class="pl-field">
+          <label for="del-studio-title">Deliverable</label>
+          <input type="text" id="del-studio-title" class="pl-input" value="${esc(prefill.title || '')}" placeholder="What needs to be delivered?" required>
+        </div>
+        <p class="pl-summary" id="dl-assign-summary" aria-live="polite"></p>
+        <details class="dl-more">
+          <summary>More options: due time, priority, unit and steps</summary>
+          <div class="dl-more-grid">
+            <div class="pl-field"><label for="del-studio-wait">Due</label>
+              <select id="del-studio-wait" class="pl-input">
+                <option value="today">Today 18:00</option><option value="1d">In 24 hours</option><option value="tonight">Tonight 20:30</option>
+                <option value="2d">In 48 hours</option><option value="7d">In 7 days</option><option value="park">No due time</option>
+              </select></div>
+            <div class="pl-field"><label for="del-studio-priority">Priority</label>
+              <select id="del-studio-priority" class="pl-input"><option value="p2">High</option><option value="p1">Critical</option><option value="p3">Normal</option></select></div>
+            <div class="pl-field"><label for="del-studio-bu">Unit</label>
+              <select id="del-studio-bu" class="pl-input"><option value="">Automatic</option>${freqBus.map((b) => `<option value="${b.id}"${prefill.bu === b.id ? ' selected' : ''}>${esc(b.short)}</option>`).join('')}</select></div>
+            <div class="pl-field"><label for="del-studio-steps">Steps</label>
+              <input type="text" id="del-studio-steps" class="pl-input" placeholder="Separate steps with |"></div>
+          </div>
+        </details>
+        <div class="pl-sheet-foot">
+          <p class="pl-summary">Assigning only tracks it here. WhatsApp opens after you check a preview.</p>
+          <div class="pl-foot-row">
+            <button type="submit" class="pl-btn secondary" data-studio-submit="assign">Assign and track</button>
+            <button type="submit" class="pl-btn primary" data-studio-submit="whatsapp">Assign, then preview WhatsApp</button>
+          </div>
+        </div>
+      </form>
+    `;
+    plOpenSheet('assign', 'Assign', body, { focus: prefill.person ? '#del-studio-title' : '#del-studio-person' });
+    dlAssignSummary();
+  }
+
+  function dlOpenSharePreview(remId, isNudge = false) {
+    const item = state.reminders.find((r) => r.id === remId);
+    if (!item) return;
+    if (!item.assigneeName) {
+      openTeamRosterSheet({ pickForDraft: false, existingTaskId: item.id, showAddForm: state.teamRoster.length === 0 });
       return;
     }
-
-    // VIEW 2: TEAM WORKLOAD & CONSOLIDATED DIGEST MATRIX
-    if (viewMode === 'people') {
-      const peopleCardsHtml = rosterPeople.length
-        ? rosterPeople
-            .map((m) => {
-              const pItems = filtered.filter(
-                (r) => String(r.assigneeName || '').toLowerCase() === m.name.toLowerCase()
-              );
-              const waitingCnt = pItems.filter(
-                (r) => !r.delegationStatus || r.delegationStatus === 'assigned' || r.delegationStatus === 'sent'
-              ).length;
-              const workingCnt = pItems.filter(
-                (r) => r.delegationStatus === 'seen' || r.delegationStatus === 'working'
-              ).length;
-              const verifyCnt = pItems.filter((r) => r.delegationStatus === 'done').length;
-              const buMeta = BHFIRMS_BUS.find((b) => b.id === m.bu);
-              const initial = String(m.name || '?')
-                .trim()
-                .charAt(0)
-                .toUpperCase();
-
-              return `
-                <div class="person-workload-card">
-                  <div class="person-workload-head">
-                    <div style="display:flex;align-items:center;gap:9px">
-                      <div class="delegate-member-avatar">${esc(initial)}</div>
-                      <div>
-                        <div style="font-size:13.5px;font-weight:800;color:var(--text-primary)">${esc(m.name)}</div>
-                        <div style="font-size:11px;color:var(--text-muted)">
-                          ${buMeta ? esc(buMeta.short) : 'BHFIRMS'}${m.role ? ` · ${esc(m.role)}` : ''}${
-                            m.phone ? ` · 📱 ${esc(m.phone)}` : ''
-                          }
-                        </div>
-                      </div>
-                    </div>
-                    <div style="display:flex;align-items:center;gap:5px">
-                      ${
-                        pItems.length > 0
-                          ? `<button type="button" class="mini-chip wa-btn" data-act="person-digest" data-person="${esc(m.name)}" title="Send 1 consolidated WhatsApp message with all ${pItems.length} active tasks">
-                              📲 Digest (${pItems.length})
-                            </button>`
-                          : ''
-                      }
-                    </div>
-                  </div>
-
-                  <div class="person-workload-kpis">
-                    <div class="person-kpi-cell">
-                      <div class="person-kpi-num tabular">${pItems.length}</div>
-                      <div class="person-kpi-lbl">Active</div>
-                    </div>
-                    <div class="person-kpi-cell">
-                      <div class="person-kpi-num tabular" style="color:var(--brass-bright)">${waitingCnt}</div>
-                      <div class="person-kpi-lbl">Awaiting</div>
-                    </div>
-                    <div class="person-kpi-cell">
-                      <div class="person-kpi-num tabular" style="color:var(--steel)">${workingCnt}</div>
-                      <div class="person-kpi-lbl">Working</div>
-                    </div>
-                    <div class="person-kpi-cell">
-                      <div class="person-kpi-num tabular" style="color:var(--emerald)">${verifyCnt}</div>
-                      <div class="person-kpi-lbl">To Verify</div>
-                    </div>
-                  </div>
-
-                  <form class="bento-inline-form" data-inline-person-form="${esc(m.name)}" data-inline-person-bu="${esc(m.bu || '')}" style="padding:6px 10px;border-top:none;border-bottom:1px solid var(--border-subtle)">
-                    <input type="text" class="bento-inline-input" placeholder="+ Assign task to ${esc(m.name)}…" required>
-                    <button type="submit" class="bento-inline-btn">+ Assign</button>
-                  </form>
-
-                  <div style="padding:8px;display:flex;flex-direction:column;gap:6px;max-height:260px;overflow-y:auto">
-                    ${
-                      pItems.length
-                        ? pItems.map((it) => renderDelegatedCardHtml(it, now)).join('')
-                        : `<div style="padding:14px;text-align:center;color:var(--text-muted);font-size:11.5px">No active tasks assigned to ${esc(m.name)}</div>`
-                    }
-                  </div>
-                </div>
-              `;
-            })
-            .join('')
-        : `<div style="padding:28px;text-align:center;color:var(--text-muted)">Add your first team member using the studio above or tap <strong>👥 Team Roster</strong>.</div>`;
-
-      root.innerHTML = `
-        ${composerDeckHtml}
-        ${toolbarHtml}
-        <div class="people-matrix-grid">
-          ${peopleCardsHtml}
+    const share = buildDelegationShare(item, isNudge);
+    state.dlShare = { id: item.id, nudge: Boolean(isNudge), opened: false, prev: null };
+    const body = `
+      <dl class="pl-evidence">
+        <div><dt>To</dt><dd>@${esc(item.assigneeName)}</dd></div>
+        <div><dt>WhatsApp number</dt><dd class="tabular">${share.phone ? esc(share.member?.phone || share.phone) : 'None saved'}</dd></div>
+      </dl>
+      ${
+        share.phone
+          ? ''
+          : `<div class="pl-field dl-phone-field">
+              <label for="dl-share-phone">Add ${esc(item.assigneeName)}'s WhatsApp number</label>
+              <div class="pl-foot-row"><input type="tel" id="dl-share-phone" class="pl-input" placeholder="+961 3 123 456" inputmode="tel"><button type="button" class="pl-btn secondary" data-act="share-save-phone" data-id="${esc(item.id)}">Save number</button></div>
+              <p class="pl-quiet">Without a number, WhatsApp asks you to choose the contact.</p>
+            </div>`
+      }
+      <div class="pl-field"><span class="pl-field-label">Message</span><pre class="dl-msg">${esc(share.msg)}</pre></div>
+      <div class="pl-field"><span class="pl-field-label">Staff status link</span><code class="dl-link">${esc(share.link)}</code></div>
+      <div class="pl-sheet-foot" id="dl-share-foot">
+        <p class="pl-summary">Opening WhatsApp does not confirm delivery. The stage shows "Shared, not seen" until ${esc(item.assigneeName)} opens the link.</p>
+        <button type="button" class="pl-btn primary block" data-act="share-confirm" data-id="${esc(item.id)}">${share.phone ? 'Open WhatsApp' : 'Open WhatsApp and choose the contact'}</button>
+        <div class="pl-foot-row">
+          <button type="button" class="pl-btn secondary" data-act="sheet-cancel">Cancel</button>
+          <button type="button" class="pl-btn secondary" data-act="copy-link" data-id="${esc(item.id)}">Copy link instead</button>
         </div>
-      `;
-      return;
-    }
-
-    // VIEW 3: FULL DELEGATION REGISTER
-    const byPerson = new Map();
-    for (const r of filtered) {
-      const inferred =
-        r.assigneeName ||
-        (r.subTag ? r.subTag.replace(/^👤\s*/, '').trim() : '') ||
-        extractSmartContext(r.title).assigneeName ||
-        'General Follow-Up';
-      if (!byPerson.has(inferred)) byPerson.set(inferred, []);
-      byPerson.get(inferred).push(r);
-    }
-
-    root.innerHTML = `
-      ${composerDeckHtml}
-      ${toolbarHtml}
-      <div class="ticker-list">
-        ${
-          byPerson.size
-            ? Array.from(byPerson.entries())
-                .map(([person, items]) => {
-                  const member = state.teamRoster.find(
-                    (m) => m.name.toLowerCase() === person.toLowerCase()
-                  );
-                  const buMeta = BHFIRMS_BUS.find((b) => b.id === member?.bu);
-                  return `
-                  <div class="ticker-group-header">
-                    <span>👤 ${esc(person)} ${buMeta ? `· ${esc(buMeta.short)}` : ''} ${member?.role ? `(${esc(member.role)})` : ''}</span>
-                    <div style="display:flex;align-items:center;gap:6px">
-                      <button type="button" class="mini-chip wa-btn" data-act="person-digest" data-person="${esc(person)}" style="padding:2px 7px;font-size:10px">📲 Send Digest (${items.length})</button>
-                      <span>${items.length} task${items.length === 1 ? '' : 's'}</span>
-                    </div>
-                  </div>
-                  ${items.map((it) => renderTickerRowHtml(it, now)).join('')}
-                `;
-                })
-                .join('')
-            : `<div style="padding:28px;text-align:center;color:var(--text-muted)">No delegated tasks in this filter yet. Use the <strong>Executive Delegation Studio</strong> above to assign and track a task.</div>`
-        }
       </div>
     `;
+    plOpenSheet('share', isNudge ? 'Nudge on WhatsApp' : 'Share on WhatsApp', body, {
+      sub: esc(item.title),
+      focus: share.phone ? '[data-act="share-confirm"]' : '#dl-share-phone'
+    });
+  }
+
+  function dlShareConfirm(id) {
+    const s = state.dlShare;
+    if (!s || s.id !== id || s.opened) return;
+    s.opened = true;
+    s.prev = performWhatsAppShare(id, s.nudge);
+    const item = state.reminders.find((r) => r.id === id);
+    const foot = document.getElementById('dl-share-foot');
+    if (foot) {
+      foot.innerHTML = `
+        <p class="pl-summary" role="status">WhatsApp opened for ${esc(item?.assigneeName || 'staff')}. If you did not send the message, keep it as not sent.</p>
+        <button type="button" class="pl-btn primary block" data-act="sheet-cancel">Done</button>
+        <div class="pl-foot-row">
+          <button type="button" class="pl-btn secondary" data-act="share-undo" data-id="${esc(id)}">I did not send it</button>
+          <button type="button" class="pl-btn secondary" data-act="share-retry" data-id="${esc(id)}">Open WhatsApp again</button>
+        </div>
+      `;
+      foot.querySelector('[data-act="sheet-cancel"]')?.focus({ preventScroll: true });
+    }
+  }
+
+  function dlRestorePrev(prevList) {
+    const now = Date.now();
+    for (const p of prevList || []) {
+      const it = state.reminders.find((r) => r.id === p.id);
+      if (!it) continue;
+      it.delegationStatus = p.delegationStatus;
+      it.ownerStatusAt = p.ownerStatusAt;
+      it.updatedAt = now;
+    }
+    saveLocalState();
+    renderAll();
+    syncAll().catch(() => {});
+  }
+
+  function dlOpenDigestPreview(personName) {
+    const d = buildDigestShare(personName);
+    if (!d) return;
+    if (!d.items.length) {
+      showToast(`No active assignments for ${d.targetName}`);
+      return;
+    }
+    state.dlDigest = { person: d.targetName, opened: false, prev: null };
+    const body = `
+      <dl class="pl-evidence">
+        <div><dt>To</dt><dd>@${esc(d.targetName)}</dd></div>
+        <div><dt>WhatsApp number</dt><dd class="tabular">${d.phone ? esc(d.member?.phone || d.phone) : 'None saved; WhatsApp asks for the contact'}</dd></div>
+        <div><dt>Assignments</dt><dd class="tabular">${d.items.length}</dd></div>
+      </dl>
+      <div class="pl-field"><span class="pl-field-label">Message</span><pre class="dl-msg">${esc(d.msg)}</pre></div>
+      <div class="pl-sheet-foot" id="dl-digest-foot">
+        <p class="pl-summary">Opening WhatsApp marks unsent items as shared. It does not confirm delivery.</p>
+        <div class="pl-foot-row">
+          <button type="button" class="pl-btn secondary" data-act="sheet-cancel">Cancel</button>
+          <button type="button" class="pl-btn primary" data-act="digest-confirm">Open WhatsApp</button>
+        </div>
+      </div>
+    `;
+    plOpenSheet('share', `Digest for ${esc(d.targetName)}`, body, { focus: '[data-act="digest-confirm"]' });
+  }
+
+  // Wave 3 actions (Tasks, Delegation, sharing). Returns true when handled.
+  function w3HandleAct(act, btn) {
+    const id = btn.getAttribute('data-id') || '';
+    switch (act) {
+      case 'tk-open-filters':
+        tkOpenFilterSheet();
+        return true;
+      case 'tk-clear-filter': {
+        const k = btn.getAttribute('data-key');
+        if (k && state.tkFilters) state.tkFilters[k] = '';
+        renderTasksView();
+        document.querySelector('#view-tasks [data-act="tk-open-filters"]')?.focus({ preventScroll: true });
+        return true;
+      }
+      case 'tk-clear-filters':
+        state.tkFilters = { cat: '', unit: '', pri: '', recur: '', date: '' };
+        state.tkQuery = '';
+        closeActiveSheet({ restoreFocus: false });
+        renderTasksView();
+        document.querySelector('#view-tasks [data-act="tk-open-filters"]')?.focus({ preventScroll: true });
+        return true;
+      case 'tk-open-done':
+        state.activeTab = 'planning';
+        state.planningMode = 'completed';
+        state.plDoneQuery = state.tkQuery || '';
+        renderAll();
+        document.getElementById('pl-tab-completed')?.focus({ preventScroll: true });
+        return true;
+      case 'dl-assign':
+        dlOpenAssignSheet();
+        return true;
+      case 'dl-share':
+        dlOpenSharePreview(id, false);
+        return true;
+      case 'dl-nudge':
+        dlOpenSharePreview(id, true);
+        return true;
+      case 'share-confirm':
+        dlShareConfirm(id);
+        return true;
+      case 'share-retry': {
+        const it = state.reminders.find((r) => r.id === id);
+        if (it) window.open(buildDelegationShare(it, Boolean(state.dlShare?.nudge)).waUrl, '_blank', 'noopener');
+        return true;
+      }
+      case 'share-undo':
+        if (state.dlShare?.prev) dlRestorePrev([state.dlShare.prev]);
+        closeActiveSheet();
+        showToast('Kept as not sent');
+        return true;
+      case 'share-save-phone': {
+        const it = state.reminders.find((r) => r.id === id);
+        const raw = document.getElementById('dl-share-phone')?.value?.trim() || '';
+        if (!it || raw.replace(/[^0-9]/g, '').length < 7) {
+          showToast('Enter a WhatsApp number with country code');
+          document.getElementById('dl-share-phone')?.focus({ preventScroll: true });
+          return true;
+        }
+        let mem = findRosterMemberFor(it);
+        if (!mem) {
+          mem = { id: `tm_${Date.now().toString(36)}`, name: it.assigneeName, role: 'Team Member', bu: it.buId || 'holding', phone: '' };
+          state.teamRoster.push(mem);
+        }
+        mem.phone = raw;
+        saveLocalState();
+        syncAll().catch(() => {});
+        dlOpenSharePreview(it.id, Boolean(state.dlShare?.nudge));
+        showToast(`Saved ${it.assigneeName}'s number`);
+        return true;
+      }
+      case 'digest-confirm': {
+        const dg = state.dlDigest;
+        if (!dg || dg.opened) return true;
+        dg.opened = true;
+        dg.prev = performDigestShare(dg.person);
+        const foot = document.getElementById('dl-digest-foot');
+        if (foot) {
+          foot.innerHTML = `
+            <p class="pl-summary" role="status">WhatsApp opened for ${esc(dg.person)}. If you did not send it, keep the items as they were.</p>
+            <div class="pl-foot-row">
+              <button type="button" class="pl-btn secondary" data-act="digest-undo">I did not send it</button>
+              <button type="button" class="pl-btn primary" data-act="sheet-cancel">Done</button>
+            </div>
+          `;
+          foot.querySelector('[data-act="sheet-cancel"]')?.focus({ preventScroll: true });
+        }
+        return true;
+      }
+      case 'digest-undo':
+        if (state.dlDigest?.prev) dlRestorePrev(state.dlDigest.prev);
+        closeActiveSheet();
+        showToast('Kept as before');
+        return true;
+      case 'open-dl-menu': {
+        const it = state.reminders.find((r) => r.id === id);
+        if (!it) return true;
+        if (plMenuOpener === btn) plCloseMenu(true);
+        else plOpenMenu(btn, it.title, dlRowMenuHtml(it));
+        return true;
+      }
+      case 'wb-complete': {
+        const it = state.reminders.find((r) => r.id === id);
+        if (!it) return true;
+        closeActiveSheet({ restoreFocus: false });
+        plToggleDone(it);
+        return true;
+      }
+      default:
+        return false;
+    }
   }
 
   /* ============================================================================
@@ -9875,7 +10100,7 @@
     if (sendWhatsApp) {
       dispatchWhatsAppDelegation(item.id);
     } else {
-      showToast(`Assigned to 👤 ${mem.name}`);
+      showToast(`Assigned to ${mem.name}. Not sent yet.`);
     }
     return true;
   }
@@ -10832,6 +11057,24 @@
     renderAll();
   }
 
+  // Plain status at the top of plan details: why it waits, when it unlocks, or that it needs review.
+  function wbStatusHtml(item) {
+    const now = Date.now();
+    if (item.completed) return `<p class="wb-status tone-ready" role="status">Done ${esc(plDayWord(epochToIsoLocal(item.completedAt || item.updatedAt || now)))}${item.delegationStatus === 'verified' ? ', verified by you' : ''}.</p>`;
+    if (isReadyNowItem(item, now)) {
+      return `<p class="wb-status tone-ready" role="status">${item.delegationStatus === 'done' ? `${esc(item.assigneeName || 'Staff')} reported this done. It completes only when you review and verify it.` : 'Ready to verify: the wait is over. Review the evidence, then verify.'}</p>`;
+    }
+    const t = Number(item.matureAt || item.dueAt || 0);
+    if (isHoldOrTimerRecord(item) && t > now) {
+      return `<p class="wb-status tone-hold" role="status">${esc(tkWaitWhy(item, now))}. Becomes actionable ${esc(plUnlockText(t))}.</p>`;
+    }
+    if (isDelegatedItem(item) && item.assigneeName) {
+      const st = dlStage(item, now);
+      return `<p class="wb-status tone-${st.tone}" role="status">@${esc(item.assigneeName)}: ${esc(st.label)}. Updated ${esc(dlRelTime(dlLastUpdateAt(item), now))}.</p>`;
+    }
+    return '';
+  }
+
   function renderWorkbenchStepsHtml() {
     const steps = state.wbDraft?.checklist || [];
     const done = steps.filter((s) => s.done).length;
@@ -10918,41 +11161,43 @@
     body.innerHTML = `
       <form id="workbench-save-form" class="np-form" autocomplete="off">
         <input type="hidden" id="wb-task-id" value="${esc(item.id)}">
+        ${wbStatusHtml(item)}
 
         <div class="np-section">
-          <label class="np-label" for="wb-title">Plan Title</label>
+          <label class="np-label" for="wb-title">Title</label>
           <input type="text" id="wb-title" class="np-title-input" value="${esc(item.title)}" required>
         </div>
 
         <div class="np-datetime-2col">
           <div class="np-field-wrap">
-            <label class="np-sublabel" for="wb-plan-date">Planned Date</label>
+            <label class="np-sublabel" for="wb-plan-date">Date</label>
             <input type="date" id="wb-plan-date" class="np-input" value="${esc(planDateVal)}">
           </div>
 
           <div class="np-field-wrap">
-            <label class="np-sublabel" for="wb-horizon">Timeline Bucket</label>
+            <label class="np-sublabel" for="wb-horizon">When</label>
             <select id="wb-horizon" class="np-input">
               <option value="today" ${(item.horizon || 'today') === 'today' ? 'selected' : ''}>Today</option>
               <option value="tomorrow" ${item.horizon === 'tomorrow' ? 'selected' : ''}>Tomorrow</option>
-              <option value="week" ${item.horizon === 'week' ? 'selected' : ''}>This Week &amp; Holds</option>
-              <option value="backlog" ${item.horizon === 'backlog' ? 'selected' : ''}>Someday / Ideas</option>
+              <option value="week" ${item.horizon === 'week' ? 'selected' : ''}>This week</option>
+              <option value="backlog" ${item.horizon === 'backlog' ? 'selected' : ''}>Someday</option>
             </select>
           </div>
         </div>
 
-        <div id="wb-time-container">
+        <span class="np-sublabel" id="wb-time-label">Alert time ${hasWbTime ? '' : '<span class="wb-off">(none: no alert will ring)</span>'}</span>
+        <div id="wb-time-container" role="group" aria-labelledby="wb-time-label">
           ${
             hasWbTime
               ? `
             <div class="np-time-active-row">
               <input type="time" id="wb-plan-time" class="np-input" value="${esc(planTimeVal)}">
-              <button type="button" class="np-btn-secondary" data-wb-clear-time="1">✕ No Time</button>
+              <button type="button" class="np-btn-secondary" data-wb-clear-time="1">No alert</button>
             </div>
           `
               : `
             <div class="np-time-toggle-row">
-              <button type="button" class="np-time-chip" data-wb-open-time="1">+ Reminder Time</button>
+              <button type="button" class="np-time-chip" data-wb-open-time="1">Add alert time</button>
               <button type="button" class="np-time-chip preset" data-wb-preset-time="09:00">09:00</button>
               <button type="button" class="np-time-chip preset" data-wb-preset-time="13:00">13:00</button>
               <button type="button" class="np-time-chip preset" data-wb-preset-time="18:00">18:00</button>
@@ -10963,7 +11208,7 @@
 
         <div class="np-datetime-2col">
           <div class="np-field-wrap">
-            <label class="np-sublabel" for="wb-day-slot">Prayer Window</label>
+            <label class="np-sublabel" for="wb-day-slot">Prayer window</label>
             <select id="wb-day-slot" class="np-input">
               <option value="morning" ${(!item.daySlot || item.daySlot === 'morning') ? 'selected' : ''}>Morning (Fajr - Dohor)</option>
               <option value="afternoon" ${item.daySlot === 'afternoon' ? 'selected' : ''}>Afternoon (Dohor - Maghrib)</option>
@@ -10972,7 +11217,7 @@
           </div>
 
           <div class="np-field-wrap">
-            <label class="np-sublabel" for="wb-est-min">Effort Duration</label>
+            <label class="np-sublabel" for="wb-est-min">Length</label>
             <select id="wb-est-min" class="np-input">
               ${[10, 15, 20, 30, 45, 60, 90, 120]
                 .map((m) => `<option value="${m}" ${Number(item.estMin || 20) === m ? 'selected' : ''}>${m} min</option>`)
@@ -10995,15 +11240,33 @@
             <label class="np-sublabel" for="wb-priority">Priority</label>
             <select id="wb-priority" class="np-input">
               <option value="p3" ${(!item.priority || item.priority === 'p3') ? 'selected' : ''}>Normal</option>
-              <option value="p2" ${item.priority === 'p2' ? 'selected' : ''}>P2 · High</option>
-              <option value="p1" ${item.priority === 'p1' ? 'selected' : ''}>P1 · Critical</option>
+              <option value="p2" ${item.priority === 'p2' ? 'selected' : ''}>High</option>
+              <option value="p1" ${item.priority === 'p1' ? 'selected' : ''}>Critical</option>
             </select>
           </div>
         </div>
 
         <div class="np-datetime-2col">
           <div class="np-field-wrap">
-            <label class="np-sublabel" for="wb-bu">Business Unit</label>
+            <label class="np-sublabel" for="wb-recur">Repeats</label>
+            <select id="wb-recur" class="np-input">
+              <option value="none" ${!item.recur || item.recur === 'none' ? 'selected' : ''}>Does not repeat</option>
+              <option value="daily" ${item.recur === 'daily' ? 'selected' : ''}>Every day</option>
+              <option value="weekly" ${item.recur === 'weekly' ? 'selected' : ''}>Every week</option>
+            </select>
+          </div>
+          <div class="np-field-wrap">
+            <span class="np-sublabel">Checklist</span>
+            <span class="wb-progress tabular">${(() => {
+              const st = Array.isArray(item.checklist) ? item.checklist : [];
+              return st.length ? `${st.filter((s) => s.done).length} of ${st.length} steps done` : 'No steps yet';
+            })()}</span>
+          </div>
+        </div>
+
+        <div class="np-datetime-2col">
+          <div class="np-field-wrap">
+            <label class="np-sublabel" for="wb-bu">Business unit</label>
             <select id="wb-bu" class="np-input">
               <option value="">Personal / General</option>
               ${getBusByFrequency().map(
@@ -11013,7 +11276,7 @@
           </div>
 
           <div class="np-field-wrap">
-            <label class="np-sublabel" for="wb-assignee">Delegate To (@Staff)</label>
+            <label class="np-sublabel" for="wb-assignee">Assigned to</label>
             <input type="text" id="wb-assignee" class="np-input" value="${esc(item.assigneeName || '')}" placeholder="Just me (or name)">
           </div>
         </div>
@@ -11038,7 +11301,7 @@
         }
 
         <div class="np-field-wrap">
-          <label class="np-sublabel" for="wb-notes">Notes &amp; Context</label>
+          <label class="np-sublabel" for="wb-notes">Notes</label>
           <textarea id="wb-notes" class="np-input" rows="2" placeholder="Add context, links, amounts, or instructions…">${esc(item.notes || '')}</textarea>
         </div>
 
@@ -11055,6 +11318,11 @@
                 : ''
             }
             <button type="button" class="np-btn-secondary" data-wb-cancel="1">Cancel</button>
+            ${
+              !item.completed && isReadyNowItem(item, Date.now())
+                ? `<button type="button" class="np-btn-secondary wb-verify" data-act="open-verify" data-id="${esc(item.id)}">Review and verify</button>`
+                : `<button type="button" class="np-btn-secondary" data-act="wb-complete" data-id="${esc(item.id)}">${item.completed ? 'Reopen' : 'Complete'}</button>`
+            }
             <button type="submit" class="np-btn-secondary" data-wb-submit="whatsapp" aria-label="Save and open WhatsApp">Save and WhatsApp</button>
             <button type="submit" class="np-btn-primary" data-wb-submit="save">Save</button>
           </div>
@@ -11735,7 +12003,12 @@
 
   function updateDockBadges() {
     const active = state.reminders.filter((r) => !r.completed && !r.deleted);
-    const delCnt = state.reminders.filter(isDelegatedItem).length;
+    const delNow = Date.now();
+    const delCnt = state.reminders.filter(
+      (r) =>
+        isDelegatedItem(r) &&
+        (r.delegationStatus === 'done' || r.delegationStatus === 'blocked' || dlNeedsFollowUp(r, delNow))
+    ).length;
 
     const setBadge = (id, count) => {
       const el = document.getElementById(id);
@@ -13075,12 +13348,18 @@
         const stepsRaw = document.getElementById('del-studio-steps')?.value?.trim() || '';
         const subAct = e.submitter?.getAttribute?.('data-studio-submit') || 'assign';
         if (!person || !title) {
-          showToast('Enter both Assignee and Task Title');
+          showToast('Enter a person and what needs to be delivered');
+          document.getElementById(person ? 'del-studio-title' : 'del-studio-person')?.focus({ preventScroll: true });
           return true;
         }
+        // One assignment per submit: a double tap or repeated submit within 2 s never creates a second one.
+        const sig = `${person}|${title}`.toLowerCase();
+        if (state.dlAssignGuard && state.dlAssignGuard.sig === sig && Date.now() - state.dlAssignGuard.at < 2000) return true;
+        state.dlAssignGuard = { sig, at: Date.now() };
+        e.target.querySelectorAll('button[type="submit"]').forEach((b) => (b.disabled = true));
         state.studioAssigneeName = person;
         state.studioAssigneeBu = buId;
-        await addQuickInlineTask({
+        const made = await addQuickInlineTask({
           title,
           assigneeName: person,
           buId,
@@ -13089,13 +13368,20 @@
           checklistRaw: stepsRaw,
           clusterId: 'people',
           forceDelegated: true,
-          horizon: 'today',
-          sendWhatsApp: subAct === 'whatsapp'
+          keepRawTitle: true,
+          silentToast: true
         });
-        const tInp = document.getElementById('del-studio-title');
-        const sInp = document.getElementById('del-studio-steps');
-        if (tInp) tInp.value = '';
-        if (sInp) sInp.value = '';
+        if (!made) {
+          e.target.querySelectorAll('button[type="submit"]').forEach((b) => (b.disabled = false));
+          return true;
+        }
+        if (subAct === 'whatsapp') {
+          dlOpenSharePreview(made.id, false);
+        } else {
+          closeActiveSheet({ restoreFocus: false });
+          showToast(`Assigned to ${person}. Tracked here, not sent yet.`);
+          document.querySelector(`#view-delegated [data-act="open-workbench"][data-id="${CSS.escape(made.id)}"]`)?.focus({ preventScroll: true });
+        }
         return true;
       }
 
@@ -13116,6 +13402,7 @@
         const wbPlanDate = document.getElementById('wb-plan-date')?.value?.trim() || '';
         const wbPlanTime = document.getElementById('wb-plan-time')?.value?.trim() || '';
         const newNotes = document.getElementById('wb-notes')?.value?.trim() || '';
+        const newRecur = document.getElementById('wb-recur')?.value || item.recur || 'none';
         const pendingStepTxt = document.getElementById('wb-step-input')?.value?.trim() || '';
         const stagedSteps = state.wbDraft && state.wbDraft.id === item.id ? state.wbDraft.checklist : null;
         const subAct = e.submitter?.getAttribute?.('data-wb-submit') || 'save';
@@ -13136,6 +13423,7 @@
         item.category = newCluster;
         item.buId = newBu;
         item.notes = newNotes;
+        item.recur = newRecur;
         if (stagedSteps) item.checklist = stagedSteps.map((s) => ({ ...s }));
 
         if (pendingStepTxt) {
@@ -13375,8 +13663,9 @@
 
       const delViewModeBtn = e.target.closest('[data-del-view-mode]');
       if (delViewModeBtn) {
-        state.delegatedViewMode = delViewModeBtn.getAttribute('data-del-view-mode') || 'pipeline';
+        state.delegatedViewMode = delViewModeBtn.getAttribute('data-del-view-mode') || 'followups';
         renderDelegatedView();
+        document.getElementById(`dl-tab-${state.delegatedViewMode}`)?.focus({ preventScroll: true });
         return;
       }
 
@@ -13398,7 +13687,9 @@
         if (bSel && pBu) bSel.value = pBu;
         document.querySelectorAll('[data-studio-pick-person]').forEach((b) => {
           b.classList.toggle('active', b.getAttribute('data-studio-pick-person') === pName);
+          b.setAttribute('aria-pressed', String(b.getAttribute('data-studio-pick-person') === pName));
         });
+        dlAssignSummary();
         document.getElementById('del-studio-title')?.focus();
         return;
       }
@@ -13480,7 +13771,7 @@
         // Actions chosen in a phone menu sheet or the Verify sheet close it first so a second tap cannot repeat them.
         const plSheetKind = actBtn.closest('#sheet-dialog')?.getAttribute('data-sheet-kind') || '';
         if (plSheetKind === 'menu' || plSheetKind === 'verify') {
-          if (['open-move', 'open-workbench', 'open-verify'].includes(act)) closeActiveSheet({ restoreFocus: false, keepOpener: true });
+          if (['open-move', 'open-workbench', 'open-verify', 'dl-share', 'dl-nudge', 'delete', 'whatsapp', 'person-digest'].includes(act)) closeActiveSheet({ restoreFocus: false, keepOpener: true });
           else if (!['sheet-cancel', 'verify-complete'].includes(act)) closeActiveSheet();
         }
         if (plHandleAct(act, actBtn)) return;
@@ -13554,7 +13845,7 @@
           saveLocalState();
           renderAll();
           syncAll(item).catch(() => {});
-          showToast(`Updated ${item.assigneeName || 'task'} stage → ${stKey.toUpperCase()}`);
+          showToast(`Stage for ${item.assigneeName || 'this plan'}: ${dlStage(item).label}`);
           return;
         }
         if (act === 'toggle-step') {
@@ -13623,7 +13914,7 @@
           navigator.clipboard?.writeText(url)?.catch?.(() => {});
           saveLocalState();
           syncAll(item).catch(() => {});
-          showToast('🔗 Private staff status link copied!');
+          showToast('Staff status link copied');
           return;
         }
         if (act === 'snooze-1d' || act === 'snooze-3d') {
@@ -13869,9 +14160,33 @@
       true
     );
     document.getElementById('cmd-stage')?.addEventListener('input', (e) => {
-      if (e.target.id !== 'pl-done-search') return;
-      state.plDoneQuery = e.target.value;
-      renderAll();
+      if (e.target.id === 'pl-done-search') {
+        state.plDoneQuery = e.target.value;
+        renderAll();
+      } else if (e.target.id === 'tk-search') {
+        state.tkQuery = e.target.value;
+        renderAll();
+      }
+    });
+    document.getElementById('cmd-stage')?.addEventListener('change', (e) => {
+      if (e.target.id === 'dl-bu-filter') {
+        state.delegatedBuFilter = e.target.value || 'all';
+        renderDelegatedView();
+        document.getElementById('dl-bu-filter')?.focus({ preventScroll: true });
+      }
+    });
+    // Task filter sheet and assign sheet live updates.
+    document.getElementById('sheet-body')?.addEventListener('submit', (e) => {
+      if (e.target.id !== 'tk-filter-form') return;
+      e.preventDefault();
+      const val = (idName) => document.getElementById(idName)?.value || '';
+      state.tkFilters = { cat: val('tk-f-cat'), unit: val('tk-f-unit'), pri: val('tk-f-pri'), recur: val('tk-f-recur'), date: val('tk-f-date') };
+      closeActiveSheet({ restoreFocus: false });
+      renderTasksView();
+      document.querySelector('#view-tasks [data-act="tk-open-filters"]')?.focus({ preventScroll: true });
+    });
+    document.getElementById('sheet-body')?.addEventListener('input', (e) => {
+      if (e.target.closest?.('#del-studio-form')) dlAssignSummary();
     });
 
     // Focus moves into a sheet when it opens and returns to the control that opened it.
@@ -13932,6 +14247,7 @@
     // Sheet-level change events for planning sheets (review, move, date picker).
     document.getElementById('sheet-body')?.addEventListener('change', (e) => {
       const t = e.target;
+      if (t.closest?.('#del-studio-form')) dlAssignSummary();
       if (t.hasAttribute?.('data-pick-input') && state.plReview) {
         state.plReview.sel[t.getAttribute('data-pick-input')] = t.checked;
         plUpdateReviewSummary();
@@ -14373,7 +14689,7 @@
           if (e.target.closest('[data-wb-clear-time]')) {
             box.innerHTML = `
               <div class="np-time-toggle-row">
-                <button type="button" class="np-time-chip" data-wb-open-time="1">+ Reminder Time</button>
+                <button type="button" class="np-time-chip" data-wb-open-time="1">Add alert time</button>
                 <button type="button" class="np-time-chip preset" data-wb-preset-time="09:00">09:00</button>
                 <button type="button" class="np-time-chip preset" data-wb-preset-time="13:00">13:00</button>
                 <button type="button" class="np-time-chip preset" data-wb-preset-time="18:00">18:00</button>
@@ -14384,7 +14700,7 @@
             box.innerHTML = `
               <div class="np-time-active-row">
                 <input type="time" id="wb-plan-time" class="np-input" value="${esc(presetVal)}">
-                <button type="button" class="np-btn-secondary" data-wb-clear-time="1">✕ No Time</button>
+                <button type="button" class="np-btn-secondary" data-wb-clear-time="1">No alert</button>
               </div>
             `;
           }
