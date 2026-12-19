@@ -6742,3 +6742,30 @@ body:has(#sheet-backdrop:not([hidden])) .toast-stack { display: none; }
 @media (prefers-reduced-motion: reduce) {
   .sc-bar i, .pr-chev, .pr-switch-track i { transition: none !important; }
 }
+/* ---------- Wave 5: final corrections ---------- */
+/* One prayer summary at a time: where the masthead shows the prayer pill (641 to 1119px), Day does not repeat it. */
+@media (min-width: 641px) and (max-width: 1119px) {
+  .pl-prayer-link { display: none; }
+}
+/* Dark theme: a selected 0% reads as a quiet choice, still marked with its check and a ring. */
+html[data-theme="dark"] .sc-seg-btn.is-zero.is-on { background: var(--pl-sheet); color: var(--pl-ink); box-shadow: inset 0 0 0 1.5px var(--pl-brass); }
+/* Short landscape phones (844x390): compact chrome so the first agenda row and its action sit above the dock. */
+@media (orientation: landscape) and (max-height: 500px) {
+  .hud-ribbon { min-height: 48px; padding-top: max(2px, env(safe-area-inset-top, 0px)); padding-bottom: 2px; }
+  .planning-head { padding: 2px 16px 0; }
+  .pl-head-in { align-items: center; }
+  .pl-head-main { display: flex; align-items: center; flex-wrap: wrap; gap: 0 16px; }
+  .pl-date-title { font-size: 22px; }
+  .pl-load { min-height: 0; font-size: 13.5px; }
+  .pl-head-actions { padding-top: 0; }
+  .pl-head-actions .pl-lbl { display: none; }
+  .pl-head-actions .pl-btn { padding: 0 10px; min-width: 44px; }
+  .capture-bar-wrap { padding: 2px 16px 4px; }
+  #view-planning .pl-tabs, #view-tasks .pl-tabs { margin-bottom: 8px; }
+  .pl-sec { margin-bottom: 12px; }
+  .pl-sec-head { margin-bottom: 4px; }
+  .tk-head { margin: 2px 0 8px; }
+  .cmd-bottom-dock { padding-top: 2px; padding-bottom: max(2px, env(safe-area-inset-bottom, 0px)); }
+  .cmd-dock-btn { min-height: 44px; flex-direction: row; gap: 6px; }
+  .cmd-dock-btn.active::before { top: -2px; }
+}
