@@ -7016,3 +7016,60 @@ html[data-theme="dark"] .tk-view.is-on { box-shadow: inset 0 0 0 2px var(--pl-br
 .pl-btn.is-resume { box-shadow: inset 0 0 0 2px var(--pl-brass); }
 /* Wave 5 fixes: the one chosen person among namesakes is marked, never two chips at once. */
 .pl-quick .pl-chip[aria-pressed="true"], .horiz-pill-strip .mini-chip[aria-pressed="true"] { background: var(--pl-primary); color: var(--pl-on-primary); box-shadow: none; }
+/* ============================================================================
+   PLANNER INTELLIGENCE WAVE 6: SYNC STATUS, REVIEW, ROUTINES, PRIVATE DRAFTS, SAFE AREAS
+   ============================================================================ */
+/* Standalone safe area: the dock grows by the bottom inset, so its labels end above the home indicator. */
+.cmd-bottom-dock { padding-bottom: max(22px, calc(env(safe-area-inset-bottom, 0px) + 8px)); }
+/* Sync status: the HUD pill names the state; the Planning line explains it only when something needs attention. */
+.hud-sync-pill[data-sync-state="synced"] { opacity: 0.85; }
+.sync-dot.ok { background: var(--pl-ready, #1f7a4d); }
+.pl-sync-status { display: flex; flex-wrap: wrap; align-items: center; gap: 2px 8px; margin: 4px 0 0; font-size: 13.5px; line-height: 1.45; color: var(--pl-ink-2); }
+.pl-sync-status[hidden] { display: none; }
+.pl-sync-status .pl-sync-k { font-weight: 700; color: var(--pl-ink); }
+.pl-sync-status[data-sync-status="needs-review"] .pl-sync-k, .pl-sync-status[data-sync-status="not-saved"] .pl-sync-k { color: var(--pl-urgent); }
+.pl-sync-status .pl-link-btn { min-height: 44px; }
+/* Review: both versions side by side, one explicit choice each. */
+.rv-item { margin: 0 0 16px; padding: 12px; border-radius: 12px; background: var(--pl-paper); box-shadow: inset 0 0 0 1px var(--pl-rule); }
+.rv-h { margin: 0 0 8px; font-size: 14px; font-weight: 700; color: var(--pl-ink); }
+.rv-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; }
+.rv-side { min-width: 0; padding: 10px; border-radius: 10px; background: var(--pl-tray); }
+.rv-side h4 { margin: 0 0 4px; font-size: 12.5px; font-weight: 600; color: var(--pl-ink-2); }
+.rv-title { margin: 0; font-size: 15px; font-weight: 600; color: var(--pl-ink); overflow-wrap: anywhere; unicode-bidi: plaintext; }
+.rv-meta, .rv-notes { margin: 2px 0 0; font-size: 13px; color: var(--pl-ink-2); overflow-wrap: anywhere; }
+.rv-acts { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 10px; }
+.rv-acts .pl-btn { min-height: 44px; }
+@media (max-width: 420px) { .rv-grid { grid-template-columns: minmax(0, 1fr); } }
+/* Routines: a quiet entry at the end of Today, cards with trigger, scope, example, quiet hours and last run. */
+.pl-routines-row { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 4px 12px; margin: 16px 0 0; padding-top: 8px; border-top: 1px solid var(--pl-rule); }
+.pl-routines-btn { display: inline-flex; align-items: center; gap: 6px; min-height: 44px; color: var(--pl-ink-2); }
+.pl-routines-sum { color: var(--pl-muted); font-weight: 500; }
+.pl-install { display: inline-flex; align-items: center; gap: 2px; }
+.pl-install .pl-link-btn, .pl-install .pl-icon-btn { min-height: 44px; min-width: 44px; }
+.rt-card { margin: 0 0 14px; padding: 12px; border-radius: 12px; background: var(--pl-paper); box-shadow: inset 0 0 0 1px var(--pl-rule); }
+.rt-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; margin: 0 0 8px; }
+.rt-name { margin: 0; font-size: 15px; font-weight: 700; color: var(--pl-ink); }
+.rt-status { display: inline-flex; align-items: center; min-height: 24px; padding: 0 8px; border-radius: 6px; font-size: 12.5px; font-weight: 700; background: var(--pl-tray); color: var(--pl-ink-2); }
+.rt-status.is-on { background: var(--pl-ready-bg); color: var(--pl-ready); }
+.rt-status.is-paused { background: var(--pl-hold-bg); color: var(--pl-hold); }
+.rt-facts { margin: 0 0 8px; }
+.rt-sample { margin: 0 0 8px; padding: 8px 12px; border-radius: 10px; background: var(--pl-primary-soft); font-size: 14px; line-height: 1.45; color: var(--pl-ink); }
+.rt-acts { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+.rt-acts .pl-btn { min-height: 44px; }
+.rt-hint { font-size: 12.5px; color: var(--pl-muted); }
+.rt-activity { margin-top: 8px; }
+.rt-h { margin: 0 0 6px; font-size: 13px; font-weight: 600; color: var(--pl-ink-2); }
+.rt-act-list { margin: 0; padding: 0; list-style: none; display: grid; gap: 4px; font-size: 13.5px; color: var(--pl-ink-2); }
+.rt-act-list .tabular { color: var(--pl-muted); margin-right: 4px; }
+.rt-suggest { margin: 0 0 16px; padding: 10px 12px; border-radius: 12px; background: var(--pl-paper); box-shadow: inset 0 0 0 1px var(--pl-rule), inset 3px 0 0 var(--pl-brass); }
+.rt-suggest-k { margin: 0; font-size: 12px; font-weight: 700; letter-spacing: 0.02em; color: var(--pl-brass-text); }
+.rt-suggest-t { margin: 2px 0 8px; font-size: 14.5px; line-height: 1.4; color: var(--pl-ink); }
+.rt-suggest-acts { display: flex; flex-wrap: wrap; gap: 8px; }
+.rt-suggest-acts .pl-btn { min-height: 44px; }
+.ec-promises { margin: 0 0 10px; padding: 8px 12px; border-radius: 10px; background: var(--pl-tray); font-size: 14px; }
+.ec-promises ul { margin: 4px 0 0; padding: 0; list-style: none; display: grid; gap: 2px; }
+.ec-promises .pl-link-btn { min-height: 44px; }
+/* Private shared draft and exact notification routes. */
+.capture-share-note { display: flex; flex-wrap: wrap; align-items: center; gap: 2px 8px; margin: 4px 16px 0; font-size: 13px; line-height: 1.4; color: var(--pl-ink-2); }
+.capture-share-note .pl-link-btn { min-height: 44px; }
+.tk-nav-notice { margin: 0 0 12px; }
