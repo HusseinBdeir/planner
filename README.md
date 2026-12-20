@@ -32,3 +32,11 @@ Start from the next action or plan detail. Pause before switching tasks. The act
 Use Move with keyboard or touch, or drag in Week on desktop. Check suggested slots and the resulting load. Domains shows the next action and waiting count.
 
 Run `node scripts/verify_planner_focus.cjs` and `node scripts/verify_planner_focus_ui.cjs` alongside the fit and release checks.
+
+## Delegation, reminders and evening close
+
+Open Decisions to check a transfer or review a staff report. Check the recipient and edit a follow-up before sharing. Only "I sent it" records contact. A staff report still needs a decision. Reopen changed evidence before verifying.
+
+Prayer reminder preferences are separate from delivery on this device. Check setup in Prayers. The untouched Score starts at 50%. Close the day without moving unfinished work or pin up to three priorities for tomorrow. Resume an interrupted close before starting a new one.
+
+The strict layout and daily checks cover the people, evidence, prayer and overnight paths with synthetic data.
