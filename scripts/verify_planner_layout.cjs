@@ -11,6 +11,7 @@
 // stubbed and recorded. Nothing is written to the repo or to production.
 //
 // Run:  node scripts/verify_planner_layout.cjs [options]
+//   Today and capture regressions: --strict --only flow:today-,flow:day-
 //   --app <dir>     app to test (default: this checkout), e.g. --app ../planner-46d-A
 //   --out <dir>     output folder, outside the repo (default: %TEMP%/planner46d-wave2)
 //   --strict        candidate gate: missed layout targets, failed flows and pending flows fail the run
@@ -71,6 +72,13 @@ const HOUR = 3600e3;
 const BUDGET_MIN = 240;
 
 const VIEWPORTS = { desktop: { width: 1440, height: 786, mobile: false }, phone: { width: 390, height: 844, mobile: true } };
+// 200% desktop zoom halves the CSS viewport and doubles the pixel scale.
+// Keep these additional widths out of the legacy screenshot matrix.
+const FLOW_VIEWPORTS = {
+  ...VIEWPORTS,
+  narrow: { width: 360, height: 800, mobile: true },
+  zoom: { width: 720, height: 393, deviceScaleFactor: 2, mobile: false }
+};
 const THEMES = ['light', 'dark'];
 const VIEWS = [
   { name: 'day', tab: 'planning', mode: 'day' },
@@ -84,7 +92,7 @@ const VIEWS = [
 ];
 const FIRST_ACTION_MAX_TOP = 320; // plan: phone first ready action or earlier-plans review starts within 320 CSS px
 const MIN_TOUCH = 44;
-const SINGLE_COLUMN_MAX = 820; // P chose variant 2: one centred column (prototype max 800 px)
+const SINGLE_COLUMN_MAX = 820; // one centred agenda when Day has no useful context
 
 // ---------------------------------------------------------------- selector contract
 // One entry per thing the checks touch. Each value is a selector list: the Wave 2 markup (read from
@@ -355,6 +363,7 @@ function buildFixtures() {
   const expectOf = (list) => { const c = tally(list); return { day: c.today, earlier: c.earlier, tuesday: c.tuesday, active: c.total, done: c.done }; };
   const state = (reminders, dailyScores = {}, roster = ROSTER) => ({ reminders, deletedIds: [], dailyScores, teamRoster: roster, updatedAt: NOW });
   const fixtures = {
+    ...TODAY_FIXTURES,
     team: { state: state(team, {}, teamRoster), holds: ['t_wait', 't_ready'], expect: { day: 5, earlier: 1, tuesday: 0, active: 11, done: 1 } },
     stress100: { state: state(stress, {}, teamRoster), holds: [], expect: expectOf(stress), expired: stress.filter((r) => r.category === 'verify').map((r) => r.id) },
     backlog22: { state: state(backlog), holds: [], expect: { day: 0, earlier: 20, tuesday: 2, active: 22, done: 0, delegated: 3 } },
@@ -757,7 +766,7 @@ async function openPage(cdp, base, { viewport, theme = 'light', fixtureState, ur
   await S('Emulation.setFocusEmulationEnabled', { enabled: true }).catch(() => {});
   await S('Emulation.setTimezoneOverride', { timezoneId: TIMEZONE });
   t.setViewport = (height = viewport.height) =>
-    S('Emulation.setDeviceMetricsOverride', { width: viewport.width, height, deviceScaleFactor: viewport.mobile ? 2 : 1, mobile: viewport.mobile });
+    S('Emulation.setDeviceMetricsOverride', { width: viewport.width, height, deviceScaleFactor: viewport.deviceScaleFactor || (viewport.mobile ? 2 : 1), mobile: viewport.mobile });
   await t.setViewport();
   await S('Page.addScriptToEvaluateOnNewDocument', {
     source: `(${pageSetup})(${J({ now, storeKey: STORE_KEY, theme, state: J(fixtureState), permission, permissionResult })})`
@@ -1188,15 +1197,27 @@ flow('all-dates', 'All dates is a separate overview with totals by date that add
   await t.shows({ total: 22 }, 'All dates');
 });
 
-flow('day-order', 'Ready first, earlier plans right after it and above the agenda; Verify and Review N plans are different actions', 'populated', async (t) => {
+// Compact Review names the set in its accessible label. The empty-day lead
+// keeps the full visible label. Require the count on the card as well.
+async function checkEarlierAction(t, n) {
+  await t.need('reviewEarlier');
+  const label = await t.ev(`(() => { const el = __t.all(${J(SEL.reviewEarlier)})[0]; return [__t.txt(el), el.getAttribute('aria-label') || ''].join(' / '); })()`);
+  const count = new RegExp('\\b' + n + '\\b');
+  t.check(new RegExp('review ' + n + '( earlier)? plans', 'i').test(label),
+    `the review action must name the ${n} earlier plans, got "${label}"`);
+  const text = await t.text('earlierCard');
+  t.check(count.test(text) && /earlier/i.test(text), `Earlier must show its count ${n}, got "${text}"`);
+}
+
+flow('day-order', 'Ready leads the agenda. Earlier is contextual and separately labelled from Verify', 'populated', async (t, fx, vp) => {
   await t.need('readyCard');
   await t.need('earlierCard');
   await t.need('period');
   const [ready, earlier, period] = [await t.rect('readyCard'), await t.rect('earlierCard'), await t.rect('period')];
-  t.check(ready.y < earlier.y, `Ready (${ready.y}px) must come before earlier plans (${earlier.y}px)`);
-  t.check(earlier.y < period.y, `earlier plans (${earlier.y}px) must sit above the agenda (${period.y}px), never below it`);
-  const review = await t.ev(`(() => { const el = __t.all(${J(SEL.reviewEarlier)})[0]; return el ? [__t.txt(el), el.getAttribute('aria-label') || ''].join(' / ') : ''; })()`);
-  t.check(/review 2( earlier)? plans/i.test(review), `the earlier-plans action is named "${review}", expected "Review 2 plans"`);
+  t.check(ready.y < period.y, 'ready decisions must precede ordinary scheduled work');
+  if (vp === 'phone') t.check(ready.y < earlier.y && earlier.y < period.y, 'phone keeps Ready first and compact Earlier before periods');
+  else t.check(earlier.x >= ready.x + ready.w && earlier.x >= period.x + period.w, 'on desktop Earlier belongs to the right of Ready and the agenda');
+  await checkEarlierAction(t, 2);
   await t.need('verify', { id: 'p_ready_hold' });
   const verify = await t.text('verify', { id: 'p_ready_hold' });
   t.check(/verify/i.test(verify) && !/review/i.test(verify), `the ready action reads "${verify}", expected Verify`);
@@ -1226,10 +1247,10 @@ flow('day-rows', 'Rows carry limited controls and a menu for contextual actions'
   t.check((await t.proj()) === before, 'opening and closing the row menu must not change any plan');
 });
 
-flow('day-empty-review', 'An empty day leads with "Review 20 plans" in the main column; Leave for later changes nothing', 'backlog22', async (t, fx, vp) => {
+flow('day-empty-review', 'An empty day offers review of all 20 earlier plans. Leave for later changes nothing', 'backlog22', async (t, fx, vp) => {
   await t.need('earlierCard');
-  const cta = (await t.text('reviewEarlier')) || '';
-  t.check(/review 20 plans/i.test(cta), `the main action reads "${cta}", expected "Review 20 plans"`);
+  await checkEarlierAction(t, 20);
+  t.check(/review 20 plans/i.test(await t.text('reviewEarlier')), 'the lead action must visibly name all 20 plans');
   const card = await t.rect('earlierCard');
   const btn = await t.rect('reviewEarlier');
   const dock = await t.rect('dock');
@@ -1246,13 +1267,32 @@ flow('day-empty-review', 'An empty day leads with "Review 20 plans" in the main 
   await t.shows({ today: 0, earlier: 20, tuesday: 2 }, 'after Leave for later');
 });
 
-flow('day-context', 'Day shows the next prayer and an upcoming link; desktop is one centred column', 'backlog22', async (t, fx, vp) => {
+flow('day-no-context', 'With no Earlier or upcoming work, Day keeps one centred column and an editable example', 'blank', async (t, fx, vp) => {
   if (vp === 'desktop') {
     const main = await t.rect('dayMain');
     const right = VIEWPORTS.desktop.width - (main.x + main.w);
     t.check(main.w <= SINGLE_COLUMN_MAX && Math.abs(main.x - right) <= 24, `the Day column is ${main.w}px wide at x=${main.x}; expected one centred column of at most ${SINGLE_COLUMN_MAX}px`);
   }
+  await t.need('[data-example-text]');
+  const example = (await t.attrs('[data-example-text]', ['data-example-text']))[0];
+  await t.click('[data-example-text]');
+  t.check(example && await t.value('captureInput') === example && await t.ev("document.activeElement.id === 'capture-input'"),
+    'the example must open as editable text in one tap');
+  t.check((await t.reminders()).length === 0, 'the example must stay unsaved');
+});
+
+flow('day-context', 'Day shows the next prayer and an upcoming link alongside Earlier', 'backlog22', async (t, fx, vp) => {
   await t.need('upcoming', { date: TUESDAY });
+  if (vp === 'desktop') {
+    const earlier = await t.rect('earlierCard');
+    const upcoming = await t.rect('upcoming', { date: TUESDAY });
+    // With no other decision, Earlier is the lead. Populated Day and
+    // today-responsive check that both contextual sets move right when useful.
+    const context = await t.rect('#pl-context');
+    t.check(earlier && context && earlier.x + earlier.w <= context.x && earlier.w <= SINGLE_COLUMN_MAX &&
+      upcoming.x >= context.x && upcoming.x + upcoming.w <= context.x + context.w + 1,
+      'empty desktop Day must lead with a readable Earlier column and keep Tuesday on the right');
+  }
   await t.shows({ tuesday: 2 }, 'upcoming');
   if (await t.soft('nextPrayer')) {
     const prayer = await t.text('nextPrayer');
@@ -2155,6 +2195,10 @@ flow('stress-lists', 'With 100 active plans, Tasks and Delegation stay inside th
   t.check(verify === fx.expired.length, `${verify} of ${fx.expired.length} expired holds offer Verify in Tasks`);
 });
 
+const TODAY_FIXTURES = require('./verify_planner_today.cjs')({
+  flow, plan, hold, day, NOW, HOUR, TODAY, TUESDAY, ROSTER, FAKE_MIC, q, J, sleep, sameSet, changed
+});
+
 // ---------------------------------------------------------------- run
 function list() {
   console.log('Selector contract (key: selector list, Wave 2 markup first, build 45.0.6 fallback after):');
@@ -2341,7 +2385,7 @@ async function main() {
         if (!wanted(id)) continue;
         const fx = fixtures[f.fixture];
         const run = { id, flow: f.id, viewport: vp, fixture: f.fixture, requirement: f.req, status: 'PASS', fails: [], pending: [] };
-        const t = await openPage(cdp, base, { viewport: VIEWPORTS[vp], fixtureState: fx.state, ...(f.page || {}) });
+        const t = await openPage(cdp, base, { viewport: FLOW_VIEWPORTS[vp], fixtureState: fx.state, ...(f.page || {}) });
         t.check = (ok, msg) => { if (!ok) run.fails.push(msg); return Boolean(ok); };
         t.soft = async (key, vars) => { const ok = await t.appear(key, vars, 600); if (!ok) run.pending.push(key); return ok; };
         t.shows = async (want, when) => {
@@ -2392,7 +2436,7 @@ async function main() {
     mode: SMOKE ? 'smoke' : ONLY.length ? `only ${ONLY.join(',')}` : 'full',
     clock: { now: new Date(NOW).toISOString(), today: TODAY, tuesday: TUESDAY, timeZone: TIMEZONE },
     isolation: { browser: 'headless, fresh temporary profile', relay: `mocked; ops seen: ${[...relayOps].join(', ') || 'none'}`, blockedHosts: [...blockedHosts].sort(), outbound: 'window.open, share, push subscribe, geolocation and notifications are stand-ins', fonts: fontNote },
-    viewports: VIEWPORTS,
+    viewports: FLOW_VIEWPORTS,
     themes: THEMES,
     views: VIEWS,
     fixtures: Object.fromEntries(Object.entries(fixtures).map(([k, f]) => [k, { reminders: f.state.reminders.length, expect: f.expect, holds: f.holds }])),
