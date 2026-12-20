@@ -1493,25 +1493,10 @@
           changed = true;
         }
       }
-      // Deduplicate active items with identical normalized title
-      const seenActiveTitle = new Map();
-      const deduped = [];
-      const sorted = Array.from(map.values()).sort(
-        (a, b) => Number(b.updatedAt || b.createdAt || 0) - Number(a.updatedAt || a.createdAt || 0)
-      );
-      for (const item of sorted) {
-        if (!item.completed) {
-          const normTitle = String(item.title || '').trim().toLowerCase();
-          if (seenActiveTitle.has(normTitle)) {
-            delSet.add(item.id);
-            changed = true;
-            continue;
-          }
-          seenActiveTitle.set(normTitle, item.id);
-        }
-        deduped.push(item);
-      }
-      state.reminders = deduped.sort(
+      // Records are identified by ID only. Separate IDs with the same title
+      // (a repeated series, two calls to the same person) must survive a merge;
+      // tombstones above and the capture double-submit guard prevent duplicates.
+      state.reminders = Array.from(map.values()).sort(
         (a, b) => Number(b.createdAt || 0) - Number(a.createdAt || 0)
       );
     }
@@ -4007,8 +3992,8 @@
             const isEveningClose = Boolean(payload.openEveningClose);
             reg.showNotification(payload.title || 'Planner', {
               body: payload.body || '',
-              icon: './icon-192.png?v=45.3.0',
-              badge: './icon-192.png?v=45.3.0',
+              icon: './icon-192.png?v=45.3.1',
+              badge: './icon-192.png?v=45.3.1',
               tag: payload.tag || 'theo-cmd-notif',
               renotify: false,
               requireInteraction: Boolean(payload.requireInteraction),
@@ -15856,7 +15841,7 @@
         }
       });
       navigator.serviceWorker
-        .register('./sw.js?v=45.3.0', { updateViaCache: 'none' })
+        .register('./sw.js?v=45.3.1', { updateViaCache: 'none' })
         .then(async (reg) => {
           reg.update().catch(() => {});
           if (reg.waiting) reg.waiting.postMessage({ type: 'SKIP_WAITING' });
