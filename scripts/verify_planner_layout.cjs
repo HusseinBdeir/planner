@@ -12,6 +12,7 @@
 //
 // Run:  node scripts/verify_planner_layout.cjs [options]
 //   Today and capture regressions: --strict --only flow:today-,flow:day-
+//   Dock and notice stacking: --strict --only stress100-phone-light,flow:notice-stacking,flow:alerts-blocked
 //   --app <dir>     app to test (default: this checkout), e.g. --app ../planner-46d-A
 //   --out <dir>     output folder, outside the repo (default: %TEMP%/planner46d-wave2)
 //   --strict        candidate gate: missed layout targets, failed flows and pending flows fail the run
@@ -944,10 +945,43 @@ function probe(s) {
     }
     return el.id ? `#${el.id}` : el.tagName.toLowerCase() + (el.classList[0] ? `.${el.classList[0]}` : '');
   };
-  // Notices (toasts, status lines). A notice covers a control when their boxes overlap, except for
-  // controls that belong to the notice itself, such as its own Dismiss button.
+  // An in-flow status can extend behind the dock or be clipped by the stage.
+  // Require both elements in the same hit stack, with the notice in front.
   const notices = all(s.feedback).map((el) => ({ el, box: el.getBoundingClientRect() }));
-  const covers = (el, r) => notices.some((n) => !n.el.contains(el) && r.left < n.box.right && r.right > n.box.left && r.top < n.box.bottom && r.bottom > n.box.top);
+  const covers = (el, r) => notices.some(({ el: notice, box }) => {
+    if (notice.contains(el)) return false; // e.g. the toast's own Dismiss button
+    const left = Math.max(0, r.left, box.left), right = Math.min(vw, r.right, box.right);
+    const top = Math.max(0, r.top, box.top), bottom = Math.min(vh, r.bottom, box.bottom);
+    if (right <= left || bottom <= top) return false;
+    const inFront = (x, y) => {
+      const stack = document.elementsFromPoint(x, y);
+      const front = stack.findIndex(node => notice.contains(node));
+      return front >= 0 && stack.findIndex(node => el.contains(node) && !notice.contains(node)) > front;
+    };
+    // Click-through toasts still obscure text. Make both boxes hit-testable
+    // only during this synchronous read, preserving inline !important rules.
+    const restore = [];
+    try {
+      for (const node of [notice, el]) {
+        if (getComputedStyle(node).pointerEvents !== 'none') continue;
+        restore.push([node, node.getAttribute('style')]);
+        node.style.setProperty('pointer-events', 'auto', 'important');
+      }
+      if (inFront((left + right) / 2, (top + bottom) / 2)) return true;
+      // A clipped edge can still obscure a control even if the centre is clear.
+      const dx = (right - left) / Math.ceil(right - left);
+      const dy = (bottom - top) / Math.ceil(bottom - top);
+      for (let y = top + dy / 2; y < bottom; y += dy) {
+        for (let x = left + dx / 2; x < right; x += dx) if (inFront(x, y)) return true;
+      }
+      return false;
+    } finally {
+      for (const [node, style] of restore) {
+        if (style === null) node.removeAttribute('style');
+        else node.setAttribute('style', style);
+      }
+    }
+  });
   const covered = new Set();
   const actions = { chrome: {}, view: {} };
   const labels = {};
@@ -1738,11 +1772,43 @@ flow('alerts-permission', 'No alert setup banner and no permission prompt until 
   t.check(!(await t.out()).includes('push-subscribe'), 'a refused permission must not try to subscribe this device');
 }, { vps: ['phone'] });
 
+flow('notice-stacking', 'Detect normal and click-through notices above the dock and exclude notices behind it', 'stress100', async (t) => {
+  const exercise = (inspect, s) => {
+    const added = [];
+    const place = (tab, z) => {
+      const r = document.querySelector(s.dock + ' [data-tab="' + tab + '"]').getBoundingClientRect();
+      const note = document.createElement('div');
+      note.setAttribute('role', 'status');
+      Object.assign(note.style, { position: 'fixed', zIndex: z, background: 'black',
+        left: r.left + 6 + 'px', top: r.top + 6 + 'px', width: '36px', height: '32px' });
+      document.body.appendChild(note);
+      added.push(note);
+      return note;
+    };
+    try {
+      const normal = place('planning', 10000);
+      normal.innerHTML = '<button type="button" style="width:100%;height:100%"><span>OK</span></button>';
+      const passive = place('tasks', 10000);
+      passive.style.setProperty('pointer-events', 'none', 'important');
+      passive.style.clipPath = 'inset(0 75% 0 0)'; // Only the left edge obscures the button.
+      const original = passive.getAttribute('style');
+      place('score', -1);
+      const { underToast, underToastKeys } = inspect(s).bounds;
+      return { underToast, underToastKeys, restored: passive.getAttribute('style') === original };
+    } finally {
+      for (const note of added) note.remove();
+    }
+  };
+  const result = await t.ev(`(${exercise})(${probe}, ${J(PROBE_SEL)})`);
+  t.check(result.underToast === 2 && sameSet(result.underToastKeys, ['data-tab=planning', 'data-tab=tasks']),
+    'only Planning and Tasks should be covered: ' + J(result));
+  t.check(result.restored, 'the probe changed the click-through notice style');
+}, { vps: ['phone'] });
+
 flow('alerts-blocked', 'With notifications already blocked, the bell explains it and how to retry; due items stay visible in the list', 'populated', async (t) => {
   t.check((await t.count('row', { id: 'p_ready_hold' })) >= 1, 'a due item must stay visible inline in Day');
-  // A notice's own controls (its Dismiss button) do not count; any other control under it does.
-  const covered = await t.ev(`(() => { const notes = __t.all(${J(SEL.feedback)}); return __t.all(${J(`${SEL.view} button`)}).filter((b) => { const r = b.getBoundingClientRect(); return notes.some((el) => { const n = el.getBoundingClientRect(); return !el.contains(b) && r.left < n.right && r.right > n.left && r.top < n.bottom && r.bottom > n.top; }); }).map((b) => __t.txt(b) || b.getAttribute('aria-label') || b.id); })()`);
-  t.check(covered.length === 0, `${covered.length} controls sit under a notice: ${covered.join(', ')}`);
+  const { underToast, underToastKeys } = await t.ev(`(${probe})(${J(PROBE_SEL)}).bounds`);
+  t.check(underToast === 0, `${underToast} controls sit under a notice: ${underToastKeys.join(', ')}`);
   await t.click('bell');
   await t.need('sheet');
   const said = (await t.text('sheet')) || '';
