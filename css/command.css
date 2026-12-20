@@ -7014,3 +7014,5 @@ html[data-theme="dark"] .tk-view.is-on { box-shadow: inset 0 0 0 2px var(--pl-br
 .ec-score-more > summary { list-style: none; display: flex; align-items: center; justify-content: space-between; gap: 8px; min-height: 44px; padding: 0 4px; cursor: pointer; font-size: 14.5px; font-weight: 600; color: var(--pl-ink); border-radius: 8px; }
 .ec-score-more > summary::-webkit-details-marker { display: none; }
 .pl-btn.is-resume { box-shadow: inset 0 0 0 2px var(--pl-brass); }
+/* Wave 5 fixes: the one chosen person among namesakes is marked, never two chips at once. */
+.pl-quick .pl-chip[aria-pressed="true"], .horiz-pill-strip .mini-chip[aria-pressed="true"] { background: var(--pl-primary); color: var(--pl-on-primary); box-shadow: none; }
