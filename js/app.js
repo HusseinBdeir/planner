@@ -7169,7 +7169,8 @@
     if (opts.done) {
       bits.push(`<span class="tabular">Done ${esc(plClock(item.completedAt || item.updatedAt || now))}</span>`);
     }
-    bits.push(`<span class="tabular">${esc(plDur(item.estMin || 20))}</span>`);
+    // A length nobody set is labelled; budgets still count it as 20 min so free time is never overstated.
+    bits.push(item.estSource === 'unknown' ? '<span class="pl-meta-noest">Length not set</span>' : `<span class="tabular">${esc(plDur(item.estMin || 20))}</span>`);
     return `<span class="pl-row-meta">${bits.join('')}</span>`;
   }
 
@@ -7570,7 +7571,7 @@
         </div>
         <div class="pl-next-body">
           ${partial ? `<div class="pl-next-main">${titleHtml}</div>` : `<button type="button" class="pl-next-main" data-act="open-workbench" data-id="${id}">${titleHtml}</button>`}
-          <span class="pl-next-est tabular">${esc(plDur(it.estMin || 20))}</span>
+          <span class="pl-next-est tabular">${it.estSource === 'unknown' ? 'Length not set' : esc(plDur(it.estMin || 20))}</span>
           ${action}
           ${opts.asRow ? `<button type="button" class="pl-row-more" data-act="open-row-menu" data-id="${id}" aria-haspopup="menu" aria-label="More actions for ${title}">${plIcon('more')}</button>` : ''}
         </div>
@@ -7593,12 +7594,14 @@
     return fitOwnerCache.tag;
   }
 
+  const FIT_RECEIPT_MAX_AGE = 18 * 3600000;
   function plFitReceipt() {
     try {
       const rec = JSON.parse(localStorage.getItem(FIT_RECEIPT_KEY) || 'null');
       if (!rec || rec.v !== 1 || !Array.isArray(rec.receipt)) return null;
-      // A receipt from another owner or another day is never offered: it is removed on sight.
-      if (rec.owner !== plFitOwnerTag() || rec.tIso !== todayIso()) {
+      // Another owner's receipt is never offered and is removed on sight. Crossing midnight keeps Undo;
+      // revision checks still protect every later edit. Very old receipts expire.
+      if (rec.owner !== plFitOwnerTag() || !(Date.now() - Number(rec.at || 0) < FIT_RECEIPT_MAX_AGE)) {
         localStorage.removeItem(FIT_RECEIPT_KEY);
         return null;
       }
@@ -7648,17 +7651,30 @@
     } catch {}
   }
 
-  // Urgent decisions that come before optional planning: ready verifications, overdue reminders, missed deadlines.
-  function plFitUrgentIds(model, snap) {
-    const ids = new Set();
-    if (snap) for (const r of [...snap.ready, ...snap.overdue]) ids.add(r.id);
-    else for (const r of plOverdueSet(model, null)) ids.add(r.id);
-    for (const r of model.active) if (Number(r.deadlineAt || 0) > 0 && Number(r.deadlineAt) <= model.now) ids.add(r.id);
-    return [...ids].sort();
+  // Urgent decisions that come before optional planning are exactly the proposal engine's urgent set
+  // (verify, overdue, missed or unmeetable deadlines), so the gate, the cards and Apply always agree.
+  const fitUrgentCache = new WeakMap();
+  function plFitUrgent(model) {
+    if (!window.PlannerProposal || !model) return [];
+    if (fitUrgentCache.has(model)) return fitUrgentCache.get(model);
+    let list = [];
+    try {
+      const p = window.PlannerProposal.propose(plFitOptions(0, {}, model));
+      const seen = new Set();
+      list = (p.urgent || []).filter((u) => u && u.id && !seen.has(u.id) && seen.add(u.id));
+    } catch {
+      list = [];
+    }
+    fitUrgentCache.set(model, list);
+    return list;
   }
 
-  function plFitOptions(allowance, fit = {}) {
-    const model = plModel();
+  function plFitUrgentIds(model) {
+    return plFitUrgent(model).map((u) => u.id).sort();
+  }
+
+  function plFitOptions(allowance, fit = {}, givenModel = null) {
+    const model = givenModel || plModel();
     const tIso = model.tIso;
     const prefs = plPlanPrefs();
     const at = (hhmm) => {
@@ -7685,6 +7701,9 @@
       model,
       allowance,
       budgetMin: PL_BUDGET_MIN,
+      // The budget left is the same number the header shows: every Today plan counts, and one without a
+      // length counts as 20 min. A proposal can never claim more of the 4h budget than the screen does.
+      remainingMin: Math.max(0, PL_BUDGET_MIN - Number(model.plannedToday || 0)),
       workingHours,
       prayerBuffers,
       chosenId,
@@ -7720,10 +7739,67 @@
       'schedule-changed': (id) => `${title(id)} no longer fits the same gap`,
       'choice-changed': () => 'your choice changed',
       'no-fit': () => 'it no longer fits',
-      'not-earlier': (id) => `${title(id)} is no longer earlier`
+      'not-earlier': (id) => `${title(id)} is no longer earlier`,
+      'missed-deadline': (id) => `${title(id)} missed its deadline`,
+      deadline: (id) => `${title(id)} can no longer meet its deadline today`,
+      'invalid-window': () => 'the free time could not be read',
+      'needs-allowance': () => 'no time was chosen',
+      'invalid-selection': () => 'the selection was not valid',
+      'no-replacement': (id) => `nothing else fits in place of ${title(id)}`
     };
     const parts = [...new Set((conflicts || []).map((c) => (words[c.reason] ? words[c.reason](c.id) : `${c.id ? title(c.id) : 'The plan'} changed`)))];
     return parts.slice(0, 3).join(', ');
+  }
+
+  // Every urgent item that holds planning back is visible on Day. Ready and overdue items have their own
+  // cards; missed or unmeetable deadlines (and anything else urgent) are listed here. Nothing moves by itself.
+  function plDeadlinesCardHtml(model, snap) {
+    const shown = new Set([...(snap ? snap.ready : model.ready), ...plOverdueSet(model, snap)].map((r) => r.id));
+    const byId = new Map(model.active.map((r) => [r.id, r]));
+    const rows = plFitUrgent(model).filter((u) => !shown.has(u.id) && byId.has(u.id));
+    if (!rows.length) return '';
+    const when = (ms) => {
+      const iso = epochToIsoLocal(ms);
+      return `${iso === model.tIso ? 'today' : plShortDate(iso)} ${plClock(ms)}`;
+    };
+    const why = (u, r) => {
+      const at = Number(r.deadlineAt || 0);
+      if (u.reason === 'missed-deadline') return at ? `Deadline passed ${when(at)}` : 'Deadline passed';
+      if (u.reason === 'deadline') return at ? `Deadline ${when(at)} can no longer be met today` : 'Deadline can no longer be met today';
+      return u.reason === 'overdue' ? 'Reminder overdue' : 'Needs your review';
+    };
+    const n = rows.length;
+    const list = rows.slice(0, 5);
+    return `
+      <section class="pl-urgent pl-deadlines" id="pl-deadlines" aria-labelledby="pl-deadlines-h" data-deadline-count="${n}">
+        <div class="pl-urgent-head">
+          <div class="pl-urgent-copy">
+            <h2 class="pl-urgent-h tabular" id="pl-deadlines-h">${n} deadline${n === 1 ? '' : 's'} need${n === 1 ? 's' : ''} a decision</h2>
+            <span class="pl-urgent-sub">Open or move each one. Nothing changes by itself.</span>
+          </div>
+        </div>
+        <ul class="pl-dl-list">
+          ${list
+            .map((u) => {
+              const r = byId.get(u.id);
+              const id = esc(u.id);
+              return `
+                <li class="pl-urgent-item" data-deadline-id="${id}">
+                  <span class="pl-urgent-when tabular">${plIcon('alert', 'sm')}${esc(why(u, r))}</span>
+                  <span class="pl-urgent-name">${esc(r.title)}</span>
+                  <span class="pl-urgent-meta">${esc(plPlanWhere(r, model))}</span>
+                  <div class="pl-urgent-acts">
+                    <button type="button" class="pl-btn secondary sm" data-act="open-workbench" data-id="${id}" aria-label="Open ${esc(r.title)}">Open</button>
+                    <button type="button" class="pl-btn ghost sm" data-act="open-move" data-id="${id}" aria-label="Move ${esc(r.title)} to another date">Move</button>
+                  </div>
+                </li>
+              `;
+            })
+            .join('')}
+        </ul>
+        ${n > list.length ? `<button type="button" class="pl-link-btn" data-plan-date="all">${n - list.length} more in All dates</button>` : ''}
+      </section>
+    `;
   }
 
   function plFitWindowName(ms, tIso) {
@@ -7802,7 +7878,9 @@
         `;
       })
       .join('');
-    const needs = (p.exclusions || []).filter((e) => e.reason === 'needs-estimate' && byId.get(e.id));
+    // Only eligible Earlier plans are asked for a length; Today, upcoming and Someday plans never appear here.
+    const earlierIds = new Set(model.buckets.earlier.map((r) => r.id));
+    const needs = (p.exclusions || []).filter((e) => e.reason === 'needs-estimate' && earlierIds.has(e.id) && byId.get(e.id));
     const needsHtml = needs.length
       ? `
         <div class="pl-fit-needs">
@@ -7838,6 +7916,30 @@
     const basis = p.estimated
       ? `Estimate until midnight · working hours not set`
       : `Within working hours ${prefs.workStart} to ${prefs.workEnd}`;
+    // Say why less time is available than chosen, so the header, the cap and "left" always add up.
+    const freeMin = (p.windows || []).reduce((s, [a, b]) => s + Math.floor((b - a) / 60000), 0);
+    const cap = Number(p.capacity || 0);
+    // A timed plan with no length ends the usable time at its start (E's unknownFixed): name it and offer a length.
+    const cutoff = (p.unknownFixed || []).map((u) => ({ ...u, r: byId.get(u.id) })).find((u) => u.r);
+    const capNote =
+      cap < fit.allowance
+        ? `Only ${cap} of your ${fit.allowance} min fit: ${
+            Number(p.remaining) <= cap && Number(p.remaining) < freeMin
+              ? `the 4h budget has ${Number(p.remaining)} min left today`
+              : cutoff
+                ? `free time stops at ${plClock(cutoff.start)} because ${cutoff.r.title} has no length`
+                : p.estimated
+                  ? `${freeMin} min remain before midnight`
+                  : `${freeMin} min remain in working hours`
+          }.`
+        : '';
+    const cutoffHtml = cutoff
+      ? `<div class="pl-fit-need" data-fit-cutoff="${esc(cutoff.id)}"><span class="pl-fit-why">Set a length for ${esc(cutoff.r.title)} at <span dir="ltr">${esc(plClock(cutoff.start))}</span> to plan after it</span>${plFitLengthChipsHtml(cutoff.id, 0)}</div>`
+      : '';
+    const unknownToday = model.buckets.today.filter((r) => r.estSource === 'unknown').length;
+    const unknownNote = unknownToday
+      ? ` · ${unknownToday} plan${unknownToday === 1 ? '' : 's'} on Today without a length counted as 20 min`
+      : '';
     const editTime = fit.editTime
       ? `<div class="pl-fit-pills">${[15, 30, 45, 60]
           .map((m) => `<button type="button" class="pl-fit-pill${m === fit.allowance ? ' is-on' : ''}" data-act="fit-time" data-min="${m}" aria-pressed="${m === fit.allowance}">${m} min</button>`)
@@ -7849,9 +7951,11 @@
           <h2 class="pl-fit-h" id="pl-fit-h">${esc(plFitWindowName(model.now, model.tIso))}</h2>
           <span class="pl-fit-used tabular">${p.used} / ${fit.allowance} min</span>
         </div>
-        <p class="pl-fit-basis">${esc(basis)}${prefs.bufBefore || prefs.bufAfter ? ` · prayer buffers ${prefs.bufBefore}/${prefs.bufAfter} min` : ''} · <button type="button" class="pl-link-btn" data-act="fit-prefs">Hours and buffers</button></p>
-        ${fit.note ? `<p class="pl-fit-note" role="status">${esc(fit.note)}</p>` : ''}
-        ${held ? `<div class="pl-fit-held" role="status"><span>Urgent items come first.</span><button type="button" class="pl-btn ghost sm" data-act="fit-defer">Defer for this planning</button></div>` : ''}
+        <p class="pl-fit-basis">${esc(basis)} · <span class="tabular">${esc(plDur(Number(p.remaining) || 0))}</span> of the 4h budget left${prefs.bufBefore || prefs.bufAfter ? ` · prayer buffers ${prefs.bufBefore}/${prefs.bufAfter} min` : ''}${esc(unknownNote)} · <button type="button" class="pl-link-btn" data-act="fit-prefs">Hours and buffers</button></p>
+        ${capNote ? `<p class="pl-fit-cap tabular">${esc(capNote)}</p>` : ''}
+        ${cutoffHtml}
+        ${fit.note && !held ? `<p class="pl-fit-note">${esc(fit.note)}</p>` : ''}
+        ${held ? `<div class="pl-fit-held" role="status"><span>${esc(fit.note || 'Urgent items come first.')}</span><button type="button" class="pl-btn ghost sm" data-act="fit-defer">Defer for this planning</button></div>` : ''}
         ${n ? `<ul class="pl-fit-list" aria-label="Proposed plans">${rows}</ul>` : empty}
         <div class="pl-fit-slack">
           <span class="tabular">${Math.max(0, p.slack)} min left</span>
@@ -7901,9 +8005,10 @@
     const rec = plFitReceipt();
     if (!rec) return '';
     const n = rec.receipt.length;
+    const where = rec.tIso === todayIso() ? 'today' : plShortDate(rec.tIso);
     return `
-      <div class="pl-fit-done" id="pl-fit-done" role="status">
-        <span class="pl-fit-done-copy tabular">Moved ${n} earlier plan${n === 1 ? '' : 's'} to today · ${esc(plDur(rec.used || 0))}</span>
+      <div class="pl-fit-done" id="pl-fit-done">
+        <span class="pl-fit-done-copy tabular">Moved ${n} earlier plan${n === 1 ? '' : 's'} to ${esc(where)} · ${esc(plDur(rec.used || 0))}</span>
         <button type="button" class="pl-btn secondary sm" data-act="fit-undo" aria-label="Undo: move ${n} plan${n === 1 ? '' : 's'} back to their earlier dates">${plIcon('undo', 'sm')}<span>Undo</span></button>
       </div>
     `;
@@ -7930,8 +8035,15 @@
       return;
     }
     const opts = plFitOptions(fit.allowance, fit);
-    const urgent = plFitUrgentIds(opts.model, plSnapshot(opts.model));
-    if (urgent.length && !plFitDeferValid(opts.model, urgent)) return;
+    const urgent = plFitUrgentIds(opts.model);
+    if (urgent.length && !plFitDeferValid(opts.model, urgent)) {
+      // Urgent work appeared after the preview: never a dead button. Show it, hold Apply and say why.
+      const why = plFitConflictText(plFitUrgent(opts.model).slice(0, 3));
+      fit.note = `Not applied yet: ${why || 'urgent work needs review'}. Review it above or defer it for this planning.`;
+      renderPlanningView(); // the held banner (role=status) speaks this once
+      document.querySelector('#pl-fit [data-act="fit-defer"], #pl-fit [data-act="fit-cancel"]')?.focus({ preventScroll: true });
+      return;
+    }
     fit.applying = true;
     const res = window.PlannerProposal.apply(fit.preview, opts);
     if (!res.ok) {
@@ -7970,8 +8082,7 @@
     syncAll().catch(() => {});
     const n = res.changes.length;
     const msg = `Moved ${n} plan${n === 1 ? '' : 's'} to today. Undo is at the top of Today.`;
-    showToast(msg);
-    plAnnounce(msg);
+    showToast(msg); // the toast stack is a polite live region, so this is spoken once
     plFlashRows(res.changes.map((c) => c.id));
     const stage = document.getElementById('cmd-stage');
     if (stage) stage.scrollTop = 0;
@@ -7979,8 +8090,15 @@
   }
 
   function plFitUndo() {
-    const rec = plFitReceipt();
-    if (!rec || !window.PlannerProposal) return;
+    const rec = window.PlannerProposal ? plFitReceipt() : null;
+    if (!rec) {
+      // Never a silent dead button: the receipt expired, belongs to another owner or was already used.
+      renderPlanningView();
+      const msg = 'Undo is no longer available for that change. Nothing moved.';
+      showToast(msg); // the toast stack is a polite live region, so this is spoken once
+      document.querySelector('#pl-earlier [data-act="open-earlier-review"], #planning-head [data-act="open-date-picker"]')?.focus({ preventScroll: true });
+      return;
+    }
     const res = window.PlannerProposal.undo(rec.receipt, plModel());
     plFitCommit(res.changes);
     plFitClearReceipt();
@@ -7993,8 +8111,7 @@
       : kept.length
         ? `Moved ${res.changes.length} back. ${kept.join(', ')} changed since and stay${kept.length === 1 ? 's' : ''} as ${kept.length === 1 ? 'it is' : 'they are'}.`
         : `Moved ${res.changes.length} plan${res.changes.length === 1 ? '' : 's'} back to ${res.changes.length === 1 ? 'its' : 'their'} earlier date${res.changes.length === 1 ? '' : 's'}`;
-    showToast(msg);
-    plAnnounce(msg);
+    showToast(msg); // the toast stack is a polite live region, so this is spoken once
     document.querySelector('#pl-earlier [data-act="fit-time"], #pl-earlier [data-act="open-earlier-review"], #planning-head [data-act="open-date-picker"]')?.focus({ preventScroll: true });
   }
 
@@ -8010,6 +8127,7 @@
     syncAll().catch(() => {});
     if (state.plFit) plFitPropose(state.plFit.allowance, { note: `${r.title} set to ${m} min.` });
     renderPlanningView();
+    plAnnounce(`${r.title} set to ${m} min. The proposal was updated.`);
     document.querySelector(`#pl-fit [data-fit-id="${CSS.escape(id)}"] [data-act="fit-est"], #pl-fit [data-act="fit-apply"], #pl-fit [data-act="fit-cancel"]`)?.focus({ preventScroll: true });
   }
 
@@ -8090,7 +8208,7 @@
     const overdue = plOverdueCardHtml(model, snap, { asRow: Boolean(overdueLead && skipIds.has(overdueLead.id)) });
     // Whichever urgent set holds the snapshot's next decision leads; the other follows directly.
     // An applied fit stays undoable at the top; an open proposal is the decision right after urgent work.
-    let main = plFitDoneHtml() + (kind === 'overdue' ? overdue + ready : ready + overdue);
+    let main = plFitDoneHtml() + (kind === 'overdue' ? overdue + ready : ready + overdue) + plDeadlinesCardHtml(model, snap);
     main += plFitCardHtml(model, snap);
     main += plNextCardHtml(model, snap, { asRow: Boolean(nextItem && skipIds.has(nextItem.id)) });
     const b = model.buckets;
@@ -8356,7 +8474,10 @@
           <span class="pl-load-bar${over > 0 ? ' is-over' : ''}" role="img" aria-label="${esc(plDur(planned))} of 4h budget"><i style="width:${pct}%"></i></span>
           <span><strong class="tabular">${esc(plDur(planned))}</strong> of <span class="tabular">4h</span> budget${
             over > 0 ? ` · <span class="pl-over-word tabular">Over by ${esc(plDur(over))}</span>` : ''
-          }</span>
+          }${(() => {
+            const u = plItemsOn(iso, model).filter((r) => r.estSource === 'unknown').length;
+            return u ? ` · <span class="tabular">${u}</span> without a length, counted as 20 min` : '';
+          })()}</span>
         `;
       }
       if (isToday) {
@@ -9519,7 +9640,7 @@
     }
     if (inSheet) plRenderAlarmReview(after);
     else document.querySelector('#view-planning [data-act="open-alarm-review"], #planning-head [data-act="open-date-picker"]')?.focus({ preventScroll: true });
-    plAnnounce(label);
+    // Spoken once: by the review's status line (role=status) or by the toast stack (aria-live).
   }
 
   // Spoken confirmation for changes whose visual feedback may be skipped (reduced motion, a sheet on top).
@@ -9727,6 +9848,7 @@
         const fit = state.plFit;
         if (!fit || !window.PlannerProposal) return true;
         const outTitle = state.reminders.find((r) => r.id === id)?.title || 'that plan';
+        // The whole preview goes back (with its swapTrail) so repeated Swaps cycle every replacement for this slot.
         const next = window.PlannerProposal.swap(fit.preview, id, plFitOptions(fit.allowance, fit));
         if (!next.ok) {
           if ((next.conflicts || []).some((c) => c.reason === 'no-replacement')) fit.note = `No other plan fits in place of ${outTitle}.`;
@@ -9757,7 +9879,9 @@
         return true;
       case 'fit-defer': {
         const model = plModel();
-        plFitSetDefer({ owner: plFitOwnerTag(), tIso: model.tIso, ids: plFitUrgentIds(model, plSnapshot(model)), at: Date.now() });
+        plFitSetDefer({ owner: plFitOwnerTag(), tIso: model.tIso, ids: plFitUrgentIds(model), at: Date.now() });
+        // An open proposal is rebuilt so it already includes the deferred items and the next Apply works.
+        if (state.plFit) plFitPropose(state.plFit.allowance, { note: 'Urgent items deferred for this planning. Their dates and alerts are unchanged.' });
         renderPlanningView();
         document.querySelector('#pl-fit [data-act="fit-apply"], [data-act="fit-time"][data-min="30"]')?.focus({ preventScroll: true });
         plAnnounce('Urgent items are deferred for this planning only. Their dates and alerts are unchanged.');

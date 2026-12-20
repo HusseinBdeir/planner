@@ -6923,3 +6923,10 @@ html[data-theme="dark"] .pl-fit-pill.is-on, html[data-theme="dark"] .pl-fit-pill
   .pl-fit { padding: 10px 10px 10px 12px; }
   .pl-fit-acts .pl-btn { flex: 1 1 auto; }
 }
+
+/* ---------- Wave 3 corrections: visible deadlines, capacity cap, unknown lengths ---------- */
+.pl-deadlines .pl-dl-list { list-style: none; margin: 0; padding: 0; display: grid; }
+.pl-deadlines .pl-urgent-item:first-child { margin-top: 8px; }
+.pl-deadlines > .pl-link-btn { margin-top: 6px; min-height: 44px; }
+.pl-fit-cap { margin: 0; padding: 6px 12px; border-radius: 10px; background: var(--pl-tray); font-size: 13.5px; color: var(--pl-ink-2); }
+.pl-meta-noest { color: var(--pl-hold); font-weight: 500; }
