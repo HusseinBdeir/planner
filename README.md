@@ -35,7 +35,7 @@ Run `node scripts/verify_planner_focus.cjs` and `node scripts/verify_planner_foc
 
 ## Delegation, reminders and evening close
 
-Open Decisions to check a transfer or review a staff report. Check the recipient and edit a follow-up before sharing. Only "I sent it" records contact. A staff report still needs a decision. Reopen changed evidence before verifying.
+Open Delegation and choose Follow-ups to review a staff report. Check a transfer from Today or Tasks. Check the recipient and edit a follow-up before sharing. Only "I sent it" records contact. A staff report still needs a decision. Reopen changed evidence before verifying.
 
 Prayer reminder preferences are separate from delivery on this device. Check setup in Prayers. The untouched Score starts at 50%. Close the day without moving unfinished work or pin up to three priorities for tomorrow. Resume an interrupted close before starting a new one.
 
