@@ -10,6 +10,7 @@ const APP_SHELL = [
   './js/endpoints.js?v=45.4.0',
   './js/planner_engine.js?v=45.4.0',
   './js/planning/snapshot.js?v=45.4.0',
+  './js/planning/proposal.js?v=45.4.0',
   './js/app.js?v=45.4.0',
   './manifest.json?v=45.4.0',
   './icon.svg?v=45.4.0',
