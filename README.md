@@ -40,3 +40,13 @@ Open Delegation and choose Follow-ups to review a staff report. Check a transfer
 Prayer reminder preferences are separate from delivery on this device. Check setup in Prayers. The untouched Score starts at 50%. Close the day without moving unfinished work or pin up to three priorities for tomorrow. Resume an interrupted close before starting a new one.
 
 The strict layout and daily checks cover the people, evidence, prayer and overnight paths with synthetic data.
+
+## Installed app and recovery
+
+Use Today or Capture from the installed shortcuts where available. Sharing text or a URL into Planner opens an editable local draft. Check the draft and save once. Older ?ingest= links also require review. The app caches only its release files for offline launch. Private drafts, focus progress and pending work use device storage. Keep that storage intact while changes are pending.
+
+Routines start off. Test the example, set quiet hours and enable a routine to prepare a draft after Fajr, review promises at close or revisit a repeatedly deferred series. Routines run in Planner on open, resume or close. They never approve work or send messages.
+
+Check sync status before changing devices. Retry a failed sync and review competing edits. Local operation IDs protect against stale acknowledgements. The relay still uses its existing merge protocol. Work changed remotely between the read and write may require reconciliation.
+
+Run `node scripts/verify_planner_installed.cjs` for the isolated offline, upgrade, recovery and performance checks.
