@@ -12796,7 +12796,7 @@
   const RT_COPY = {
     fajr: {
       name: 'Morning draft after Fajr',
-      example: 'Prepares a 45 min draft from flexible earlier plans for you to review. Fixed plans stay in place; nothing moves until you apply it.'
+      example: 'Review a 45 min draft. Fixed plans stay put.'
     },
     promises: {
       name: 'Unresolved promises at close',
@@ -12976,7 +12976,7 @@
       return;
     }
     const body = `
-      <p class="pl-sheet-p">Optional and off until you turn one on. A routine runs only while Planner is open on this device, never in the background. It prepares a suggestion here and never moves, sends, completes, verifies or deletes anything, and it does not send notifications.</p>
+      <p class="pl-sheet-p">Routines suggest changes while Planner is open on this device. You choose what to apply.</p>
       ${RT_IDS.map((id) => plRoutineCardHtml(id, s)).join('')}
       ${plActivityHtml()}
     `;
