@@ -375,6 +375,8 @@
       localStorage.removeItem(PAIR_STORE_KEY);
       localStorage.removeItem('theo_cmd_fit_receipt_v1'); // an apply receipt belongs to the signed-in owner only
       localStorage.removeItem('theo_cmd_focus_v1'); // so does task progress on this device
+      localStorage.removeItem('theo_cmd_close_draft_v1'); // and an unfinished evening close
+      state.ecDraft = null;
     } catch {}
     CLOUD_KEY = '';
     updatePairBannerState();
@@ -1625,15 +1627,18 @@
       // Ignore entries for a link this plan no longer uses (owner changed or link never handed off).
       if (!rem.taskToken || (dTask.token && dTask.token !== rem.taskToken)) continue;
       if (dTask.assigneeName && rem.assigneeName && dTask.assigneeName.toLowerCase() !== String(rem.assigneeName).toLowerCase()) continue;
-      const staffTs = dTask.staffUpdatedAt ? new Date(dTask.staffUpdatedAt).getTime() : 0;
+      const staffTs = dTask.staffUpdatedAt ? new Date(dTask.staffUpdatedAt).getTime() || 0 : 0;
+      // Evidence only moves forward: verification is final, a report from before the owner's last update or
+      // no newer than the evidence already held (a replay or a late older delivery) never replaces it.
+      if (rem.completed || rem.delegationStatus === 'verified') continue;
+      const ownerTs = Number(rem.ownerStatusAt || 0);
+      const heldTs = Number(rem.staffUpdatedAt) || Date.parse(rem.staffUpdatedAt || '') || 0;
+      if (staffTs ? staffTs < ownerTs || staffTs <= heldTs : ownerTs > 0 || heldTs > 0) continue;
       const prevStatus = rem.delegationStatus || 'assigned';
       const prevNote = rem.staffNote || '';
       const nextStatus = dTask.delegationStatus || prevStatus;
       const nextNote = dTask.staffNote || prevNote;
-      const statusChanged =
-        Boolean(dTask.delegationStatus) &&
-        nextStatus !== prevStatus &&
-        staffTs >= Number(rem.ownerStatusAt || 0);
+      const statusChanged = Boolean(dTask.delegationStatus) && nextStatus !== prevStatus;
       const noteChanged = Boolean(dTask.staffNote) && nextNote !== prevNote;
 
       if (statusChanged || noteChanged) {
@@ -1822,14 +1827,15 @@
       }
     }
 
-    // Match against BHFIRMS Team Roster
+    // Match against BHFIRMS Team Roster. A name shared by two members keeps no ID, so the owner confirms who.
     if (!assigneeName) {
       for (const m of state.teamRoster) {
         const rx = new RegExp(`\\b${m.name}\\b`, 'i');
         if (rx.test(text)) {
+          const unique = rosterUniqueByName(m.name);
           assigneeName = m.name;
-          assigneeId = m.id;
-          assigneeBu = m.bu;
+          assigneeId = unique ? unique.id : '';
+          assigneeBu = unique ? unique.bu : '';
           if (/\b(check|prepare|send|fix|inspect|verify|handle|complete|follow up|update|review)\b/i.test(s)) {
             isDelegation = true;
           }
@@ -1837,9 +1843,7 @@
         }
       }
     } else {
-      const found = state.teamRoster.find(
-        (m) => m.name.toLowerCase() === assigneeName.toLowerCase()
-      );
+      const found = rosterUniqueByName(assigneeName);
       if (found) {
         assigneeId = found.id;
         assigneeName = found.name;
@@ -5298,7 +5302,8 @@
       const m = state.teamRoster.find((x) => x.id === assigneeId);
       if (m) assigneeName = m.name;
     } else if (assigneeName && !assigneeId) {
-      const m = state.teamRoster.find((x) => x.name.toLowerCase() === assigneeName.toLowerCase());
+      // Shared, Shortcut and relay captures bind a member only when the name is unique; otherwise Confirm owner.
+      const m = rosterUniqueByName(assigneeName);
       if (m) assigneeId = m.id;
     }
 
@@ -5764,12 +5769,38 @@
     return `${base}?task=${encodeURIComponent(item.id)}&token=${encodeURIComponent(item.taskToken || '')}`;
   }
 
+  // Stable person identity: the saved member ID wins; a name alone resolves only when exactly one team
+  // member has it. Two people with the same name are never merged or guessed between.
+  // The one team member with this name, or undefined when nobody or several members share it.
+  function rosterUniqueByName(name) {
+    const n = String(name || '').trim().toLowerCase();
+    if (!n) return undefined;
+    const same = (state.teamRoster || []).filter((m) => m && String(m.name || '').trim().toLowerCase() === n);
+    return same.length === 1 ? same[0] : undefined;
+  }
+
   function findRosterMemberFor(item) {
-    return state.teamRoster.find(
-      (m) =>
-        (item.assigneeId && m.id === item.assigneeId) ||
-        (item.assigneeName && m.name.toLowerCase() === String(item.assigneeName).toLowerCase())
-    );
+    if (!item) return undefined;
+    if (item.assigneeId) {
+      const byId = state.teamRoster.find((m) => m.id === item.assigneeId);
+      if (byId) return byId;
+    }
+    return rosterUniqueByName(item.assigneeName);
+  }
+
+  // How sure Planner is about an assignment's owner: 'known' (one member), 'ambiguous' (several members share
+  // the name) or 'unknown' (not on the team). Only a known owner can receive a share or a digest.
+  function dlOwnerState(item) {
+    if (!item || !item.assigneeName) return 'none';
+    if (findRosterMemberFor(item)) return 'known';
+    const name = String(item.assigneeName).trim().toLowerCase();
+    return state.teamRoster.some((m) => String(m.name || '').trim().toLowerCase() === name) ? 'ambiguous' : 'unknown';
+  }
+
+  // Grouping key for one person: their member ID when known, otherwise the name (never across two IDs).
+  function dlPersonKey(item) {
+    const m = findRosterMemberFor(item);
+    return m ? `id:${m.id}` : `name:${String(item.assigneeName || '').trim().toLowerCase()}`;
   }
 
   // Honest target line: a real alert time when there is one, otherwise the planned day without a time.
@@ -5814,22 +5845,27 @@
   }
 
   // Pure: digest text for one person. Items without a token use the matching entry in `tokens`.
-  function buildDigestShare(personName, tokens = {}) {
-    const cleanPerson = String(personName || '').trim();
-    if (!cleanPerson) return null;
-    const member = state.teamRoster.find(
-      (m) => m.name.toLowerCase() === cleanPerson.toLowerCase() || m.id === cleanPerson
-    );
-    const targetName = member ? member.name : cleanPerson;
+  // One recipient per digest, resolved by stable member ID. A name shared by two team members is refused
+  // instead of guessed, and plans of one person never join another person's digest. Staff-reported items
+  // wait for the owner's review, so they are not nudged again.
+  function buildDigestShare(personRef, tokens = {}) {
+    const ref = String(personRef || '').trim();
+    if (!ref) return null;
+    const lower = (s) => String(s || '').trim().toLowerCase();
+    let member = state.teamRoster.find((m) => m.id === ref || `id:${m.id}` === ref);
+    const nameRef = member ? '' : lower(ref.replace(/^name:/, ''));
+    if (!member && nameRef) {
+      const same = state.teamRoster.filter((m) => lower(m.name) === nameRef);
+      if (same.length > 1) return { targetName: same[0].name, member: null, items: [], phone: '', msg: '', waUrl: '', ambiguous: true };
+      member = same[0];
+    }
+    const targetName = member ? member.name : ref.replace(/^name:/, '');
+    const key = member ? `id:${member.id}` : `name:${lower(targetName)}`;
     const items = state.reminders.filter(
-      (r) =>
-        !r.completed &&
-        !r.deleted &&
-        isDelegatedItem(r) &&
-        String(r.assigneeName || '').toLowerCase() === targetName.toLowerCase()
+      (r) => !r.completed && !r.deleted && isDelegatedItem(r) && r.assigneeName && r.delegationStatus !== 'done' && dlPersonKey(r) === key
     );
     const phone = (member?.phone || '').replace(/[^0-9]/g, '');
-    if (!items.length) return { targetName, member, items, phone, msg: '', waUrl: '' };
+    if (!items.length) return { targetName, member, items, phone, msg: '', waUrl: '', key };
     const lines = items.map((it, idx) => {
       const link = getDelegationMagicUrl({ ...it, taskToken: it.taskToken || tokens[it.id] || '' });
       const stLabel =
@@ -5851,7 +5887,7 @@
     const waUrl = phone
       ? `https://wa.me/${phone}?text=${encodeURIComponent(msg)}`
       : `https://wa.me/?text=${encodeURIComponent(msg)}`;
-    return { targetName, member, items, phone, msg, waUrl };
+    return { targetName, member, items, phone, msg, waUrl, key };
   }
 
   // Saves a staff status token only when the user explicitly opens WhatsApp or copies the link.
@@ -6248,9 +6284,11 @@
             ? 'var(--brass-bright)'
             : 'var(--crimson)';
     }
+    // An untouched day shows its 50% as a starting value, not as a recorded score. Arithmetic is unchanged.
+    const recordedToday = scDayRecorded(todayIso());
     if (scoreDeltaEl) {
       const sign = todaySc.netDelta >= 0 ? `+${todaySc.netDelta}%` : `${todaySc.netDelta}%`;
-      scoreDeltaEl.textContent = `50% ${sign}`;
+      scoreDeltaEl.textContent = recordedToday ? `50% ${sign}` : 'starting value';
     }
     // Score badge is a quiet dot only after Maghrib while today's close is still open.
     const tIso = todayIso();
@@ -7197,7 +7235,7 @@
             <span class="pl-row-title">${star}${title}</span>
             <span class="pl-row-meta"><span>${why}</span><span>${esc(plUnitLabel(item))}</span>${Number(item.amount) > 0 ? `<span class="tabular">$${fmtInt(item.amount)}</span>` : ''}<span class="tabular">${esc(plDur(item.estMin || 20))}</span></span>
           </button>
-          <button type="button" class="pl-verify-btn" data-act="open-verify" data-id="${id}" aria-label="Verify ${title}">Verify</button>
+          <button type="button" class="pl-verify-btn" data-act="open-verify" data-id="${id}" aria-label="${esc(plEvidenceLabel(item))}: ${title}">${esc(plEvidenceLabel(item))}</button>
         </div>
       `;
     }
@@ -7446,7 +7484,7 @@
           }
           ${
             s === 'evening' && isToday
-              ? `<div class="pl-close-row"><button type="button" class="pl-btn secondary" data-open-evening-close="1">${plIcon('moon')}<span>Evening close</span><span class="pl-btn-hint tabular">from ${esc(plEveningCloseTime(iso))}</span></button></div>`
+              ? `<div class="pl-close-row">${ecCloseButtonHtml('pl-btn secondary', 'Evening close', `from ${plEveningCloseTime(iso)}`)}</div>`
               : ''
           }
         </section>
@@ -9950,7 +9988,14 @@
     plAfterMoves([item], `Moved to ${where}`, item.id);
   }
 
-  function plOpenVerifySheet(id) {
+  // What a ready item needs from the owner, in words: a staff report, a money transfer or another hold.
+  function plEvidenceLabel(item) {
+    if (item && item.delegationStatus === 'done') return 'Review report';
+    if (item && (Number(item.amount) > 0 || item.kind === 'payment' || item.category === 'payments')) return 'Check transfer';
+    return 'Check hold';
+  }
+
+  function plOpenVerifySheet(id, opts = {}) {
     const item = state.reminders.find((r) => r.id === id);
     if (!item) return;
     const now = Date.now();
@@ -9963,23 +10008,41 @@
     if (item.delegationStatus === 'done') rows.push(['Staff status', 'Reported done, waiting for your verification']);
     const steps = Array.isArray(item.checklist) ? item.checklist : [];
     if (steps.length) rows.push(['Checklist', `${steps.filter((s) => s.done).length} of ${steps.length} done`]);
+    // A staff report and a matured transfer are different checks; neither is ever approved by a timer or a report.
+    const isReport = item.delegationStatus === 'done';
+    const isTransfer = plEvidenceLabel(item) === 'Check transfer';
+    // The exact evidence on screen is what Verify approves: a later report or edit needs a fresh look.
+    state.plVerify = { id: item.id, rev: plRecRev(item) };
+    const reportAt = Number(item.staffUpdatedAt) || Date.parse(item.staffUpdatedAt || '') || 0;
+    // Stale: the report predates the owner's last change to this assignment, or is several days old.
+    const stale = isReport && reportAt > 0 && (Number(item.ownerStatusAt || 0) > reportAt || now - reportAt > 3 * 86400000);
+    if (isReport && reportAt) rows.push(['Reported', `${dlRelTime(reportAt, now)}${item.assigneeName ? ` by ${item.assigneeName}` : ''}`]);
+    const kindTitle = isReport ? 'Review report' : isTransfer ? 'Check transfer' : 'Check hold';
     const body = `
+      ${opts.changed ? '<p class="pl-fit-note pl-verify-changed" role="status">This changed while it was open and was not verified. Review the updated evidence below, then verify again.</p>' : ''}
       <dl class="pl-evidence">
         ${rows.map(([k, v]) => `<div><dt>${esc(k)}</dt><dd class="tabular">${esc(v)}</dd></div>`).join('')}
       </dl>
-      ${item.staffNote ? `<div class="pl-note"><span class="pl-field-label">Staff note</span><p>${esc(item.staffNote)}</p></div>` : ''}
+      ${stale ? `<p class="pl-warn pl-verify-stale" role="status">This report is from ${esc(plShortDate(epochToIsoLocal(reportAt)))}${Number(item.ownerStatusAt || 0) > reportAt ? `, before your last update on ${esc(plShortDate(epochToIsoLocal(item.ownerStatusAt)))}` : ''}. Check it still covers what you asked before verifying.</p>` : ''}
+      ${item.staffNote ? `<div class="pl-note"><span class="pl-field-label">Staff note</span><p>${esc(item.staffNote)}</p></div>` : isReport ? '<p class="pl-quiet">No note came with this report.</p>' : ''}
       ${item.notes ? `<div class="pl-note"><span class="pl-field-label">Notes</span><p>${esc(item.notes)}</p></div>` : ''}
-      <p class="pl-sheet-p">Verifying records this as complete by you. Nothing is sent to anyone.</p>
+      <p class="pl-sheet-p">${isTransfer ? 'Check the amount and the receipt in your bank or app first. ' : isReport ? 'Check the work itself, not only the report. ' : ''}Verifying records this as complete by you. Nothing is sent to anyone.</p>
       <div class="pl-sheet-foot">
         <button type="button" class="pl-btn primary block" data-act="verify-complete" data-id="${esc(item.id)}">${plIcon('check')}<span>Verify and complete</span></button>
         <div class="pl-foot-row">
-          ${item.delegationStatus === 'done' ? '' : `<button type="button" class="pl-btn secondary" data-act="snooze-1d" data-id="${esc(item.id)}">Wait 24h</button><button type="button" class="pl-btn secondary" data-act="snooze-3d" data-id="${esc(item.id)}">Wait 3 days</button>`}
+          ${
+            isReport
+              ? item.assigneeName
+                ? `<button type="button" class="pl-btn secondary" data-act="dl-nudge" data-id="${esc(item.id)}">Ask ${esc(item.assigneeName)} to clarify</button>`
+                : ''
+              : `<button type="button" class="pl-btn secondary" data-act="snooze-1d" data-id="${esc(item.id)}">Wait 24h</button><button type="button" class="pl-btn secondary" data-act="snooze-3d" data-id="${esc(item.id)}">Wait 3 days</button>`
+          }
           <button type="button" class="pl-btn ghost" data-act="open-workbench" data-id="${esc(item.id)}">Details</button>
           <button type="button" class="pl-btn ghost" data-act="sheet-cancel">Not yet</button>
         </div>
       </div>
     `;
-    plOpenSheet('verify', esc(item.title), body, {
+    plOpenSheet('verify', `<span class="pl-verify-kind">${kindTitle}</span> ${esc(item.title)}`, body, {
       sub: isReadyNowItem(item, now)
         ? `Ready to verify · ${esc(isHoldOrTimerRecord(item) && item.delegationStatus !== 'done' ? `waited until ${plClock(t || now)}` : `${item.assigneeName || 'Staff'} reported done`)}`
         : isDelegatedItem(item) && item.assigneeName
@@ -10237,6 +10300,14 @@
       case 'verify-complete': {
         const item = state.reminders.find((r) => r.id === id);
         if (!item) return true;
+        // Approve only the evidence that was shown. A report, note or edit that arrived after the sheet opened
+        // re-renders the review and needs a new, explicit confirmation.
+        if (!state.plVerify || state.plVerify.id !== id || state.plVerify.rev !== plRecRev(item)) {
+          plOpenVerifySheet(id, { changed: true });
+          plAnnounce('This changed while it was open. Review the update, then verify again.');
+          return true;
+        }
+        state.plVerify = null;
         closeActiveSheet({ restoreFocus: false });
         if (!item.completed) plToggleDone(item);
         document.querySelector('#view-planning [data-act="open-verify"], #planning-head [data-act="open-date-picker"]')?.focus({ preventScroll: true });
@@ -11037,23 +11108,39 @@
     if (it.completed) return { key: 'verified', label: 'Verified by you', tone: 'ready', next: null };
     if (!it.assigneeName) return { key: 'unassigned', label: 'Unassigned', tone: 'hold', next: { act: 'whatsapp', label: 'Pick owner' } };
     const st = it.delegationStatus || 'assigned';
+    // A name that is not one known team member (shared by two, or not on the team, e.g. from a shortcut or
+    // shared text) is never shared to silently: the next action is to confirm who it is.
+    if (st === 'assigned' && dlOwnerState(it) !== 'known') {
+      return { key: 'assigned', label: `Not sent yet · owner to confirm`, tone: 'hold', next: { act: 'dl-pick-owner', label: 'Confirm owner' } };
+    }
     const map = {
       assigned: { label: 'Not sent yet', tone: 'muted', next: { act: 'dl-share', label: 'Share' } },
       sent: { label: 'Shared, not seen', tone: 'hold', next: { act: 'dl-nudge', label: 'Nudge' } },
       seen: { label: 'Seen', tone: 'del', next: { act: 'dl-nudge', label: 'Nudge' } },
       working: { label: 'Working', tone: 'del', next: { act: 'dl-nudge', label: 'Nudge' } },
       blocked: { label: 'Blocked', tone: 'urgent', next: { act: 'dl-nudge', label: 'Follow up' } },
-      done: { label: 'Staff reported done', tone: 'ready', next: { act: 'open-verify', label: 'Review and verify' } },
+      done: { label: 'Staff reported done', tone: 'ready', next: { act: 'open-verify', label: 'Review report' } },
       verified: { label: 'Verified by you', tone: 'ready', next: null }
     };
     return { key: st, ...(map[st] || map.assigned) };
   }
 
   function dlNeedsFollowUp(it, now) {
+    return Boolean(dlFollowReason(it, now));
+  }
+
+  // Why a follow-up is due, in words: a passed promise and silence are different problems.
+  function dlFollowReason(it, now) {
     const st = it.delegationStatus || 'assigned';
-    if (!['sent', 'seen', 'working'].includes(st) || !it.assigneeName) return false;
+    if (!['sent', 'seen', 'working'].includes(st) || !it.assigneeName) return '';
     const due = Number(it.dueAt || it.matureAt || 0);
-    return (due > 0 && now > due) || now - dlLastUpdateAt(it) > 24 * 3600000;
+    if (due > 0 && now > due) return 'Promised date passed';
+    const quiet = now - dlLastUpdateAt(it);
+    if (quiet > 24 * 3600000) {
+      const days = Math.floor(quiet / 86400000);
+      return `No update for ${days} day${days === 1 ? '' : 's'}`;
+    }
+    return '';
   }
 
   function dlRowHtml(it, now) {
@@ -11069,6 +11156,10 @@
           <span class="pl-row-title">${esc(it.title)}</span>
           <span class="pl-row-meta">
             <span class="dl-stage tone-${stage.tone}">${esc(stage.label)}</span>
+            ${(() => {
+              const why = !it.completed ? dlFollowReason(it, now) : '';
+              return why ? `<span class="dl-why${why.startsWith('Promised') ? ' is-late' : ''}">${esc(why)}</span>` : '';
+            })()}
             <span class="pl-meta-person">${it.assigneeName ? `@${esc(it.assigneeName)}` : 'No owner'}</span>
             <span class="tabular${overdue ? ' pl-warn' : ''}">${overdue ? 'Overdue, promised ' : 'Promised '}${esc(dlPromised(it))}</span>
             <span class="tabular">Updated ${esc(dlRelTime(dlLastUpdateAt(it), now))}</span>
@@ -11123,12 +11214,36 @@
     return parts.join('');
   }
 
+  function dlTeamMenuHtml() {
+    const names = (n) => state.teamRoster.filter((m) => String(m.name).trim().toLowerCase() === String(n).trim().toLowerCase()).length;
+    const people = state.teamRoster.map((m) =>
+      plMenuItem({
+        icon: 'people',
+        label: `${m.name}${names(m.name) > 1 || m.role ? ` · ${m.role || BHFIRMS_BUS.find((b) => b.id === m.bu)?.short || 'team'}` : ''}`,
+        hint: m.phone ? 'WhatsApp saved' : 'No number',
+        attrs: { 'data-act': 'dl-team-person', 'data-member-id': m.id }
+      })
+    );
+    return [
+      ...people,
+      people.length ? '<div class="pl-menu-sep" role="separator"></div>' : '',
+      plMenuItem({ icon: 'edit', label: 'Manage roster', hint: String(state.teamRoster.length), attrs: { 'data-act': 'dl-team-roster' } }),
+      plMenuItem({ icon: 'plus', label: 'Add a person', attrs: { 'data-act': 'dl-team-add' } }),
+      plMenuItem({ icon: 'list', label: 'Register: every assignment by person', attrs: { 'data-act': 'dl-open-register' } })
+    ].join('');
+  }
+
+  // Team members plus one card for each name that is not exactly one member (not on the team, or shared
+  // by two members), so no assignment disappears and none is shown under the wrong person.
   function dlRosterPeople(delegated) {
     const people = [...state.teamRoster];
     for (const r of delegated) {
       const nm = String(r.assigneeName || '').trim();
-      if (nm && !people.some((m) => m.name.toLowerCase() === nm.toLowerCase())) {
-        people.push({ id: `inferred_${nm.toLowerCase()}`, name: nm, role: 'Team Member', bu: r.buId || '', phone: '' });
+      if (!nm || findRosterMemberFor(r)) continue;
+      const id = `inferred_${nm.toLowerCase()}`;
+      if (!people.some((m) => m.id === id)) {
+        const shared = dlOwnerState(r) === 'ambiguous';
+        people.push({ id, name: nm, role: shared ? 'Owner to confirm: two people share this name' : 'Not on the team yet', bu: r.buId || '', phone: '' });
       }
     }
     return people;
@@ -11167,11 +11282,11 @@
           </section>`
         : '';
 
+    // Register lives in the Roster and register menu; People and Pipeline stay one tap away.
     const tabs = [
       ['followups', 'Follow-ups', needYou],
       ['pipeline', 'Pipeline', filtered.length],
       ['people', 'People', people.length],
-      ['list', 'Register', null],
       ['completed', 'Verified', completedDelegated.length]
     ];
     const buOpts = getBusByFrequency()
@@ -11192,8 +11307,7 @@
       <div class="dl-tools">
         <label class="sr-only" for="dl-bu-filter">Business unit</label>
         <select id="dl-bu-filter" class="pl-input dl-bu-select"><option value="all"${buF === 'all' ? ' selected' : ''}>All units (${delegated.length})</option>${buOpts}</select>
-        <button type="button" class="pl-btn secondary sm" id="btn-manage-roster">${plIcon('people')}<span>Roster</span><span class="tabular">${state.teamRoster.length}</span></button>
-        <button type="button" class="pl-btn ghost sm" id="btn-quick-add-person">${plIcon('plus')}<span>Person</span></button>
+        <button type="button" class="pl-btn secondary sm" id="btn-manage-roster" aria-haspopup="menu" aria-expanded="false">${plIcon('people')}<span>Roster and register</span><span class="tabular">${state.teamRoster.length}</span></button>
       </div>
       <div class="pl-tabs dl-tabs" role="tablist" aria-label="Delegation views">
         ${tabs
@@ -11207,10 +11321,48 @@
 
     let body = '';
     if (viewMode === 'followups') {
+      // Opens on the people who need a decision: one card per person (stable member ID), their reports to
+      // verify, blockers and follow-ups, the last contact, and one digest for that person only.
+      const decide = [...toVerify, ...blocked, ...followUp.filter((r) => !blocked.includes(r) && !toVerify.includes(r))];
+      const groups = new Map();
+      for (const r of decide) {
+        const key = dlPersonKey(r);
+        if (!groups.has(key)) groups.set(key, { key, items: [], member: findRosterMemberFor(r), name: r.assigneeName });
+        groups.get(key).items.push(r);
+      }
+      const nameCount = (n) => state.teamRoster.filter((m) => String(m.name).trim().toLowerCase() === String(n).trim().toLowerCase()).length;
+      const personCards = [...groups.values()]
+        .map((g) => {
+          const last = Math.max(0, ...g.items.map((r) => Number(r.ownerStatusAt || 0)));
+          const staffLast = Math.max(0, ...g.items.map((r) => Number(r.staffUpdatedAt) || Date.parse(r.staffUpdatedAt || '') || 0));
+          const who = g.member ? g.member.name : g.name;
+          const sameName = nameCount(who) > 1;
+          const detail = [sameName && g.member ? g.member.role || g.member.bu : '', !g.member ? (sameName ? 'two people share this name' : 'not on the team') : ''].filter(Boolean).join(' · ');
+          const canDigest = Boolean(g.member) && g.items.some((r) => r.delegationStatus !== 'done');
+          return `
+            <section class="dl-decide" data-person-key="${esc(g.key)}" aria-label="${esc(who)}${detail ? `, ${esc(detail)}` : ''}">
+              <div class="dl-person-head">
+                <span class="dl-avatar" aria-hidden="true">${esc(String(who || '?').trim().charAt(0).toUpperCase())}</span>
+                <div class="dl-person-copy">
+                  <strong>${esc(who)}${detail ? ` <span class="dl-person-detail">· ${esc(detail)}</span>` : ''}</strong>
+                  <span class="tabular">Last contact ${esc(last ? dlRelTime(last, now) : 'not yet')} · staff update ${esc(staffLast ? dlRelTime(staffLast, now) : 'none')}</span>
+                </div>
+                ${canDigest ? `<button type="button" class="pl-btn secondary sm" data-act="person-digest" data-person="${esc(who)}" data-person-key="${esc(g.key)}" aria-label="Preview one digest for ${esc(who)}">Digest</button>` : ''}
+              </div>
+              <div class="pl-rows">${g.items.map((r) => dlRowHtml(r, now)).join('')}</div>
+            </section>
+          `;
+        })
+        .join('');
+      const decideHtml = personCards
+        ? `<section class="pl-sec dl-sec" data-dl-section="decide" aria-labelledby="dl-h-decide">
+            <div class="pl-sec-head"><h2 id="dl-h-decide">People who need a decision</h2><span class="pl-sec-count tabular">${decide.length}</span></div>
+            <p class="pl-quiet">Reports wait for your review; nothing is verified or sent by itself.</p>
+            ${personCards}
+          </section>`
+        : '';
       body =
-        sec('verify', 'Staff reported done: verify', toVerify, 'Staff marked these done. They complete only when you verify.') +
-        sec('blocked', 'Blocked', blocked, '') +
-        sec('followup', 'Follow up now', followUp, 'Past the promised time, or no update for a day.') +
+        decideHtml +
         sec('notsent', 'Not sent yet', notSent, 'Tracked here only. Share opens a preview before WhatsApp.') +
         sec('unassigned', 'Unassigned', unassigned, 'Pick an owner to start tracking.') +
         sec('ontrack', 'On track', onTrack, '');
@@ -11235,11 +11387,14 @@
       body = people.length
         ? people
             .map((m) => {
-              const items = filtered.filter((r) => String(r.assigneeName || '').toLowerCase() === m.name.toLowerCase());
+              // Items belong to this person by member ID, or by name only for people inferred from a name.
+              const key = String(m.id || '').startsWith('inferred_') ? `name:${String(m.name).trim().toLowerCase()}` : `id:${m.id}`;
+              const items = filtered.filter((r) => r.assigneeName && dlPersonKey(r) === key);
               const verifyN = items.filter((r) => r.delegationStatus === 'done').length;
               const bu = BHFIRMS_BUS.find((b) => b.id === m.bu);
+              const digestN = items.filter((r) => r.delegationStatus !== 'done').length;
               return `
-                <section class="dl-person" data-person="${esc(m.name)}" aria-label="${esc(m.name)}">
+                <section class="dl-person" data-person="${esc(m.name)}" data-person-key="${esc(key)}" aria-label="${esc(m.name)}${m.role ? `, ${esc(m.role)}` : ''}">
                   <div class="dl-person-head">
                     <span class="dl-avatar" aria-hidden="true">${esc(String(m.name || '?').trim().charAt(0).toUpperCase())}</span>
                     <div class="dl-person-copy">
@@ -11247,10 +11402,10 @@
                       <span>${esc([bu ? bu.short : '', m.role || '', m.phone ? m.phone : 'No WhatsApp number'].filter(Boolean).join(' · '))}</span>
                       <span class="tabular">${items.length} active${verifyN ? ` · ${verifyN} to verify` : ''}</span>
                     </div>
-                    ${items.length ? `<button type="button" class="pl-btn secondary sm" data-act="person-digest" data-person="${esc(m.name)}">Digest<span class="tabular">${items.length}</span></button>` : ''}
+                    ${digestN ? `<button type="button" class="pl-btn secondary sm" data-act="person-digest" data-person="${esc(m.name)}" data-person-key="${esc(key)}">Digest<span class="tabular">${digestN}</span></button>` : ''}
                   </div>
                   ${items.length ? `<div class="pl-rows">${items.map((r) => dlRowHtml(r, now)).join('')}</div>` : ''}
-                  <form class="pl-inline-form" data-inline-person-form="${esc(m.name)}" data-inline-person-bu="${esc(m.bu || '')}">
+                  <form class="pl-inline-form" data-inline-person-form="${esc(m.name)}" data-inline-person-id="${String(m.id || '').startsWith('inferred_') ? '' : esc(m.id)}" data-inline-person-bu="${esc(m.bu || '')}">
                     <label class="sr-only" for="dl-assign-${esc(m.id)}">New assignment for ${esc(m.name)}</label>
                     <input type="text" class="pl-inline-input" id="dl-assign-${esc(m.id)}" placeholder="Assign something to ${esc(m.name)}" required>
                     <button type="submit" class="pl-btn primary sm">Assign</button>
@@ -11261,24 +11416,28 @@
             .join('')
         : '<div class="pl-empty"><h2>No people yet</h2><p>Add someone with Person, or assign to a new name.</p></div>';
     } else if (viewMode === 'list') {
+      // Register: every assignment by person (stable key), reached from the Roster and register menu.
       const byPerson = new Map();
       for (const r of filtered) {
-        const who = r.assigneeName || 'Unassigned';
-        if (!byPerson.has(who)) byPerson.set(who, []);
-        byPerson.get(who).push(r);
+        const key = r.assigneeName ? dlPersonKey(r) : 'none';
+        if (!byPerson.has(key)) byPerson.set(key, { who: r.assigneeName || 'Unassigned', member: findRosterMemberFor(r), items: [] });
+        byPerson.get(key).items.push(r);
       }
-      body = byPerson.size
-        ? Array.from(byPerson.entries())
-            .map(
-              ([who, items]) => `
-            <section class="pl-sec" data-dl-section="register" aria-label="${esc(who)}">
-              <div class="pl-sec-head"><h2>${esc(who)} <span class="pl-sec-count tabular">${items.length}</span></h2>
-                ${who !== 'Unassigned' ? `<button type="button" class="pl-btn ghost sm" data-act="person-digest" data-person="${esc(who)}">Digest</button>` : ''}</div>
-              <div class="pl-rows">${items.map((r) => dlRowHtml(r, now)).join('')}</div>
+      const back = '<div class="dl-register-head"><h2 class="pl-sec-title">Register</h2><button type="button" class="pl-btn ghost sm" data-act="dl-back-followups">Back to follow-ups</button></div>';
+      body =
+        back +
+        (byPerson.size
+          ? Array.from(byPerson.entries())
+              .map(
+                ([key, g]) => `
+            <section class="pl-sec" data-dl-section="register" aria-label="${esc(g.who)}">
+              <div class="pl-sec-head"><h2>${esc(g.who)}${g.member && g.member.role ? ` <span class="dl-person-detail">· ${esc(g.member.role)}</span>` : ''} <span class="pl-sec-count tabular">${g.items.length}</span></h2>
+                ${key !== 'none' && g.member && g.items.some((r) => r.delegationStatus !== 'done') ? `<button type="button" class="pl-btn ghost sm" data-act="person-digest" data-person="${esc(g.who)}" data-person-key="${esc(key)}">Digest</button>` : ''}</div>
+              <div class="pl-rows">${g.items.map((r) => dlRowHtml(r, now)).join('')}</div>
             </section>`
-            )
-            .join('')
-        : '<div class="pl-empty"><h2>No assignments in this unit</h2><p>Choose All units or assign something new.</p></div>';
+              )
+              .join('')
+          : '<div class="pl-empty"><h2>No assignments in this unit</h2><p>Choose All units or assign something new.</p></div>');
     } else {
       body = completedDelegated.length
         ? `<section class="pl-sec" data-dl-section="verified"><div class="pl-rows">${completedDelegated.map((r) => dlRowHtml(r, now)).join('')}</div></section>`
@@ -11364,12 +11523,35 @@
       openTeamRosterSheet({ pickForDraft: false, existingTaskId: item.id, showAddForm: state.teamRoster.length === 0 });
       return;
     }
+    // Two team members share this name: never guess the recipient. The owner picks the person first.
+    if (dlOwnerState(item) === 'ambiguous') {
+      const same = state.teamRoster.filter((m) => String(m.name || '').trim().toLowerCase() === String(item.assigneeName).trim().toLowerCase());
+      plOpenSheet(
+        'share',
+        'Choose who gets this',
+        `
+          <p class="pl-sheet-p">${same.length} team members are named <strong>${esc(item.assigneeName)}</strong>${same.some((m) => m.role) ? ` (${esc(same.map((m) => m.role || m.bu || 'no role').join(', '))})` : ''}. Choose the right person before anything is shared. Nothing was sent.</p>
+          <div class="pl-sheet-foot"><div class="pl-foot-row">
+            <button type="button" class="pl-btn secondary" data-act="sheet-cancel">Cancel</button>
+            <button type="button" class="pl-btn primary" data-act="dl-pick-owner" data-id="${esc(item.id)}">Choose the person</button>
+          </div></div>
+        `,
+        { sub: esc(item.title), focus: '[data-act="dl-pick-owner"]' }
+      );
+      state.dlShare = null;
+      return;
+    }
     const token = item.taskToken || randomToken(12);
     const share = buildDelegationShare(item, isNudge, token);
+    // A nudge shows the last contact first, so the owner sees whether one is due at all.
+    const lastShared = Number(item.ownerStatusAt || 0);
+    const lastStaff = Number(item.staffUpdatedAt) || Date.parse(item.staffUpdatedAt || '') || 0;
     const body = `
       <dl class="pl-evidence">
-        <div><dt>To</dt><dd>@${esc(item.assigneeName)}</dd></div>
+        <div><dt>To</dt><dd>@${esc(item.assigneeName)}${share.member && share.member.role ? ` · ${esc(share.member.role)}` : ''}</dd></div>
         <div><dt>WhatsApp number</dt><dd class="tabular">${share.phone ? esc(share.member?.phone || share.phone) : 'None saved'}</dd></div>
+        ${isNudge ? `<div><dt>Last contact</dt><dd class="tabular">${esc(lastShared ? `You shared ${dlRelTime(lastShared)}` : 'Not shared yet')} · ${esc(lastStaff ? `staff update ${dlRelTime(lastStaff)}` : 'no staff update yet')}</dd></div>` : ''}
+        ${isNudge ? `<div><dt>Why now</dt><dd>${esc(dlFollowReason(item, Date.now()) || 'Your choice')}</dd></div>` : ''}
       </dl>
       ${
         share.phone
@@ -11531,23 +11713,34 @@
     document.querySelector(`[data-act="open-workbench"][data-id="${CSS.escape(id)}"]`)?.focus({ preventScroll: true });
   }
 
-  function dlOpenDigestPreview(personName) {
-    const first = buildDigestShare(personName, {});
+  function dlOpenDigestPreview(personRef) {
+    const first = buildDigestShare(personRef, {});
     if (!first) return;
+    if (first.ambiguous) {
+      showToast(`Two team members are named ${first.targetName}. Open a person from People to send their digest.`);
+      return;
+    }
     if (!first.items.length) {
-      showToast(`No active assignments for ${first.targetName}`);
+      showToast(`Nothing to follow up with ${first.targetName}`);
       return;
     }
     const tokens = {};
     for (const it of first.items) if (!it.taskToken) tokens[it.id] = randomToken(12);
-    const d = buildDigestShare(personName, tokens);
+    const d = buildDigestShare(first.key || personRef, tokens);
+    const lastContact = Math.max(0, ...d.items.map((it) => Number(it.ownerStatusAt || 0)));
+    const lastUpdate = Math.max(0, ...d.items.map((it) => Number(it.staffUpdatedAt) || Date.parse(it.staffUpdatedAt || '') || 0));
     const body = `
       <dl class="pl-evidence">
-        <div><dt>To</dt><dd>@${esc(d.targetName)}</dd></div>
+        <div><dt>To</dt><dd>@${esc(d.targetName)}${d.member && d.member.role ? ` · ${esc(d.member.role)}` : ''}</dd></div>
         <div><dt>WhatsApp number</dt><dd class="tabular">${d.phone ? esc(d.member?.phone || d.phone) : 'None saved; WhatsApp asks for the contact'}</dd></div>
+        <div><dt>Last contact</dt><dd class="tabular">${esc(lastContact ? `You shared ${dlRelTime(lastContact)}` : 'Not shared yet')} · ${esc(lastUpdate ? `staff update ${dlRelTime(lastUpdate)}` : 'no staff update')}</dd></div>
         <div><dt>Assignments</dt><dd class="tabular">${d.items.length}</dd></div>
       </dl>
-      <div class="pl-field"><span class="pl-field-label">Message</span><pre class="dl-msg" id="dl-digest-msg">${esc(d.msg)}</pre></div>
+      <div class="pl-field">
+        <span class="pl-field-label">Message</span>
+        <pre class="dl-msg" id="dl-digest-msg">${esc(d.msg)}</pre>
+        <button type="button" class="pl-link-btn" data-act="digest-edit">Edit message</button>
+      </div>
       <div class="pl-sheet-foot" id="dl-digest-foot">
         <p class="pl-summary">Nothing is marked as sent until you confirm after WhatsApp opens.</p>
         <button type="button" class="pl-btn primary block" data-act="digest-confirm">Open WhatsApp</button>
@@ -11555,7 +11748,23 @@
       </div>
     `;
     plOpenSheet('share', `Digest for ${esc(d.targetName)}`, body, { focus: '[data-act="digest-confirm"]' });
-    state.dlDigest = { person: d.targetName, tokens, ids: d.items.map((i) => i.id).join(','), msg: d.msg, waUrl: d.waUrl, opened: false, openedAt: 0, done: false };
+    state.dlDigest = { person: d.key || personRef, name: d.targetName, phone: d.phone, tokens, ids: d.items.map((i) => i.id).join(','), msg: d.msg, waUrl: d.waUrl, opened: false, openedAt: 0, done: false };
+  }
+
+  // The digest text can be edited before WhatsApp opens; the recipient and the listed assignments cannot.
+  function dlDigestEdit() {
+    const g = state.dlDigest;
+    const pre = document.getElementById('dl-digest-msg');
+    if (!g || !pre || document.getElementById('dl-digest-edit')) return;
+    const ta = document.createElement('textarea');
+    ta.id = 'dl-digest-edit';
+    ta.className = 'pl-input dl-msg-edit';
+    ta.rows = 8;
+    ta.setAttribute('aria-label', `Digest message for ${g.name}`);
+    ta.value = g.edited || g.msg;
+    pre.replaceWith(ta);
+    document.querySelector('#sheet-body [data-act="digest-edit"]')?.remove();
+    ta.focus();
   }
 
   function dlDigestCheck(afterOpen = false) {
@@ -11568,7 +11777,7 @@
       return null;
     }
     const sameItems = d.items.map((i) => i.id).join(',') === g.ids;
-    if (afterOpen ? !sameItems : !sameItems || d.msg !== g.msg || d.waUrl !== g.waUrl) {
+    if (afterOpen ? !sameItems : !sameItems || d.msg !== g.msg || d.waUrl !== g.waUrl || d.phone !== g.phone) {
       dlOpenDigestPreview(g.person);
       showToast('Assignments changed. Check the updated digest before opening WhatsApp.');
       return null;
@@ -11589,7 +11798,11 @@
     }
     g.opened = true;
     g.openedAt = Date.now();
-    window.open(g.waUrl, '_blank', 'noopener');
+    // An edited message goes to the same recipient; only the text differs from the preview.
+    const edited = document.getElementById('dl-digest-edit')?.value;
+    if (typeof edited === 'string' && edited.trim()) g.edited = edited;
+    const url = g.edited && g.edited !== g.msg ? `${g.waUrl.split('?')[0]}?text=${encodeURIComponent(g.edited)}` : g.waUrl;
+    window.open(url, '_blank', 'noopener');
     const foot = document.getElementById('dl-digest-foot');
     if (foot) {
       foot.innerHTML = `
@@ -11623,7 +11836,7 @@
     closeActiveSheet({ restoreFocus: false });
     renderAll();
     syncAll(items[0]).catch(() => {});
-    showToast(`Digest to ${g.person} recorded`, { undo: true });
+    showToast(`Digest to ${g.name || g.person} recorded`, { undo: true });
   }
 
   // Wave 3 actions (Tasks, Delegation, sharing). Returns true when handled.
@@ -11679,6 +11892,10 @@
           return true;
         }
         let mem = findRosterMemberFor(it);
+        if (!mem && dlOwnerState(it) === 'ambiguous') {
+          showToast(`Choose which ${it.assigneeName} first. Nothing was saved.`);
+          return true;
+        }
         if (!mem) {
           mem = { id: `tm_${Date.now().toString(36)}`, name: it.assigneeName, role: 'Team Member', bu: it.buId || 'holding', phone: '' };
           state.teamRoster.push(mem);
@@ -11693,6 +11910,45 @@
       case 'digest-confirm':
       case 'digest-retry':
         dlDigestOpen();
+        return true;
+      case 'digest-edit':
+        dlDigestEdit();
+        return true;
+      case 'pr-device': {
+        // Reveals this device's status and setup. Asking for permission stays a separate, explicit tap.
+        const dr = document.querySelector('#view-prayers details[data-w4-drawer="pr-alerts"]');
+        if (dr) {
+          dr.open = true;
+          state.w4Open = state.w4Open || {};
+          state.w4Open['pr-alerts'] = true;
+          btn.setAttribute('aria-expanded', 'true');
+          document.getElementById('pr-device')?.scrollIntoView({ block: 'center', behavior: plReducedMotion() ? 'auto' : 'smooth' });
+          document.getElementById('btn-prayer-sub-device')?.focus({ preventScroll: true });
+        }
+        return true;
+      }
+      case 'dl-pick-owner':
+        closeActiveSheet({ restoreFocus: false });
+        openTeamRosterSheet({ pickForDraft: false, existingTaskId: id, showAddForm: false });
+        return true;
+      case 'dl-team-roster':
+        openTeamRosterSheet({ manageMode: true, showAddForm: false });
+        return true;
+      case 'dl-team-add':
+        openTeamRosterSheet({ showAddForm: true, manageMode: false });
+        return true;
+      case 'dl-team-person':
+        openTeamRosterSheet({ manageMode: true, editMemberId: btn.getAttribute('data-member-id') || '' });
+        return true;
+      case 'dl-open-register':
+        state.delegatedViewMode = 'list';
+        renderDelegatedView();
+        document.querySelector('#view-delegated [data-act="dl-back-followups"], #dl-body')?.focus({ preventScroll: true });
+        return true;
+      case 'dl-back-followups':
+        state.delegatedViewMode = 'followups';
+        renderDelegatedView();
+        document.getElementById('dl-tab-followups')?.focus({ preventScroll: true });
         return true;
       case 'digest-sent':
         dlDigestSent();
@@ -11886,12 +12142,12 @@
         <div class="sc-hero-main">
           <div class="sc-hero-figs">
             <p class="sc-k" id="sc-hero-k">${isToday ? "Today's score" : `Score for ${esc(plShortDate(iso))}`}</p>
-            <p class="sc-total tabular">${sc.total}%</p>
+            <p class="sc-total tabular">${sc.total}%${recorded ? '' : ' <span class="sc-start">starting value</span>'}</p>
             <p class="sc-change tabular">${esc(changeTxt)}</p>
           </div>
           ${
             isToday
-              ? `<button type="button" class="pl-btn primary sc-close-btn" data-open-evening-close="1">${plIcon('moon')}<span>${rec.closedAt ? 'Review evening close' : 'Evening close'}</span></button>`
+              ? ecCloseButtonHtml('pl-btn primary sc-close-btn', rec.closedAt ? 'Review evening close' : 'Evening close')
               : ''
           }
         </div>
@@ -12071,11 +12327,16 @@
     const slots = today.prayers;
     const nextSlot = nxt ? slots.find((p) => p.id === nxt.id) : null;
     const nextOn = Boolean(nxt) && cfg.enabled && (nextSlot ? nextSlot.enabled !== false : true);
+    // A saved preference is not a delivery: "Alert on" only when this device can actually ring.
     const heroAlert = !cfg.enabled
       ? { tone: 'hold', icon: 'bell-off', text: 'Prayer alerts paused' }
-      : nextOn
-        ? { tone: 'ready', icon: 'bell', text: `Alert on, ${preTxt(cfg.preRemindMin).toLowerCase()}` }
-        : { tone: 'hold', icon: 'bell-off', text: `${nxt ? nxt.label : 'This prayer'} alert muted` };
+      : !nextOn
+        ? { tone: 'hold', icon: 'bell-off', text: `${nxt ? nxt.label : 'This prayer'} alert muted` }
+        : dev.armed
+          ? { tone: 'ready', icon: 'bell', text: `Alert on, ${preTxt(cfg.preRemindMin).toLowerCase()}` }
+          : dev.tone === 'urgent'
+            ? { tone: 'urgent', icon: 'bell-off', text: 'Reminder saved · blocked on this device', setup: true }
+            : { tone: 'hold', icon: 'bell', text: 'Reminder saved · enable on this device', setup: true };
 
     const rowsHtml = slots
       .map((p) => {
@@ -12154,8 +12415,12 @@
             : '<p class="pr-next"><span class="pr-next-name">Calculating</span></p>'
         }
         <div class="pr-states">
-          <span class="pr-state tone-${heroAlert.tone}">${plIcon(heroAlert.icon, 'sm')}<span>${esc(heroAlert.text)}</span></span>
-          <span class="pr-state tone-${dev.tone}">${plIcon('device', 'sm')}<span>${esc(dev.text)}</span></span>
+          ${
+            heroAlert.setup
+              ? `<button type="button" class="pr-state pr-state-btn tone-${heroAlert.tone}" data-act="pr-device" aria-expanded="${w4IsOpen('pr-alerts')}" aria-controls="pr-device">${plIcon(heroAlert.icon, 'sm')}<span>${esc(heroAlert.text)}</span>${plIcon('chevron', 'sm')}</button>`
+              : `<span class="pr-state tone-${heroAlert.tone}">${plIcon(heroAlert.icon, 'sm')}<span>${esc(heroAlert.text)}</span></span>
+          <span class="pr-state tone-${dev.tone}">${plIcon('device', 'sm')}<span>${esc(dev.text)}</span></span>`
+          }
         </div>
       </section>
 
@@ -12228,7 +12493,7 @@
                 .join('')}
             </div>
           </div>
-          <div class="pr-device tone-${dev.tone}">
+          <div class="pr-device tone-${dev.tone}" id="pr-device">
             <span class="pr-set-name">This device</span>
             <p class="pr-device-state">${plIcon('device', 'sm')}<span>${esc(dev.text)}</span></p>
             ${dev.help ? `<p class="pr-set-sub">${esc(dev.help)}</p>` : ''}
@@ -12385,7 +12650,9 @@
   function applyOwnerChange(item, newName, newId = '') {
     const before = String(item.assigneeName || '').trim().toLowerCase();
     const after = String(newName || '').trim().toLowerCase();
-    if (before === after) {
+    // Same name and same (or no previous) member ID: only the identity is filled in. A different member who
+    // happens to share the name is a real owner change: the old person's link and progress never carry over.
+    if (before === after && (!newId || !item.assigneeId || item.assigneeId === newId)) {
       if (newId) item.assigneeId = newId;
       return false;
     }
@@ -12414,17 +12681,26 @@
 
   // Before an owner is changed or removed, warn when the current owner has a note, progress or a staff link.
   // Returns true to go ahead. Nothing is changed before this returns, so Cancel leaves every field as it was.
-  function confirmOwnerChange(item, newName) {
+  function confirmOwnerChange(item, newName, newId = '') {
     const oldName = String(item?.assigneeName || '').trim();
     const nextName = String(newName || '').trim();
-    if (!oldName || oldName.toLowerCase() === nextName.toLowerCase()) return true;
+    const otherPerson = Boolean(newId && item?.assigneeId && item.assigneeId !== newId);
+    if (!oldName || (oldName.toLowerCase() === nextName.toLowerCase() && !otherPerson)) return true;
     const stage = String(item.delegationStatus || '');
     const progress = ['seen', 'working', 'blocked', 'done'].includes(stage);
     const hasNote = Boolean(String(item.staffNote || '').trim());
     const hasLink = Boolean(item.taskToken);
     if (!hasNote && !progress && !hasLink) return true;
     const stageWord = { seen: 'seen', working: 'working on it', blocked: 'blocked', done: 'reported done' }[stage] || '';
-    const lines = [nextName ? `Change the owner from ${oldName} to ${nextName}?` : `Remove ${oldName} as owner?`, ''];
+    const otherRole = otherPerson ? state.teamRoster.find((m) => m.id === newId)?.role || '' : '';
+    const lines = [
+      !nextName
+        ? `Remove ${oldName} as owner?`
+        : otherPerson && oldName.toLowerCase() === nextName.toLowerCase()
+          ? `Give this to the other ${nextName}${otherRole ? ` (${otherRole})` : ''}? They are a different person.`
+          : `Change the owner from ${oldName} to ${nextName}?`,
+      ''
+    ];
     if (hasNote || progress) {
       const what = [hasNote ? `${oldName}'s note` : '', progress ? `their progress (${stageWord})` : ''].filter(Boolean).join(' and ');
       lines.push(`${what.charAt(0).toUpperCase()}${what.slice(1)} will be cleared and not shown to anyone else.`);
@@ -12453,7 +12729,7 @@
   function assignExistingTaskToMember(taskId, mem, sendWhatsApp = false) {
     const item = state.reminders.find((r) => r.id === taskId);
     if (!item || !mem) return false;
-    if (!confirmOwnerChange(item, mem.name)) return false;
+    if (!confirmOwnerChange(item, mem.name, mem.id || '')) return false;
     const beforeSnap = {
       title: item.title,
       category: item.category,
@@ -12808,7 +13084,7 @@
     state.wbDraft = null;
     state.dlShare = null; // closing a preview (Cancel, Escape, Back, backdrop) records nothing
     state.dlDigest = null;
-    state.ecDraft = null; // leaving Evening Close discards its draft
+    state.ecDraft = null; // leaving Evening Close moves nothing; its saved choices resume on the next open
     document.getElementById('sheet-dialog')?.removeAttribute('data-sheet-kind');
     if (
       state.openSheetKind === 'notifications' &&
@@ -13954,11 +14230,72 @@
     );
   }
 
-  // Evening Close choices are a draft held in memory only. Nothing moves until "Close the day".
-  // Escape, Not now, closing the sheet or reloading the page discard the draft.
-  function ecDraft(today = todayIso()) {
+  // Evening Close choices are a draft. Nothing moves until "Close the day". Leaving or reloading keeps the
+  // draft on this device (see ecSaveDraft), and the next open of the same day's close resumes it.
+  // The evening runs until Fajr: a close opened after midnight but before Fajr belongs to the previous day.
+  function plCloseDay(now = Date.now()) {
+    const t = todayIso();
+    try {
+      if (now < computeShiaPrayerTimesForDate(t).fajr.epochMs) return shiftIsoDate(t, -1);
+    } catch {}
+    return t;
+  }
+
+  // The day this close is for: its draft's day once started, so a close begun at 23:58 still owns its score
+  // and choices after midnight.
+  function ecDay() {
+    return state.ecDraft && state.ecDraft.day ? state.ecDraft.day : plCloseDay();
+  }
+
+  function ecDraft(today = ecDay()) {
     if (!state.ecDraft || state.ecDraft.day !== today) state.ecDraft = { day: today, choices: {}, seen: {}, committing: false };
     return state.ecDraft;
+  }
+
+  // An interrupted close (Escape, Back, reload, midnight) keeps its choices on this device for the same owner
+  // and day. Nothing moves until Close the day; the stored draft is removed when the close is recorded.
+  const EC_DRAFT_KEY = 'theo_cmd_close_draft_v1';
+  function ecSaveDraft(d) {
+    try {
+      if (!d || !Object.keys(d.choices || {}).length) localStorage.removeItem(EC_DRAFT_KEY);
+      else localStorage.setItem(EC_DRAFT_KEY, JSON.stringify({ v: 1, owner: plFitOwnerTag(), day: d.day, choices: d.choices, seen: d.seen }));
+    } catch {}
+  }
+  function ecLoadDraft(day) {
+    try {
+      const raw = JSON.parse(localStorage.getItem(EC_DRAFT_KEY) || 'null');
+      if (!raw || raw.v !== 1 || raw.owner !== plFitOwnerTag() || !raw.choices || typeof raw.choices !== 'object') return null;
+      if (raw.day !== day) {
+        if (String(raw.day || '') < day) localStorage.removeItem(EC_DRAFT_KEY); // an older evening is never resumed
+        return null;
+      }
+      const choices = {};
+      for (const [id, c] of Object.entries(raw.choices)) if (['tomorrow', 'week', 'unpin'].includes(c)) choices[id] = c;
+      return { choices, seen: { ...(raw.seen || {}) } };
+    } catch {
+      return null;
+    }
+  }
+  // A saved, unfinished close for the evening that is open now (the previous day until Fajr).
+  function ecPendingDraft() {
+    const day = plCloseDay();
+    const d = ecLoadDraft(day);
+    return d && Object.keys(d.choices).length ? { day, count: Object.keys(d.choices).length } : null;
+  }
+
+  // The Evening close entry point. An interrupted close says so and names its evening.
+  function ecCloseButtonHtml(cls, label, hint = '') {
+    const p = ecPendingDraft();
+    if (p) {
+      const when = p.day === todayIso() ? `${p.count} choice${p.count === 1 ? '' : 's'} kept` : plShortDate(p.day);
+      return `<button type="button" class="${cls} is-resume" data-open-evening-close="1">${plIcon('moon')}<span>Resume evening close</span><span class="pl-btn-hint tabular">${esc(when)}</span></button>`;
+    }
+    return `<button type="button" class="${cls}" data-open-evening-close="1">${plIcon('moon')}<span>${esc(label)}</span>${hint ? `<span class="pl-btn-hint tabular">${esc(hint)}</span>` : ''}</button>`;
+  }
+  function ecClearDraft() {
+    try {
+      localStorage.removeItem(EC_DRAFT_KEY);
+    } catch {}
   }
 
   // A real hold or timer (a wait, a payment, or anything with a maturity time, matured or not) keeps its
@@ -14058,7 +14395,7 @@
   }
 
   function ecTogglePin(id) {
-    const today = todayIso();
+    const today = ecDay();
     const tomorrow = shiftIsoDate(today, 1);
     const d = ecDraft(today);
     const r = state.reminders.find((x) => x.id === id);
@@ -14076,6 +14413,7 @@
       if (ecStoredPinned(r, tomorrow)) delete d.choices[id];
       else d.choices[id] = 'tomorrow';
     }
+    ecSaveDraft(d);
     renderEveningCloseSheetBody();
   }
 
@@ -14086,6 +14424,7 @@
     ecRemember(d, r);
     if (d.choices[id] === 'week') delete d.choices[id];
     else d.choices[id] = 'week';
+    ecSaveDraft(d);
     renderEveningCloseSheetBody();
   }
 
@@ -14093,7 +14432,7 @@
   // alone, so the close never overwrites a newer change. The top-three rule is checked again here.
   function ecCommit() {
     if (state.openSheetKind !== 'evening_close') return;
-    const today = todayIso();
+    const today = ecDay(); // the day this close was opened for, even after midnight
     const tomorrow = shiftIsoDate(today, 1);
     const d = state.ecDraft && state.ecDraft.day === today ? state.ecDraft : { choices: {}, seen: {}, committing: false };
     if (d.committing) return;
@@ -14153,6 +14492,7 @@
     const pinnedCount = getTomorrowPinnedOutcomes(tomorrow).length;
     markNotificationsChecked((n) => n && (n.openEveningClose || String(n.tag || '').startsWith('cmd-evening-')));
     state.ecDraft = null;
+    ecClearDraft();
     saveLocalState();
     closeActiveSheet();
     renderAll();
@@ -14177,7 +14517,8 @@
     const keepScroll = body.scrollTop;
 
     const now = Date.now();
-    const today = todayIso();
+    const today = ecDay(); // the evening this close is for (the previous day until Fajr)
+    const afterMidnight = today !== todayIso();
     const tomorrow = shiftIsoDate(today, 1);
     const weekIso = shiftIsoDate(today, 3);
     const prefs = normalizeNotifPrefs(state.notifPrefs);
@@ -14201,7 +14542,9 @@
       return doneIso === today || r.planDate === today;
     }).length;
     const model = plModel(now);
-    const openTodayCount = model.buckets.today.length;
+    const openTodayCount = afterMidnight
+      ? state.reminders.filter((r) => !r.deleted && !r.completed && !ecIsRealHold(r) && r.planDate === today).length
+      : model.buckets.today.length;
 
     const d = ecDraft(today);
     const candidates = ecCandidates(now, today, tomorrow, d);
@@ -14211,10 +14554,33 @@
     const draftParts = ecDraftSummary(d);
     const scheduleHours = [17, 18, 19, 20, 21, 22, 23];
 
+    // The short summary: what happened, who you are waiting on, what needs you, and tomorrow's fixed points.
+    const open = state.reminders.filter((r) => r && !r.deleted && !r.completed);
+    const waitingOn = open.filter((r) => isDelegatedItem(r) && r.assigneeName && !['done', 'verified', 'blocked'].includes(r.delegationStatus));
+    waitingOn.sort((a, b) => Number(a.dueAt || a.matureAt || Infinity) - Number(b.dueAt || b.matureAt || Infinity));
+    const decideIds = new Set(
+      open
+        .filter((r) => isReadyNowItem(r, now) || (isDelegatedItem(r) && (r.delegationStatus === 'blocked' || dlNeedsFollowUp(r, now))))
+        .map((r) => r.id)
+    );
+    const fajrTmrw = computeShiaPrayerTimesForDate(tomorrow, pCfg)?.fajr?.time24 || '';
+    const fixedTmrw = open
+      .filter((r) => r.hasAlarm && Number(r.dueAt || 0) > 0 && epochToIsoLocal(r.dueAt) === tomorrow && !ecIsRealHold(r))
+      .sort((a, b) => Number(a.dueAt) - Number(b.dueAt));
+    const fixedParts = [
+      ...(fajrTmrw ? [`Fajr <span class="tabular">${esc(fajrTmrw)}</span>`] : []),
+      ...fixedTmrw.slice(0, 2).map((r) => `${esc(r.title)} <span class="tabular">${esc(plClock(r.dueAt))}</span>`)
+    ];
+    if (fixedTmrw.length > 2) fixedParts.push(`${fixedTmrw.length - 2} more`);
+    const focusNow = plFocusCurrent(model);
+    const recorded = scDayRecorded(today);
+    // A do that is not half or full is not marked yet (the stored record has no separate "chosen 0%").
+    const missingDos = DAILY_DOS.filter((x) => !['half', 'full'].includes(rec.dos && rec.dos[x.id])).length;
+
     titleWrap.innerHTML = `
       <div class="pl-sheet-title">
         <h2 class="pl-sheet-h" id="sheet-heading">Evening close</h2>
-        <p class="pl-sheet-sub">${esc(plShortDate(today))} · ${closedTimeStr ? `Closed at <span class="tabular">${esc(closedTimeStr)}</span>` : 'About a minute'}</p>
+        <p class="pl-sheet-sub">${esc(plShortDate(today))} · ${closedTimeStr ? `Closed at <span class="tabular">${esc(closedTimeStr)}</span>` : afterMidnight ? 'Finishing after midnight' : 'About a minute'}</p>
       </div>
     `;
 
@@ -14252,22 +14618,42 @@
       })
       .join('');
 
+    const dayWord = afterMidnight ? plShortDate(today) : 'today';
     body.innerHTML = `
+      ${
+        d.resumed && Object.keys(d.choices).length
+          ? `<p class="ec-resumed">${plIcon('undo', 'sm')}<span>Picked up where you left off: ${Object.keys(d.choices).length} choice${Object.keys(d.choices).length === 1 ? '' : 's'} kept. Nothing has moved yet.</span></p>`
+          : ''
+      }
       <dl class="pl-evidence ec-summary">
-        <div><dt>Finished today</dt><dd class="tabular">${completedTodayCount}</dd></div>
-        <div><dt>Still open today</dt><dd class="tabular">${openTodayCount}</dd></div>
-        <div><dt>Score so far</dt><dd class="tabular">${sc.total}%</dd></div>
+        <div><dt>Finished ${esc(dayWord)}</dt><dd class="tabular">${completedTodayCount}</dd></div>
+        <div><dt>Still open</dt><dd class="tabular">${openTodayCount}</dd></div>
+        <div><dt>Waiting on others</dt><dd class="tabular">${waitingOn.length}${waitingOn.length ? ` <span class="ec-sum-who">first @${esc(waitingOn[0].assigneeName)}</span>` : ''}</dd></div>
+        <div><dt>Needs a decision</dt><dd class="tabular">${decideIds.size}</dd></div>
       </dl>
-      <p class="pl-summary ec-rules">Score and reminder choices save as you tap. Plan moves apply only when you close the day.</p>
+      <p class="ec-fixed">${plIcon('calendar', 'sm')}<span><strong>${esc(plDayLabel(tomorrow))}, fixed:</strong> ${fixedParts.length ? fixedParts.join(' · ') : 'nothing fixed yet'}</span></p>
+      ${
+        focusNow
+          ? `<p class="ec-focus">${plIcon('clock', 'sm')}<span>${focusNow.running ? 'In focus' : 'Paused'}: ${esc(focusNow.item.title)}, ${esc(plDur(Math.round(focusNow.ms / 60000)))} so far. Closing the day does not complete it.</span></p>`
+          : ''
+      }
 
-      <section class="ec-sec" aria-labelledby="ec-score-h">
-        <div class="pl-sec-head"><h3 id="ec-score-h">1. Check today's score</h3><span class="pl-sec-count tabular">${sc.total}%</span></div>
-        <p class="ec-score-line tabular">50% start, +${sc.doEarned}% from do's, ${sc.dontLost ? `-${sc.dontLost}%` : '0%'} from don'ts. Saves as you tap.</p>
-        ${scHabitListsHtml(rec, 'data-ec-habit', 'ec', sc, false, 'h4')}
+      <section class="ec-sec ec-score" aria-labelledby="ec-score-h">
+        <div class="pl-sec-head"><h3 id="ec-score-h">Score</h3><span class="pl-sec-count tabular">${sc.total}%${recorded ? '' : ' <span class="sc-start">starting value</span>'}</span></div>
+        <p class="ec-score-line">${
+          missingDos
+            ? `${missingDos} of ${DAILY_DOS.length} do's not marked yet. Don'ts you leave count as kept.`
+            : "Every do is marked."
+        } Saves as you tap.</p>
+        <details class="ec-score-more" data-w4-drawer="ec-score"${w4IsOpen('ec-score') ? ' open' : ''}>
+          <summary><span>Score details</span>${plIcon('chevron', 'pl-drawer-chev')}</summary>
+          <p class="ec-score-line tabular">50% start, +${sc.doEarned}% from do's, ${sc.dontLost ? `-${sc.dontLost}%` : '0%'} from don'ts.</p>
+          ${scHabitListsHtml(rec, 'data-ec-habit', 'ec', sc, false, 'h4')}
+        </details>
       </section>
 
       <section class="ec-sec" aria-labelledby="ec-plans-h">
-        <div class="pl-sec-head"><h3 id="ec-plans-h">2. Set up tomorrow</h3><span class="pl-sec-count tabular" id="ec-pin-count">${pinnedAfter} of 3 top outcomes</span></div>
+        <div class="pl-sec-head"><h3 id="ec-plans-h">Tomorrow's top outcomes <span class="ec-optional">optional</span></h3><span class="pl-sec-count tabular" id="ec-pin-count">${pinnedAfter} of 3</span></div>
         <div class="ec-load">
           <div class="ec-load-top"><span>${esc(plDayLabel(tomorrow))}, ${esc(plShortDate(tomorrow))}${draftParts.length ? ' after closing' : ''}</span><span class="tabular">${esc(plDur(tmLoad))} of 4h</span></div>
           <div class="pl-load-bar${tmLoad > 240 ? ' is-over' : ''}" aria-hidden="true"><i style="width:${tmPct}%"></i></div>
@@ -14319,13 +14705,15 @@
     state.openClusterSheetId = '';
     state.openTaskWorkbenchId = '';
     state.openSheetKind = 'evening_close';
-    state.ecDraft = null; // every visit starts from the saved plans
+    // Resume an interrupted close for the same owner and evening; otherwise start from the saved plans.
+    const day = plCloseDay();
+    const saved = ecLoadDraft(day);
+    state.ecDraft = { day, choices: saved ? saved.choices : {}, seen: saved ? saved.seen : {}, committing: false, resumed: Boolean(saved && Object.keys(saved.choices).length) };
     const dialog = document.getElementById('sheet-dialog');
     dialog?.classList.remove('is-composer-sheet');
     dialog?.setAttribute('data-sheet-kind', 'evening');
     const backdrop = document.getElementById('sheet-backdrop');
     if (!backdrop) return;
-    ecDraft();
     renderEveningCloseSheetBody();
     const body = document.getElementById('sheet-body');
     if (body) body.scrollTop = 0;
@@ -15975,6 +16363,7 @@
       if (inlinePersonForm) {
         e.preventDefault();
         const personName = inlinePersonForm.getAttribute('data-inline-person-form') || '';
+        const personId = inlinePersonForm.getAttribute('data-inline-person-id') || '';
         const personBu = inlinePersonForm.getAttribute('data-inline-person-bu') || '';
         const inp = inlinePersonForm.querySelector('input');
         const val = inp?.value?.trim() || '';
@@ -15983,6 +16372,7 @@
           await addQuickInlineTask({
             title: val,
             assigneeName: personName,
+            assigneeId: personId, // the card's own member, even when another member shares the name
             buId: personBu,
             clusterId: 'people',
             forceDelegated: true,
@@ -16123,7 +16513,13 @@
 
         let ownerDropped = false;
         if (newAssignee) {
-          const rosterMatch = state.teamRoster.find((m) => m.name.toLowerCase() === newAssignee.toLowerCase());
+          // Keep the current member when the name is unchanged (two members may share it); otherwise bind a
+          // member only when the typed name is unique, so a save never moves the plan to a namesake.
+          const current = findRosterMemberFor(item);
+          const rosterMatch =
+            current && String(current.name).trim().toLowerCase() === newAssignee.trim().toLowerCase()
+              ? current
+              : rosterUniqueByName(newAssignee);
           ownerDropped = applyOwnerChange(item, newAssignee, rosterMatch?.id || '');
           item.isDelegated = true;
           item.subTag = newAssignee;
@@ -16424,7 +16820,8 @@
           return;
         }
         if (act === 'person-digest') {
-          const person = actBtn.getAttribute('data-person') || '';
+          // The stable person key wins over the visible name, so two people named alike never share a digest.
+          const person = actBtn.getAttribute('data-person-key') || actBtn.getAttribute('data-person') || '';
           dispatchPersonDigestWhatsApp(person);
           return;
         }
@@ -16742,8 +17139,11 @@
         renderPlanningView();
         return;
       }
-      if (e.target.closest('#btn-manage-roster')) {
-        openTeamRosterSheet(false);
+      const rosterBtn = e.target.closest('#btn-manage-roster');
+      if (rosterBtn) {
+        // One labelled menu holds roster administration and the register: the team, edit, add, register.
+        if (plMenuOpener === rosterBtn) plCloseMenu(true);
+        else plOpenMenu(rosterBtn, 'Roster and register', dlTeamMenuHtml());
         return;
       }
 
@@ -16796,7 +17196,7 @@
     document.addEventListener('pointerdown', (e) => {
       const pop = document.getElementById('pl-popover');
       if (!pop || pop.hidden) return;
-      if (pop.contains(e.target) || e.target.closest?.('[data-act="open-plan-tools"], [data-act="open-row-menu"], [data-act="sc-menu"], [data-act="open-dl-menu"]')) return;
+      if (pop.contains(e.target) || e.target.closest?.('[data-act="open-plan-tools"], [data-act="open-row-menu"], [data-act="sc-menu"], [data-act="open-dl-menu"], #btn-manage-roster')) return;
       plCloseMenu(false);
     });
     window.addEventListener('resize', () => plCloseMenu(false));
@@ -17193,7 +17593,8 @@
       if (ecHabitBtn) {
         const parts = String(ecHabitBtn.getAttribute('data-ec-habit') || '').split(':');
         if (parts.length === 3) {
-          setHabitState(parts[0], parts[1], parts[2], todayIso());
+          // Saved on the day this close is for: after midnight a resumed close still scores the evening before.
+          setHabitState(parts[0], parts[1], parts[2], state.openSheetKind === 'evening_close' ? ecDay() : todayIso());
           if (state.openSheetKind === 'evening_close') {
             renderEveningCloseSheetBody();
           }
