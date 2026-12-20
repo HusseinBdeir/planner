@@ -1,0 +1,1686 @@
+<!doctype html>
+<html lang="en" data-theme="light">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src data:; connect-src 'none'; form-action 'none'; base-uri 'none'">
+<title>Planner</title>
+<style>
+:root{
+  --font:"Instrument Sans","Segoe UI Variable Text","Segoe UI",system-ui,-apple-system,"SF Pro Text",Roboto,"Noto Sans Arabic","Segoe UI Arabic",Arial,sans-serif;
+  --font-display:"Instrument Sans","Segoe UI Variable Display","Segoe UI",system-ui,-apple-system,"SF Pro Display",Roboto,"Noto Sans Arabic",Arial,sans-serif;
+  --r:12px;--r-sm:8px;--mast-h:48px;--dock-h:64px;--ease:cubic-bezier(.22,1,.36,1);
+}
+[data-theme="light"]{
+  --mast:#0B1730;--on-mast:#F8F6F0;--on-mast-muted:#B8C4DB;
+  --canvas:#F6F3EC;--paper:#FCFBF8;--tray:#EFECE4;--elev:#FFFFFF;
+  --ink:#0F1B2D;--ink-2:#36455C;--muted:#53637A;
+  --rule:rgba(15,27,45,.11);--rule-strong:rgba(15,27,45,.22);
+  --brass:#C48F2B;--brass-ink:#7D530B;--brass-soft:#F8EFE0;
+  --primary:#0B1730;--on-primary:#FFFFFF;--primary-soft:#E6ECF5;
+  --ok:#0B7A56;--ok-on:#FFFFFF;--ok-soft:#E6F5EE;
+  --warn:#8F4E05;--warn-soft:#FDF2E2;
+  --urgent:#B42318;--urgent-soft:#FCECEB;
+  --scrim:rgba(11,23,48,.38);
+  --shadow:0 16px 40px rgba(11,23,48,.18),0 2px 8px rgba(11,23,48,.07);
+  color-scheme:light;
+}
+[data-theme="dark"]{
+  --mast:#060E1E;--on-mast:#F3F6FB;--on-mast-muted:#9FB0CC;
+  --canvas:#091222;--paper:#0F1C33;--tray:#0B1527;--elev:#152542;
+  --ink:#F3F6FB;--ink-2:#C6D2E4;--muted:#93A7C5;
+  --rule:rgba(197,209,227,.14);--rule-strong:rgba(197,209,227,.26);
+  --brass:#E5B85C;--brass-ink:#E5B85C;--brass-soft:rgba(229,184,92,.15);
+  --primary:#E5B85C;--on-primary:#081120;--primary-soft:rgba(229,184,92,.16);
+  --ok:#34D399;--ok-on:#062117;--ok-soft:rgba(16,185,129,.16);
+  --warn:#FBBF24;--warn-soft:rgba(245,158,11,.16);
+  --urgent:#F87171;--urgent-soft:rgba(239,68,68,.17);
+  --scrim:rgba(2,6,14,.62);
+  --shadow:0 18px 44px rgba(0,0,0,.52),0 2px 8px rgba(0,0,0,.36);
+  color-scheme:dark;
+}
+*{box-sizing:border-box;touch-action:manipulation}
+[hidden],.hidden{display:none!important}
+html,body{margin:0;min-height:100%;overscroll-behavior:none}
+body{background:var(--canvas);color:var(--ink);font:400 15px/1.45 var(--font);-webkit-font-smoothing:antialiased;text-rendering:optimizeLegibility;overflow-x:hidden}
+button,input,select,textarea{font:inherit;color:inherit}
+button{cursor:pointer;background:none;border:0;padding:0}
+:focus-visible{outline:2px solid var(--brass);outline-offset:2px;border-radius:6px}
+.num{font-variant-numeric:tabular-nums;font-feature-settings:"tnum" 1}
+.bi{unicode-bidi:plaintext}
+.sr{position:absolute!important;width:1px;height:1px;overflow:hidden;clip:rect(0 0 0 0);white-space:nowrap}
+.i{width:18px;height:18px;flex:none;stroke:currentColor;fill:none;stroke-width:1.75;stroke-linecap:round;stroke-linejoin:round}
+.i.sm{width:15px;height:15px}
+
+.mast{position:sticky;top:0;z-index:30;background:var(--mast);color:var(--on-mast);border-bottom:1px solid rgba(255,255,255,.08)}
+.mast-in{max-width:1112px;margin:0 auto;height:var(--mast-h);display:flex;align-items:center;gap:12px;padding:0 16px}
+.brand{display:flex;align-items:center;gap:9px;font:700 16px/1 var(--font-display);letter-spacing:-.01em}
+.brand svg{width:24px;height:24px;border-radius:6px;flex:none}
+.dest-top{display:none;align-items:center;gap:4px;margin-left:18px;height:100%}
+.dest-top button{display:inline-flex;align-items:center;gap:6px;height:100%;padding:0 12px;color:var(--on-mast-muted);font-size:14px;font-weight:500;position:relative}
+.dest-top button[aria-current="page"]{color:var(--on-mast);font-weight:600}
+.dest-top button[aria-current="page"]::after{content:"";position:absolute;left:12px;right:12px;bottom:0;height:2px;background:var(--brass)}
+.mast-r{margin-left:auto;display:flex;align-items:center;gap:4px}
+.badge-pill{display:inline-flex;align-items:center;gap:5px;min-height:44px;padding:0 10px;border-radius:8px;color:var(--on-mast);font-size:13px;font-weight:600}
+.badge-pill .cnt{display:inline-flex;align-items:center;justify-content:center;min-width:20px;height:20px;padding:0 6px;border-radius:10px;background:var(--brass);color:#0B1730;font-size:12px;font-weight:700}
+.icon-btn{width:44px;height:44px;border-radius:8px;display:grid;place-items:center;color:var(--on-mast)}
+.icon-btn:hover,.badge-pill:hover{background:rgba(255,255,255,.09)}
+
+.workspace{max-width:1112px;margin:0 auto;padding:8px 14px calc(var(--dock-h) + 68px + env(safe-area-inset-bottom));display:grid;grid-template-columns:minmax(0,1fr);gap:10px;align-items:start}
+.main-col{display:grid;gap:8px;min-width:0}
+.aux-col{display:grid;gap:12px;min-width:0}
+
+.day-head{display:grid;gap:3px}
+.day-top{display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap}
+.date-trigger{display:inline-flex;align-items:center;gap:8px;min-height:44px;padding:0 8px 0 0;border-radius:8px;text-align:left}
+.date-title{margin:0;font:700 25px/1.15 var(--font-display);letter-spacing:-.02em}
+.chev-box{width:26px;height:26px;border-radius:7px;border:1px solid var(--rule-strong);display:grid;place-items:center;color:var(--muted)}
+.head-tools{display:flex;align-items:center;gap:6px}
+.day-sub{display:flex;align-items:center;justify-content:space-between;gap:6px 12px;flex-wrap:wrap;color:var(--ink-2);font-size:13.5px}
+.load-meter{display:inline-flex;align-items:center;gap:8px}
+.meter-track{width:76px;height:5px;border-radius:3px;background:var(--tray);overflow:hidden;border:1px solid var(--rule)}
+.meter-fill{height:100%;background:var(--brass);border-radius:3px}
+.prayer-tag{display:inline-flex;align-items:center;gap:6px;color:var(--brass-ink);font-weight:600}
+.prayer-dot{width:7px;height:7px;border-radius:50%;background:var(--brass)}
+
+.capture-box{background:var(--paper);border-radius:var(--r);border:1px solid var(--rule-strong);padding:4px 6px 4px 12px}
+.capture-row{display:flex;align-items:center;gap:6px}
+.capture-row input{flex:1;min-width:0;min-height:44px;border:0;outline:0;background:transparent;font-size:16px}
+.capture-row input::placeholder{color:var(--muted)}
+.cap-icon{width:44px;height:44px;border-radius:var(--r-sm);display:grid;place-items:center;color:var(--ink-2)}
+.cap-icon:hover{background:var(--tray)}
+.cap-submit{min-height:44px;min-width:44px;padding:0 12px;border-radius:var(--r-sm);background:var(--primary);color:var(--on-primary);font-size:14px;font-weight:600}
+.chips-wrap{display:flex;flex-wrap:wrap;gap:6px;padding:6px 4px 4px}
+.chips-wrap:empty{display:none}
+.pchip{display:inline-flex;align-items:center;gap:6px;min-height:44px;padding:0 10px;border-radius:var(--r-sm);background:var(--tray);border:1px solid var(--rule);font-size:13.5px}
+.pchip.ambig{background:var(--warn-soft);border-color:var(--warn);color:var(--ink)}
+.pchip select{min-height:44px;border:0;background:transparent;font-size:16px;font-weight:600;padding:0 4px}
+
+.card{background:var(--paper);border-radius:var(--r);border:1px solid var(--rule);padding:14px}
+.card.tray-card{background:var(--tray)}
+.card.urgent{border-color:var(--urgent);box-shadow:inset 3px 0 0 var(--urgent)}
+.card.warn-edge{box-shadow:inset 3px 0 0 var(--warn)}
+.card.brass-edge{box-shadow:inset 3px 0 0 var(--brass)}
+.card.ok-edge{box-shadow:inset 3px 0 0 var(--ok)}
+
+.eyebrow{display:flex;align-items:center;justify-content:space-between;gap:8px;font-size:12px;font-weight:600;color:var(--muted);margin-bottom:4px}
+.eyebrow.urgent-txt{color:var(--urgent)}
+.eyebrow.warn-txt{color:var(--warn)}
+.eyebrow.brass-txt{color:var(--brass-ink)}
+.eyebrow.ok-txt{color:var(--ok)}
+
+.card-title{margin:0;font:600 16px/1.35 var(--font);color:var(--ink)}
+.card-sub{margin:3px 0 0;font-size:13.5px;color:var(--muted)}
+
+.btn-row{display:flex;align-items:center;gap:8px;flex-wrap:wrap;margin-top:10px}
+.btn{display:inline-flex;align-items:center;justify-content:center;gap:6px;min-height:44px;min-width:44px;padding:0 14px;border-radius:var(--r-sm);font-size:14px;font-weight:600;transition:background-color .15s var(--ease)}
+.btn-primary{background:var(--primary);color:var(--on-primary)}
+.btn-ok{background:var(--ok);color:var(--ok-on)}
+.btn-sec{background:var(--paper);color:var(--ink);border:1px solid var(--rule-strong)}
+.btn-ghost{color:var(--ink-2);padding:0 10px}
+.btn-sec:hover,.btn-ghost:hover{background:var(--tray)}
+
+.inline-panel{margin-top:12px;padding-top:12px;border-top:1px solid var(--rule);display:grid;gap:10px}
+.kv-grid{display:grid;gap:6px;background:var(--tray);padding:10px 12px;border-radius:var(--r-sm);font-size:13.5px}
+.card.tray-card .kv-grid{background:var(--paper)}
+.kv-row{display:flex;justify-content:space-between;gap:12px;flex-wrap:wrap}
+.kv-row span:first-child{color:var(--muted)}
+.kv-row strong{font-weight:600}
+
+.chooser-grid{display:flex;align-items:center;gap:8px;flex-wrap:wrap;margin-top:10px}
+.time-pill{min-height:44px;padding:0 15px;border-radius:var(--r-sm);border:1px solid var(--rule-strong);background:var(--paper);font-size:14.5px;font-weight:600}
+.time-pill.rec{background:var(--primary);color:var(--on-primary);border-color:var(--primary)}
+.time-pill:hover:not(.rec){background:var(--tray)}
+
+.custom-bar{margin-top:10px;padding:10px;border-radius:var(--r-sm);background:var(--tray);display:flex;align-items:center;gap:8px;flex-wrap:wrap}
+.custom-bar input[type="number"]{width:84px;min-height:44px;padding:0 10px;border-radius:var(--r-sm);border:1px solid var(--rule-strong);background:var(--paper);font-size:16px}
+
+.prop-list,.agenda-list,.sub-list{display:grid;gap:0;border-top:1px solid var(--rule);margin-top:10px}
+.item-row{display:flex;align-items:flex-start;justify-content:space-between;gap:10px;padding:10px 0;border-bottom:1px solid var(--rule);animation:fadeSlide .17s var(--ease)}
+@keyframes fadeSlide{from{opacity:.45;transform:translateY(3px)}to{opacity:1;transform:none}}
+.item-main{flex:1;min-width:0}
+.item-title{font-size:15.5px;font-weight:600;line-height:1.35;overflow-wrap:anywhere}
+.item-meta{margin-top:2px;font-size:13px;color:var(--muted);display:flex;flex-wrap:wrap;gap:2px 8px}
+.item-reason{color:var(--ink-2);font-weight:500}
+.item-right{display:flex;align-items:center;gap:6px;flex:none;flex-wrap:wrap}
+.est-tag{font-size:13.5px;font-weight:600;color:var(--ink-2);padding:0 4px}
+
+.prop-foot{margin-top:10px;display:grid;gap:10px}
+.slack-bar{display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap;font-size:13.5px;color:var(--muted)}
+.stay-note{font-size:13px;color:var(--muted)}
+
+.check-btn{width:44px;height:44px;border-radius:8px;display:grid;place-items:center;flex:none;color:var(--muted)}
+.check-ring{width:22px;height:22px;border-radius:50%;border:1.75px solid var(--rule-strong);display:grid;place-items:center}
+.check-btn[aria-checked="true"] .check-ring{background:var(--ok);border-color:var(--ok);color:var(--ok-on)}
+
+.ledger-stack{background:var(--paper);border-radius:var(--r);border:1px solid var(--rule);overflow:hidden}
+.ledger-row{display:flex;align-items:center;justify-content:space-between;gap:10px;width:100%;min-height:48px;padding:8px 14px;border-top:1px solid var(--rule);text-align:left;font-size:14.5px}
+.ledger-row:first-child{border-top:0}
+.ledger-row:hover{background:var(--tray)}
+.ledger-l{display:flex;align-items:center;gap:8px;flex-wrap:wrap;min-width:0}
+.ledger-l strong{font-weight:600}
+.ledger-r{display:inline-flex;align-items:center;gap:4px;color:var(--ink-2);font-size:13.5px;font-weight:600;flex:none}
+
+.step-list{display:grid;gap:4px;margin-top:8px}
+.step-row{display:flex;align-items:center;gap:6px}
+.step-row span.done{text-decoration:line-through;color:var(--muted)}
+
+.status-tag{display:inline-flex;align-items:center;gap:4px;padding:2px 8px;border-radius:10px;font-size:12px;font-weight:600}
+.status-tag.urgent{background:var(--urgent-soft);color:var(--urgent)}
+.status-tag.warn{background:var(--warn-soft);color:var(--warn)}
+.status-tag.ok{background:var(--ok-soft);color:var(--ok)}
+.status-tag.lock{background:var(--tray);color:var(--ink-2)}
+
+.scrim{position:fixed;inset:0;z-index:40;background:var(--scrim);opacity:0;pointer-events:none;transition:opacity .16s var(--ease)}
+.scrim.on{opacity:1;pointer-events:auto}
+.phone-sheet{position:fixed;left:0;right:0;bottom:0;z-index:45;max-height:82vh;overflow-y:auto;overflow-x:hidden;background:var(--elev);border-radius:16px 16px 0 0;box-shadow:var(--shadow);padding:14px 16px calc(18px + env(safe-area-inset-bottom));display:none}
+.phone-sheet.on{display:block}
+.desktop-ctx-panel{display:none}
+
+.toast{position:fixed;z-index:55;left:50%;bottom:calc(var(--dock-h) + 12px + env(safe-area-inset-bottom));transform:translate(-50%,14px);opacity:0;pointer-events:none;display:flex;align-items:center;gap:10px;max-width:calc(100vw - 24px);min-height:48px;padding:4px 6px 4px 14px;border-radius:10px;background:var(--mast);color:var(--on-mast);box-shadow:var(--shadow);transition:opacity .16s var(--ease),transform .16s var(--ease);font-size:14px}
+.toast.on{opacity:1;transform:translate(-50%,0);pointer-events:auto}
+.toast button{min-height:44px;min-width:44px;padding:0 12px;border-radius:8px;color:#F0C975;font-weight:700}
+
+.dock{position:fixed;left:0;right:0;bottom:0;z-index:30;background:var(--paper);border-top:1px solid var(--rule);padding-bottom:env(safe-area-inset-bottom);display:flex}
+.dock button{flex:1;min-height:var(--dock-h);display:flex;flex-direction:column;align-items:center;justify-content:center;gap:3px;font-size:11.5px;font-weight:600;color:var(--muted);position:relative}
+.dock button[aria-current="page"]{color:var(--ink)}
+.dock button[aria-current="page"]::before{content:"";position:absolute;top:0;left:26%;right:26%;height:2px;background:var(--brass)}
+.dock .d-cnt{position:absolute;top:5px;left:calc(50% + 7px);min-width:18px;height:18px;padding:0 5px;border-radius:9px;background:var(--brass);color:#0B1730;font-size:11px;font-weight:700;line-height:18px}
+
+@media (max-width:1023px){
+  :root{--mast-h:44px}
+  .card{padding:11px 12px}
+  .btn-row{margin-top:8px}
+  .capture-box{padding:2px 4px 2px 10px}
+  .meter-track{width:44px}
+}
+@media (min-width:1024px){
+  .dest-top{display:flex}
+  .dock{display:none}
+  .workspace{padding:24px 24px 56px;grid-template-columns:minmax(0,720px) minmax(0,320px);gap:32px;justify-content:space-between}
+  .main-col{gap:14px}
+  .date-title{font-size:30px}
+  .scrim,.phone-sheet,.phone-sheet.on{display:none!important}
+  .desktop-ctx-panel{display:grid;gap:12px}
+  .toast{bottom:20px}
+}
+@media (prefers-reduced-motion:reduce){
+  *,*::before,*::after{animation:none!important;transition:none!important;scroll-behavior:auto!important}
+}
+</style>
+</head>
+<body>
+<div id="app" data-view-state="idle" data-urgent-cleared="false">
+  <header class="mast">
+    <div class="mast-in">
+      <div class="brand">
+        <svg viewBox="0 0 512 512" aria-hidden="true"><rect width="512" height="512" rx="112" fill="#0B1730"/><path d="M436 231A182 182 0 1 1 281 76" fill="none" stroke="#D9A54A" stroke-width="32" stroke-linecap="round"/><path d="M399 271A144 144 0 1 1 241 113" fill="none" stroke="#10B981" stroke-width="28" stroke-linecap="round"/><path d="M180 252L232 304L392 120M314 120H392V198" fill="none" stroke="#FFFFFF" stroke-width="36" stroke-linecap="round" stroke-linejoin="round"/></svg>
+        <span>Planner</span>
+      </div>
+      <nav class="dest-top" id="destTop" aria-label="Primary sections"></nav>
+      <div class="mast-r">
+        <button type="button" class="badge-pill num" id="badgeBtn" data-act="badge-explain" aria-expanded="false"></button>
+        <button type="button" class="icon-btn" data-act="toggle-theme" id="themeBtn" aria-label="Switch color theme"><svg class="i"><use href="#i-moon"/></svg></button>
+      </div>
+    </div>
+  </header>
+
+  <main class="workspace" id="main" tabindex="-1">
+    <div class="main-col" id="primaryCol"></div>
+    <aside class="aux-col" id="contextCol" aria-label="Context and horizon"></aside>
+  </main>
+
+  <div class="scrim" id="scrim" data-act="close-panel"></div>
+  <section class="phone-sheet" id="phoneSheet" role="dialog" aria-modal="true" aria-label="Details"></section>
+  <nav class="dock" id="dock" aria-label="Primary sections"></nav>
+  <div class="toast" id="toast" role="status" aria-live="polite"></div>
+  <div class="sr" id="liveAnnounce" aria-live="polite"></div>
+</div>
+
+<svg width="0" height="0" style="position:absolute" aria-hidden="true">
+  <symbol id="i-down" viewBox="0 0 24 24"><path d="M6 9l6 6 6-6"/></symbol>
+  <symbol id="i-right" viewBox="0 0 24 24"><path d="M9 6l6 6-6 6"/></symbol>
+  <symbol id="i-check" viewBox="0 0 24 24"><path d="M5 12.5l4.5 4.5L19 7.5"/></symbol>
+  <symbol id="i-plus" viewBox="0 0 24 24"><path d="M12 5v14M5 12h14"/></symbol>
+  <symbol id="i-mic" viewBox="0 0 24 24"><rect x="9" y="3" width="6" height="11" rx="3"/><path d="M5 11a7 7 0 0 0 14 0M12 18v3"/></symbol>
+  <symbol id="i-moon" viewBox="0 0 24 24"><path d="M20 14.5A8 8 0 0 1 9.5 4a8 8 0 1 0 10.5 10.5z"/></symbol>
+  <symbol id="i-sun" viewBox="0 0 24 24"><circle cx="12" cy="12" r="4"/><path d="M12 2v2M12 20v2M4.9 4.9l1.4 1.4M17.7 17.7l1.4 1.4M2 12h2M20 12h2M4.9 19.1l1.4-1.4M17.7 6.3l1.4-1.4"/></symbol>
+  <symbol id="i-undo" viewBox="0 0 24 24"><path d="M9 14L4 9l5-5"/><path d="M4 9h10.5a5.5 5.5 0 0 1 0 11H11"/></symbol>
+  <symbol id="i-clock" viewBox="0 0 24 24"><circle cx="12" cy="12" r="8.5"/><path d="M12 7.5V12l3 2"/></symbol>
+  <symbol id="i-alert" viewBox="0 0 24 24"><path d="M12 3.5L2.8 19.5h18.4z"/><path d="M12 9.5v4.5M12 17h.01"/></symbol>
+  <symbol id="i-swap" viewBox="0 0 24 24"><path d="M7 7h12l-3-3M17 17H5l3 3"/></symbol>
+  <symbol id="i-play" viewBox="0 0 24 24"><path d="M8 6l10 6-10 6z"/></symbol>
+  <symbol id="i-pause" viewBox="0 0 24 24"><path d="M9 6v12M15 6v12"/></symbol>
+  <symbol id="i-x" viewBox="0 0 24 24"><path d="M6 6l12 12M18 6L6 18"/></symbol>
+  <symbol id="i-day" viewBox="0 0 24 24"><rect x="3.5" y="5" width="17" height="15" rx="2.5"/><path d="M3.5 10h17M8 3v4M16 3v4"/></symbol>
+  <symbol id="i-people" viewBox="0 0 24 24"><circle cx="9" cy="8" r="3.5"/><path d="M2.5 20a6.5 6.5 0 0 1 13 0M16 5a3 3 0 0 1 0 6M18 15a6 6 0 0 1 3.5 5"/></symbol>
+  <symbol id="i-tasks" viewBox="0 0 24 24"><path d="M9 6h11M9 12h11M9 18h11M4 6l1.3 1.3L7.5 5M4 12l1.3 1.3L7.5 11M4 18l1.3 1.3L7.5 17"/></symbol>
+  <symbol id="i-score" viewBox="0 0 24 24"><path d="M4 18a8 8 0 1 1 16 0"/><path d="M12 18l4-6"/></symbol>
+  <symbol id="i-prayer" viewBox="0 0 24 24"><path d="M12 3a6 6 0 0 0 0 12 7 7 0 0 1 0-12zM4 20h16"/></symbol>
+</svg>
+
+<script>
+(function () {
+  'use strict';
+
+  var TODAY = '2026-12-20';
+  var TOMORROW = '2026-12-21';
+  var TUESDAY = '2026-12-22';
+  var BUDGET_MIN = 240;
+  var ANCHORS = {
+    '2026-12-19': '05:19 11:36 16:49',
+    '2026-12-20': '05:19 11:37 16:50',
+    '2026-12-21': '05:20 11:37 16:50',
+    '2026-12-22': '05:20 11:38 16:51',
+    '2026-12-23': '05:21 11:38 16:51',
+    '2026-12-24': '05:21 11:38 16:52',
+    '2026-12-25': '05:21 11:39 16:52',
+    '2026-12-26': '05:22 11:39 16:53',
+    '2026-12-27': '05:22 11:40 16:53'
+  };
+  var DOW = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'];
+  var MON = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
+  var DESTS = [
+    ['planning', 'Planning', 'day'],
+    ['delegation', 'Delegation', 'people'],
+    ['tasks', 'Tasks', 'tasks'],
+    ['score', 'Score', 'score'],
+    ['prayers', 'Prayers', 'prayer']
+  ];
+
+  var q = new URLSearchParams(location.search);
+  var FIXTURE = ['sunday', 'clear', '22', 'zero', '100', 'stale'].indexOf(q.get('fixture')) >= 0 ? q.get('fixture') : 'sunday';
+  var NOW_HM = /^\d{2}:\d{2}$/.test(q.get('now') || '') ? q.get('now') : '19:15';
+
+  function toMin(hm) { var p = hm.split(':'); return Number(p[0]) * 60 + Number(p[1]); }
+  function dObj(iso) { return new Date(iso + 'T12:00:00Z'); }
+  function shift(iso, n) { var d = dObj(iso); d.setUTCDate(d.getUTCDate() + n); return d.toISOString().slice(0, 10); }
+  function fmtDateShort(iso) { var d = dObj(iso); return DOW[d.getUTCDay()] + ' ' + d.getUTCDate() + ' ' + MON[d.getUTCMonth()]; }
+  function fmtDur(m) {
+    m = Math.max(0, Math.round(m));
+    if (m < 60) return m + ' min';
+    var h = Math.floor(m / 60), r = m % 60;
+    return r ? h + 'h ' + String(r).padStart(2, '0') : h + 'h';
+  }
+  function esc(s) {
+    return String(s == null ? '' : s).replace(/[&<>"']/g, function (c) {
+      return { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c];
+    });
+  }
+  function ic(name, cls) { return '<svg class="i' + (cls ? ' ' + cls : '') + '" aria-hidden="true"><use href="#i-' + name + '"/></svg>'; }
+  function clone(v) { return JSON.parse(JSON.stringify(v)); }
+  function $(s, r) { return (r || document).querySelector(s); }
+  function isDesktop() { return window.matchMedia('(min-width:1024px)').matches; }
+
+  function nextPrayerBoundary(iso, hm) {
+    var a = (ANCHORS[iso] || ANCHORS[TODAY]).split(' ');
+    var cur = toMin(hm);
+    if (cur < toMin(a[0])) return 'Fajr ' + a[0];
+    if (cur < toMin(a[1])) return 'Dohor ' + a[1];
+    if (cur < toMin(a[2])) return 'Maghrib ' + a[2];
+    var nxt = (ANCHORS[shift(iso, 1)] || ANCHORS[TOMORROW]).split(' ');
+    return 'Fajr ' + nxt[0] + ' tomorrow';
+  }
+
+  function makeEarlier20(withAlarms) {
+    var rows = [
+      { id: 'e01', title: 'Review supplier quote', unit: 'WTC', pri: 1, min: 15, date: '2026-12-19', deadlineRank: 1, reason: 'Due tomorrow · documents ready', steps: [{ t: 'Compare landed unit rate vs November', d: false }, { t: 'Confirm delivery window', d: false }] },
+      { id: 'e02', title: 'Outline Tuesday call', unit: 'Holding', pri: 1, min: 10, date: '2026-12-19', deadlineRank: 2, reason: 'Needed before the call', steps: [{ t: 'List 3 margin questions', d: false }, { t: 'Attach Q4 cash summary', d: false }] },
+      { id: 'e03', title: 'مراجعة كشف حساب المورد · Supplier SOA check', unit: 'Trading', pri: 1, min: 15, date: '2026-12-18', deadlineRank: 3, reason: 'Bilingual statement ready for sign-off', steps: [{ t: 'Match December credit notes', d: false }] },
+      { id: 'e04', title: 'Sign mixer spare parts inquiry', unit: 'WTC', pri: 2, min: 15, date: '2026-12-18', deadlineRank: 4, reason: 'Keeps plant spares stocked', steps: [] },
+      { id: 'e05', title: 'Approve cold-room maintenance', unit: 'Hospitality', pri: 2, min: 20, date: '2026-12-17', deadlineRank: 5, reason: 'Kitchen prep window Monday', steps: [] },
+      { id: 'e06', title: 'Reconcile petty cash ledger', unit: 'Holding', pri: 2, min: 25, date: '2026-12-16', deadlineRank: 9, reason: 'Month-end close prep', steps: [] },
+      { id: 'e07', title: 'Check fleet diesel variance', unit: 'WTC', pri: 2, min: 20, date: '2026-12-15', deadlineRank: 9, reason: 'Weekly fuel log review', steps: [] },
+      { id: 'e08', title: 'تحديث جدول الإيجارات · Lease tracker update', unit: 'Real Estate', pri: 2, min: 20, date: '2026-12-14', deadlineRank: 9, reason: 'January renewals', steps: [] },
+      { id: 'e09', title: 'Call customs broker on container', unit: 'Trading', pri: 2, min: 15, date: '2026-12-13', deadlineRank: 6, reason: 'Port clearance check', steps: [] },
+      { id: 'e10', title: 'Blind-spot review', unit: 'Holding', pri: 2, min: 20, date: '2026-12-13', deadlineRank: 9, reason: 'Weekly operating review (latest of 3)', seriesId: 'sr-blindspot', seriesLabel: '13 Dec' },
+      { id: 'e11', title: 'Blind-spot review', unit: 'Holding', pri: 2, min: 20, date: '2026-12-06', deadlineRank: 9, reason: 'Earlier series entry', seriesId: 'sr-blindspot', seriesLabel: '6 Dec' },
+      { id: 'e12', title: 'Blind-spot review', unit: 'Holding', pri: 2, min: 20, date: '2026-11-29', deadlineRank: 9, reason: 'Earlier series entry', seriesId: 'sr-blindspot', seriesLabel: '29 Nov' },
+      { id: 'e13', title: 'Review insurance renewal terms', unit: 'Holding', pri: 2, min: 25, date: '2026-12-11', deadlineRank: 9, reason: 'Policy schedule comparison', steps: [] },
+      { id: 'e14', title: 'Inspect warehouse roof quote', unit: 'Real Estate', pri: 2, min: 20, date: '2026-12-10', deadlineRank: 9, reason: 'Winter waterproofing', steps: [] },
+      { id: 'e15', title: 'Draft January shift roster', unit: 'Hospitality', pri: 2, min: 30, date: '2026-12-09', deadlineRank: 9, reason: 'Resort staffing plan', steps: [] },
+      { id: 'e16', title: 'Verify showroom parts count', unit: 'Trading', pri: 3, min: 20, date: '2026-12-08', deadlineRank: 9, reason: 'Cycle count check', steps: [] },
+      { id: 'e17', title: 'Archive November purchase orders', unit: 'WTC', pri: 3, min: 20, date: '2026-12-05', deadlineRank: 9, reason: 'Filing cleanup', steps: [] },
+      { id: 'e18', title: 'Prepare VAT working folder', unit: 'Holding', pri: 2, min: 30, date: '2026-12-04', deadlineRank: 9, reason: 'Quarterly tax pack', steps: [] },
+      { id: 'e19', title: 'Collect tenant deposit receipts', unit: 'Real Estate', pri: 3, min: 20, date: '2026-12-02', deadlineRank: 9, reason: 'Archive copies', steps: [] },
+      { id: 'e20', title: 'Review backup verification log', unit: 'Holding', pri: 3, min: 20, date: '2026-11-30', deadlineRank: 9, reason: 'Monthly check', steps: [] }
+    ];
+    return rows.map(function (r, idx) {
+      var alarmCount = withAlarms === 'nine' ? 9 : (withAlarms === 'one' ? 1 : 0);
+      var hasLate = idx < alarmCount;
+      return {
+        id: r.id, title: r.title, unit: r.unit, pri: r.pri, min: r.min,
+        date: r.date, originDate: r.date, status: 'open', kind: 'plan',
+        deadlineRank: r.deadlineRank, reason: r.reason,
+        seriesId: r.seriesId || '', seriesLabel: r.seriesLabel || '',
+        overdueAlarm: hasLate, alarmLabel: hasLate ? (r.date.slice(8) + ' Dec · 18:00') : '',
+        urgent: false, locked: false, paused: false, steps: r.steps || []
+      };
+    });
+  }
+
+  function makeTuesday2() {
+    return [
+      { id: 'u01', title: 'Tuesday partner call', unit: 'Holding', pri: 1, min: 25, date: TUESDAY, originDate: TUESDAY, status: 'open', kind: 'plan', deadlineRank: 1, reason: 'Scheduled Tuesday morning', seriesId: '', seriesLabel: '', overdueAlarm: false, alarmLabel: '', urgent: false, locked: true, paused: false, steps: [] },
+      { id: 'u02', title: 'Send weekly cash summary', unit: 'Holding', pri: 2, min: 15, date: TUESDAY, originDate: TUESDAY, status: 'open', kind: 'plan', deadlineRank: 2, reason: 'Scheduled Tuesday afternoon', seriesId: '', seriesLabel: '', overdueAlarm: false, alarmLabel: '', urgent: false, locked: true, paused: false, steps: [] }
+    ];
+  }
+
+  function buildFixture(name) {
+    if (name === 'zero') {
+      return { items: [], staleGhostIds: [], waiting: [] };
+    }
+    var waiting = [{ id: 'd01', person: 'Karim', unit: 'WTC', title: 'Mixer spare parts vendor quote', status: 'Sent yesterday · promised Mon 21 Dec' }];
+    if (name === 'clear') {
+      return { items: makeEarlier20('none').concat(makeTuesday2()), staleGhostIds: [], waiting: waiting };
+    }
+    if (name === '22') {
+      var p22 = makeEarlier20('one').concat(makeTuesday2());
+      p22.push({
+        id: 'a01', title: 'Confirm cold-chain dispatch · تأكيد شحنة التبريد', unit: 'WTC', pri: 1, min: 10,
+        date: TODAY, originDate: TODAY, status: 'open', kind: 'alarm_only',
+        deadlineRank: 1, reason: 'Timed reminder from earlier today', seriesId: '', seriesLabel: '',
+        overdueAlarm: true, alarmLabel: 'Today · 16:00', urgent: false, locked: false, paused: false, steps: []
+      });
+      return { items: p22, staleGhostIds: [], waiting: waiting };
+    }
+    if (name === '100') {
+      var base = makeEarlier20('nine');
+      for (var i = 21; i <= 84; i++) {
+        var isAr = i % 5 === 0;
+        var isSeries = i === 25 || i === 30;
+        base.push({
+          id: 'e' + String(i).padStart(2, '0'),
+          title: isSeries ? 'Blind-spot review' : (isAr ? ('متابعة ملف التشغيلي #' + i + ' · Ops file ' + i) : ('Operational backlog item #' + i)),
+          unit: ['WTC', 'Holding', 'Trading', 'Hospitality', 'Real Estate'][i % 5],
+          pri: (i % 3) + 1, min: 15 + (i % 3) * 5, date: '2026-12-' + String(Math.max(1, 18 - (i % 16))).padStart(2, '0'),
+          originDate: '2026-12-10', status: 'open', kind: 'plan', deadlineRank: 9,
+          reason: 'Backlog item', seriesId: isSeries ? 'sr-blindspot' : '', seriesLabel: isSeries ? ('Nov ' + (i - 10)) : '',
+          overdueAlarm: false, alarmLabel: '', urgent: false, locked: false, paused: false, steps: []
+        });
+      }
+      var today4 = [
+        { id: 't01', title: 'Review kiln shift output', unit: 'WTC', pri: 1, min: 20, date: TODAY, originDate: TODAY, status: 'open', kind: 'plan', deadlineRank: 1, reason: 'Today shift check', seriesId: '', seriesLabel: '', overdueAlarm: false, alarmLabel: '', urgent: false, locked: false, paused: false, steps: [{ t: 'Verify batch tonnage', d: false }] },
+        { id: 't02', title: 'Approve resort linen order', unit: 'Hospitality', pri: 2, min: 15, date: TODAY, originDate: TODAY, status: 'open', kind: 'plan', deadlineRank: 2, reason: 'Today', seriesId: '', seriesLabel: '', overdueAlarm: false, alarmLabel: '', urgent: false, locked: false, paused: false, steps: [] },
+        { id: 't03', title: 'Check December cash cushion', unit: 'Holding', pri: 2, min: 15, date: TODAY, originDate: TODAY, status: 'open', kind: 'plan', deadlineRank: 3, reason: 'Today', seriesId: '', seriesLabel: '', overdueAlarm: false, alarmLabel: '', urgent: false, locked: false, paused: false, steps: [] },
+        { id: 't04', title: 'Family dinner · fixed 20:00', unit: 'Personal', pri: 1, min: 35, date: TODAY, originDate: TODAY, status: 'open', kind: 'plan', deadlineRank: 1, reason: 'Locked evening commitment at 20:00', seriesId: '', seriesLabel: '', overdueAlarm: false, alarmLabel: '', urgent: false, locked: true, fixedAt: '20:00', paused: false, steps: [] }
+      ];
+      var up12 = makeTuesday2();
+      for (var u = 3; u <= 12; u++) {
+        up12.push({
+          id: 'u' + String(u).padStart(2, '0'), title: 'Scheduled week review #' + u, unit: 'Holding', pri: 2, min: 20,
+          date: '2026-12-' + String(22 + (u % 4)), originDate: '2026-12-23', status: 'open', kind: 'plan', deadlineRank: 5,
+          reason: 'Upcoming week', seriesId: '', seriesLabel: '', overdueAlarm: false, alarmLabel: '', urgent: false, locked: true, paused: false, steps: []
+        });
+      }
+      var extras = [
+        { id: 'h01', title: 'Verify supplier bank transfer ($1,450)', unit: 'Holding', pri: 1, min: 15, date: TODAY, originDate: '2026-12-19', status: 'open', kind: 'hold', maturedAt: '17:00', overdueAlarm: false, urgent: true, locked: true, evidence: [['Amount', '$1,450.00'], ['Beneficiary', 'Levant Cement Co.'], ['Channel', 'Whish Business'], ['Reference', 'WH-20489'], ['Hold ended', 'Today · 17:00']], steps: [] },
+        { id: 'a01', title: 'Confirm cold-chain dispatch · تأكيد شحنة التبريد', unit: 'WTC', pri: 1, min: 10, date: TODAY, originDate: TODAY, status: 'open', kind: 'alarm_only', overdueAlarm: true, alarmLabel: 'Today · 16:00', urgent: true, locked: false, steps: [] }
+      ];
+      return { items: today4.concat(base, up12, extras), staleGhostIds: [], waiting: waiting };
+    }
+    var items = makeEarlier20('nine').concat(makeTuesday2());
+    items.push({
+      id: 'h01', title: 'Verify supplier bank transfer ($1,450)', unit: 'Holding', pri: 1, min: 15,
+      date: TODAY, originDate: '2026-12-19', status: 'open', kind: 'hold', maturedAt: '17:00',
+      overdueAlarm: false, alarmLabel: '', urgent: true, locked: true,
+      evidence: [['Amount', '$1,450.00'], ['Beneficiary', 'Levant Cement Co.'], ['Channel', 'Whish Business'], ['Reference', 'WH-20489'], ['Hold ended', 'Today · 17:00']],
+      steps: []
+    });
+    items.push({
+      id: 'a01', title: 'Confirm cold-chain dispatch · تأكيد شحنة التبريد', unit: 'WTC', pri: 1, min: 10,
+      date: TODAY, originDate: TODAY, status: 'open', kind: 'alarm_only',
+      overdueAlarm: true, alarmLabel: 'Today · 16:00', urgent: true, locked: false, steps: []
+    });
+    var ghosts = [];
+    if (name === 'stale') {
+      items.forEach(function (it) {
+        if (it.id === 'e08' || it.id === 'e09') { it.overdueAlarm = false; ghosts.push(it.id); }
+      });
+    }
+    return { items: items, staleGhostIds: ghosts, waiting: waiting };
+  }
+
+  var boot = buildFixture(FIXTURE);
+  var S = {
+    dest: 'planning',
+    selectedDate: TODAY,
+    theme: q.get('theme') === 'dark' ? 'dark' : (q.get('theme') === 'light' ? 'light' : 'light'),
+    items: boot.items,
+    staleGhostIds: boot.staleGhostIds,
+    waiting: boot.waiting,
+    panel: '',
+    customTimeOpen: false,
+    customMinVal: 20,
+    urgentNotice: false,
+    allowanceMin: 0,
+    proposal: null,
+    activeTaskId: '',
+    overrun: null,
+    closedEvening: false,
+    closePinId: 'none',
+    seriesExpanded: false,
+    draftText: '',
+    draftOv: { date: '', slot: '', min: '', personChoice: '' },
+    undoStack: [],
+    seq: 200
+  };
+
+  function pushUndo(label) {
+    S.undoStack.push({
+      label: label,
+      items: clone(S.items),
+      staleGhostIds: clone(S.staleGhostIds),
+      allowanceMin: S.allowanceMin,
+      proposal: clone(S.proposal),
+      activeTaskId: S.activeTaskId,
+      overrun: clone(S.overrun),
+      closedEvening: S.closedEvening,
+      closePinId: S.closePinId,
+      panel: S.panel
+    });
+  }
+
+  function doUndo() {
+    if (!S.undoStack.length) return;
+    var snap = S.undoStack.pop();
+    S.items = snap.items;
+    S.staleGhostIds = snap.staleGhostIds;
+    S.allowanceMin = snap.allowanceMin;
+    S.proposal = snap.proposal;
+    S.activeTaskId = snap.activeTaskId;
+    S.overrun = snap.overrun;
+    S.closedEvening = snap.closedEvening;
+    S.closePinId = snap.closePinId;
+    S.panel = '';
+    S.urgentNotice = false;
+    render();
+    showToast('Undid: ' + snap.label, false);
+  }
+
+  function byId(id) {
+    for (var i = 0; i < S.items.length; i++) if (S.items[i].id === id) return S.items[i];
+    return null;
+  }
+
+  function reconcile() {
+    var todayIds = [], earlierIds = [], upcomingIds = [], tuesdayIds = [], holdIds = [], futureHoldIds = [], alarmAll = [], alarmInEarlier = [], alarmOutside = [], doneIds = [];
+    S.items.forEach(function (it) {
+      if (it.status === 'done') { doneIds.push(it.id); return; }
+      if (it.kind === 'hold') {
+        if (it.date <= TODAY) holdIds.push(it.id);
+        else futureHoldIds.push(it.id);
+        return;
+      }
+      if (it.kind === 'alarm_only') {
+        if (it.overdueAlarm) { alarmAll.push(it.id); alarmOutside.push(it.id); }
+        return;
+      }
+      if (it.date === TODAY) todayIds.push(it.id);
+      else if (it.date < TODAY) earlierIds.push(it.id);
+      else {
+        upcomingIds.push(it.id);
+        if (it.date === TUESDAY) tuesdayIds.push(it.id);
+      }
+
+      if (it.overdueAlarm) {
+        alarmAll.push(it.id);
+        if (it.date < TODAY) alarmInEarlier.push(it.id);
+        else alarmOutside.push(it.id);
+      }
+    });
+    var seen = {};
+    var uniqueActive = [];
+    todayIds.concat(earlierIds, upcomingIds, holdIds, futureHoldIds, alarmOutside).forEach(function (id) {
+      if (!seen[id]) { seen[id] = true; uniqueActive.push(id); }
+    });
+    return {
+      planIds: { today: todayIds, earlier: earlierIds, upcoming: upcomingIds, tuesday: tuesdayIds },
+      alarmIds: { all: alarmAll, withinEarlier: alarmInEarlier, outsideEarlier: alarmOutside },
+      holdIds: holdIds,
+      futureHoldIds: futureHoldIds,
+      doneIds: doneIds,
+      overlapEarlierAlarmIds: alarmInEarlier.slice(),
+      uniqueActiveCount: uniqueActive.length,
+      naiveSumWithoutDedup: todayIds.length + earlierIds.length + upcomingIds.length + alarmAll.length + holdIds.length
+    };
+  }
+
+  function counts() {
+    var rec = reconcile();
+    var sumMin = function (ids) {
+      return ids.reduce(function (acc, id) {
+        var it = byId(id);
+        return acc + (it ? it.min : 0);
+      }, 0);
+    };
+    var urgentHolds = S.items.filter(function (it) { return it.status === 'open' && it.kind === 'hold' && it.date <= TODAY && it.urgent; });
+    var urgentAlarms = S.items.filter(function (it) { return it.status === 'open' && it.overdueAlarm && it.urgent; });
+    var rawBadge = rec.alarmIds.all.length + S.staleGhostIds.length;
+    return {
+      today: rec.planIds.today.length,
+      todayMin: sumMin(rec.planIds.today),
+      budgetMin: BUDGET_MIN,
+      earlier: rec.planIds.earlier.length,
+      earlierMin: sumMin(rec.planIds.earlier),
+      upcoming: rec.planIds.upcoming.length,
+      upcomingMin: sumMin(rec.planIds.upcoming),
+      tuesday: rec.planIds.tuesday.length,
+      tuesdayMin: sumMin(rec.planIds.tuesday),
+      overdue: rec.alarmIds.all.length,
+      rawBadge: rawBadge,
+      badgeStale: S.staleGhostIds.length > 0,
+      holds: rec.holdIds.length,
+      futureHolds: rec.futureHoldIds.length,
+      urgentOpen: urgentHolds.length + urgentAlarms.length,
+      done: rec.doneIds.length,
+      uniqueOpenIds: rec.uniqueActiveCount
+    };
+  }
+
+  function eligibleEarlierCandidates() {
+    var seenSeries = {};
+    return S.items.filter(function (it) {
+      if (it.status !== 'open' || it.kind !== 'plan' || it.date >= TODAY || it.locked) return false;
+      if (it.seriesId) {
+        if (seenSeries[it.seriesId]) return false;
+        seenSeries[it.seriesId] = true;
+      }
+      return true;
+    }).sort(function (a, b) {
+      return (a.deadlineRank - b.deadlineRank) || (a.pri - b.pri) || (a.date < b.date ? -1 : a.date > b.date ? 1 : (a.id < b.id ? -1 : 1));
+    });
+  }
+
+  function buildProposal(allowanceMin) {
+    var pool = eligibleEarlierCandidates();
+    var picked = [];
+    var used = 0;
+    for (var i = 0; i < pool.length && picked.length < 3; i++) {
+      if (used + pool[i].min <= allowanceMin) {
+        picked.push(pool[i].id);
+        used += pool[i].min;
+        if (allowanceMin <= 30 && picked.length === 2) break;
+      }
+    }
+    return { min: allowanceMin, ids: picked, swapCursor: 0 };
+  }
+
+  function swapProposalItem(targetId) {
+    if (!S.proposal || !S.proposal.ids.length) return;
+    var idx = targetId ? S.proposal.ids.indexOf(targetId) : (S.proposal.ids.length - 1);
+    if (idx < 0) idx = S.proposal.ids.length - 1;
+    var currentId = S.proposal.ids[idx];
+    var otherIds = S.proposal.ids.filter(function (id) { return id !== currentId; });
+    var otherMin = otherIds.reduce(function (s, id) { return s + (byId(id) ? byId(id).min : 0); }, 0);
+    var rem = S.proposal.min - otherMin;
+    var pool = eligibleEarlierCandidates().filter(function (it) {
+      return otherIds.indexOf(it.id) < 0 && it.min <= rem;
+    });
+    if (pool.length <= 1) {
+      showToast('No other eligible earlier item fits ' + rem + ' min', false);
+      return;
+    }
+    var curPoolIdx = -1;
+    for (var i = 0; i < pool.length; i++) if (pool[i].id === currentId) curPoolIdx = i;
+    var nextItem = pool[(curPoolIdx + 1) % pool.length];
+    S.proposal.ids[idx] = nextItem.id;
+    S.proposal.swapCursor++;
+    render();
+    announce('Swapped in ' + nextItem.title + ', ' + nextItem.min + ' minutes');
+  }
+
+  function parseDraft(text) {
+    var t = (text || '').trim();
+    if (!t) return null;
+    var lower = t.toLowerCase();
+    var hasCue = /tomorrow|غدا|غداً|tuesday|after dohor|بعد الظهر|after maghrib|morning|صباح|\b\d+\s*(min|m|د)\b|\bsam\b|\bkarim\b|كريم/i.test(t);
+    if (!hasCue) return null;
+    var date = S.draftOv.date || (/tomorrow|غدا|غداً/i.test(t) ? TOMORROW : (/tuesday/i.test(t) ? TUESDAY : TODAY));
+    var slot = S.draftOv.slot || (/after dohor|بعد الظهر/i.test(t) ? 'After Dohor (11:37)' : (/after maghrib/i.test(t) ? 'After Maghrib (16:50)' : 'Morning (after Fajr 05:20)'));
+    var mm = t.match(/\b(\d{1,3})\s*(?:min|m|د)\b/i);
+    var min = Number(S.draftOv.min || (mm ? mm[1] : 20));
+    var ambigSam = /\bsam\b/i.test(lower);
+    var hasKarim = /\bkarim\b|كريم/i.test(t);
+    var clean = t
+      .replace(/\b(tomorrow|tuesday|after dohor|after maghrib|morning)\b/ig, '')
+      .replace(/غداً|غدا|بعد الظهر|صباح/g, '')
+      .replace(/\b\d{1,3}\s*(?:min|m|د)\b/ig, '')
+      .replace(/\s+/g, ' ').trim() || t;
+    return { cleanTitle: clean, date: date, slot: slot, min: min, ambigSam: ambigSam, hasKarim: hasKarim };
+  }
+
+  var toastTimer = null;
+  function showToast(msg, withUndo) {
+    var el = $('#toast');
+    if (!el) return;
+    el.innerHTML = '<span>' + esc(msg) + '</span>' + (withUndo && S.undoStack.length ? '<button type="button" data-act="undo">Undo</button>' : '');
+    el.classList.add('on');
+    clearTimeout(toastTimer);
+    toastTimer = setTimeout(function () { el.classList.remove('on'); }, 7000);
+    announce(msg);
+  }
+  function hideToast() { var el = $('#toast'); if (el) el.classList.remove('on'); }
+  function announce(msg) { var el = $('#liveAnnounce'); if (el) el.textContent = msg; }
+
+  function computeViewState(c) {
+    if (S.closedEvening) return 'closed';
+    if (S.overrun) return 'overrun';
+    if (S.activeTaskId && byId(S.activeTaskId) && byId(S.activeTaskId).status === 'open') return 'focus';
+    if (S.proposal) return 'proposal';
+    if (c.today > 0) return 'agenda';
+    return 'idle';
+  }
+
+  function renderNav(c) {
+    var top = '', dock = '';
+    DESTS.forEach(function (d) {
+      var cur = S.dest === d[0] ? ' aria-current="page"' : '';
+      var b = d[0] === 'planning' && c.rawBadge > 0 ? '<span class="d-cnt num">' + c.rawBadge + '</span>' : '';
+      top += '<button type="button" data-dest="' + d[0] + '"' + cur + '>' + esc(d[1]) + '</button>';
+      dock += '<button type="button" data-dest="' + d[0] + '"' + cur + '>' + ic(d[2]) + '<span>' + esc(d[1]) + '</span>' + b + '</button>';
+    });
+    $('#destTop').innerHTML = top;
+    $('#dock').innerHTML = dock;
+    var bb = $('#badgeBtn');
+    bb.setAttribute('aria-expanded', S.panel === 'badge' ? 'true' : 'false');
+    if (c.rawBadge > 0 || c.holds > 0) {
+      bb.setAttribute('aria-label', c.rawBadge + ' overdue timed reminders, tap to inspect exact count membership');
+      bb.innerHTML = '<span class="cnt">' + c.rawBadge + '</span><span>Overdue</span>';
+    } else {
+      bb.setAttribute('aria-label', '0 overdue reminders, tap to inspect count membership');
+      bb.innerHTML = '<span>Counts</span>';
+    }
+    $('#themeBtn').innerHTML = ic(S.theme === 'dark' ? 'sun' : 'moon');
+  }
+
+  function renderSecondaryDest(c) {
+    if (S.dest === 'delegation') {
+      return '<section class="card"><div class="eyebrow">People awaiting follow-up</div><h1 class="card-title">Delegation</h1>' +
+        '<div class="sub-list"><div class="item-row"><div class="item-main"><div class="item-title">@Karim · Mixer spare parts vendor quote</div><div class="item-meta"><span>WTC</span><span>Sent yesterday · promised Mon 21 Dec</span></div></div><span class="status-tag warn">Waiting</span></div></div>' +
+        '<div class="btn-row"><button type="button" class="btn btn-sec" data-dest="planning">Back to Today</button></div></section>';
+    }
+    if (S.dest === 'tasks') {
+      return '<section class="card"><div class="eyebrow">Inventory</div><h1 class="card-title">Open items (' + c.uniqueOpenIds + ' unique records)</h1>' +
+        '<p class="card-sub">Today: ' + c.today + ' · Earlier: ' + c.earlier + ' · Upcoming: ' + c.upcoming + ' · Holds: ' + c.holds + '</p>' +
+        '<div class="btn-row"><button type="button" class="btn btn-sec" data-dest="planning">Back to Today</button></div></section>';
+    }
+    if (S.dest === 'score') {
+      return '<section class="card"><div class="eyebrow">Daily discipline</div><h1 class="card-title num">50% starting value</h1>' +
+        '<p class="card-sub">No entry recorded yet today. An unfinished evening closes without an invented penalty.</p>' +
+        '<div class="btn-row"><button type="button" class="btn btn-sec" data-act="im-done">Open evening close</button><button type="button" class="btn btn-ghost" data-dest="planning">Back to Today</button></div></section>';
+    }
+    var aToday = ANCHORS[TODAY].split(' '), aTom = ANCHORS[TOMORROW].split(' ');
+    return '<section class="card"><div class="eyebrow">Beirut · Ja\'fari</div><h1 class="card-title">Prayer schedule</h1>' +
+      '<div class="kv-grid num" style="margin-top:10px">' +
+      '<div class="kv-row"><span>Fajr (الفجر) · Today</span><strong dir="ltr">' + aToday[0] + '</strong></div>' +
+      '<div class="kv-row"><span>Dohor (الظهر) · Today</span><strong dir="ltr">' + aToday[1] + '</strong></div>' +
+      '<div class="kv-row"><span>Maghrib (المغرب) · Today</span><strong dir="ltr">' + aToday[2] + '</strong></div>' +
+      '<div class="kv-row"><span>Fajr tomorrow (Mon 21 Dec)</span><strong dir="ltr">' + aTom[0] + '</strong></div></div>' +
+      '<div class="btn-row"><button type="button" class="btn btn-sec" data-dest="planning">Back to Today</button></div></section>';
+  }
+
+  function renderChipsHtml() {
+    var parsed = parseDraft(S.draftText);
+    if (!parsed) return '';
+    var personChip = '';
+    if (parsed.ambigSam) {
+      var curP = S.draftOv.personChoice || 'unassigned';
+      personChip = '<span class="pchip ambig" data-chip="person">' + ic('alert', 'sm') +
+        '<span>Sam is ambiguous:</span>' +
+        '<select aria-label="Clarify recipient Sam" data-chip-select="person">' +
+        '<option value="unassigned"' + (curP === 'unassigned' ? ' selected' : '') + '>Keep unassigned note</option>' +
+        '<option value="Sami Haddad"' + (curP === 'Sami Haddad' ? ' selected' : '') + '>@Sami Haddad (Trading)</option>' +
+        '<option value="Samer Nassar"' + (curP === 'Samer Nassar' ? ' selected' : '') + '>@Samer Nassar (WTC)</option>' +
+        '</select></span>';
+    } else if (parsed.hasKarim) {
+      personChip = '<span class="pchip" data-chip="person">@Karim (not notified automatically)</span>';
+    }
+    return '<span class="pchip" data-chip="date"><label>Date ' +
+      '<select aria-label="Parsed date" data-chip-select="date">' +
+      '<option value="' + TODAY + '"' + (parsed.date === TODAY ? ' selected' : '') + '>Today (20 Dec)</option>' +
+      '<option value="' + TOMORROW + '"' + (parsed.date === TOMORROW ? ' selected' : '') + '>Tomorrow (21 Dec)</option>' +
+      '<option value="' + TUESDAY + '"' + (parsed.date === TUESDAY ? ' selected' : '') + '>Tue 22 Dec</option>' +
+      '</select></label></span>' +
+      '<span class="pchip" data-chip="slot">' + esc(parsed.slot) + '</span>' +
+      '<span class="pchip num" data-chip="min"><label>Est ' +
+      '<select aria-label="Parsed duration" data-chip-select="min">' +
+      [10, 15, 20, 30, 45].map(function (m) { return '<option value="' + m + '"' + (parsed.min === m ? ' selected' : '') + '>' + m + ' min</option>'; }).join('') +
+      '</select></label></span>' + personChip;
+  }
+
+  function renderCapture() {
+    return '<form class="capture-box" id="captureForm" autocomplete="off">' +
+      '<div class="capture-row">' +
+      ic('plus', 'sm') +
+      '<label class="sr" for="captureInput">Capture a plan</label>' +
+      '<input id="captureInput" type="text" placeholder="Capture something" value="' + esc(S.draftText) + '">' +
+      '<button type="button" class="cap-icon" data-act="capture-voice" aria-label="Voice draft">' + ic('mic') + '</button>' +
+      '<button type="submit" class="cap-submit" data-act="capture-submit">Add</button>' +
+      '</div>' +
+      '<div class="chips-wrap" id="captureChips">' + renderChipsHtml() + '</div>' +
+      '</form>';
+  }
+
+  function renderUrgentHoldCard() {
+    var holds = S.items.filter(function (it) { return it.status === 'open' && it.kind === 'hold' && it.date <= TODAY; });
+    if (!holds.length) return '';
+    var h = holds[0];
+    return '<section class="card urgent" id="urgentHoldCard">' +
+      '<div class="eyebrow urgent-txt"><span>Urgent hold · Ready to verify</span><span class="num" dir="ltr">' + esc(h.maturedAt || '17:00') + ' today</span></div>' +
+      '<h2 class="card-title bi">' + esc(h.title) + '</h2>' +
+      '<p class="card-sub">' + esc(h.unit) + ' · 24h hold matured (outside alarm badge)</p>' +
+      '<div class="btn-row">' +
+      '<button type="button" class="btn btn-primary" data-act="hold-inspect">Check transfer</button>' +
+      '<button type="button" class="btn btn-sec" data-act="hold-defer">Defer to tomorrow</button>' +
+      '</div></section>';
+  }
+
+  function renderOverdueCard(c, rec) {
+    if (c.rawBadge === 0) return '';
+    var urgentAlarm = S.items.find(function (it) { return it.status === 'open' && it.overdueAlarm && it.urgent; });
+    var urgentBlock = urgentAlarm ? (
+      '<div style="margin-bottom:10px;padding-bottom:10px;border-bottom:1px solid var(--rule)">' +
+      '<div class="eyebrow urgent-txt"><span>Urgent overdue alarm</span><span class="num" dir="ltr">' + esc(urgentAlarm.alarmLabel) + '</span></div>' +
+      '<div class="card-title bi">' + esc(urgentAlarm.title) + '</div>' +
+      '<div class="btn-row">' +
+      '<button type="button" class="btn btn-primary" data-act="urgent-alarm-done">Mark done</button>' +
+      '<button type="button" class="btn btn-sec" data-act="urgent-alarm-defer">Defer tomorrow</button>' +
+      '</div></div>'
+    ) : '';
+    return '<section class="card warn-edge" id="overdueCard">' + urgentBlock +
+      '<div style="display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap">' +
+      '<div><h2 class="card-title num">' + c.rawBadge + ' overdue reminder' + (c.rawBadge === 1 ? '' : 's') + '</h2>' +
+      '<p class="card-sub">Check which still need action · ' + rec.alarmIds.withinEarlier.length + ' in Earlier, ' + rec.alarmIds.outsideEarlier.length + ' from today</p></div>' +
+      '<button type="button" class="btn btn-sec" data-act="overdue-review"><span>Review</span>' + ic('right', 'sm') + '</button>' +
+      '</div></section>';
+  }
+
+  function buildActivePanelHtml(c, rec) {
+    if (S.panel === 'badge') {
+      return '<section class="card brass-edge" id="badgeExplain">' +
+        '<div class="eyebrow brass-txt"><span>Count membership</span><span>Reconciled by ID</span></div>' +
+        '<div class="kv-grid num">' +
+        '<div class="kv-row"><span>Overdue badge (' + c.overdue + ')</span><strong>' + rec.alarmIds.withinEarlier.length + ' in Earlier + ' + rec.alarmIds.outsideEarlier.length + ' today alarm (excludes ' + c.holds + ' hold)</strong></div>' +
+        '<div class="kv-row"><span>Scheduled today (' + c.today + ')</span><strong>' + fmtDur(c.todayMin) + ' of ' + fmtDur(c.budgetMin) + '</strong></div>' +
+        '<div class="kv-row"><span>Earlier plans (' + c.earlier + ')</span><strong>' + fmtDur(c.earlierMin) + ' (' + rec.overlapEarlierAlarmIds.length + ' shared alarm IDs)</strong></div>' +
+        '<div class="kv-row"><span>Upcoming (' + c.upcoming + ')</span><strong>Tue 22 Dec · ' + fmtDur(c.upcomingMin) + '</strong></div>' +
+        '<div class="kv-row"><span>Unique open records</span><strong>' + rec.uniqueActiveCount + ' IDs</strong></div>' +
+        '</div>' +
+        '<div class="btn-row"><button type="button" class="btn btn-sec" data-act="close-panel">Close</button></div></section>';
+    }
+    if (S.panel === 'hold') {
+      var h = byId('h01');
+      if (!h || h.status !== 'open') return '';
+      var kv = (h.evidence || []).map(function (pair) {
+        return '<div class="kv-row"><span>' + esc(pair[0]) + '</span><strong class="num">' + esc(pair[1]) + '</strong></div>';
+      }).join('');
+      return '<section class="card urgent" id="holdPanel">' +
+        '<div class="eyebrow urgent-txt"><span>Transfer verification</span><span class="num">' + esc(h.maturedAt || '17:00') + '</span></div>' +
+        '<h2 class="card-title bi">' + esc(h.title) + '</h2>' +
+        '<div class="kv-grid" style="margin-top:10px">' + kv + '</div>' +
+        '<div class="btn-row">' +
+        '<button type="button" class="btn btn-ok" data-act="hold-verify">' + ic('check', 'sm') + '<span>Confirm verified</span></button>' +
+        '<button type="button" class="btn btn-sec" data-act="hold-clarify">Defer tomorrow</button>' +
+        '<button type="button" class="btn btn-ghost" data-act="close-panel">Close</button>' +
+        '</div></section>';
+    }
+    if (S.panel === 'overdue') {
+      var alarmItems = rec.alarmIds.all.map(byId).filter(Boolean);
+      var staleNote = S.staleGhostIds.length ? (
+        '<div class="kv-grid" style="margin-bottom:8px"><div class="kv-row"><span>Stale badge (' + c.rawBadge + ' shown vs ' + c.overdue + ' live)</span>' +
+        '<button type="button" class="btn btn-sec" data-act="reconcile-overdue">Reconcile to ' + c.overdue + '</button></div></div>'
+      ) : '';
+      var rows = alarmItems.map(function (it) {
+        var where = it.date < TODAY ? 'In Earlier' : 'Today alarm';
+        return '<div class="item-row" data-overdue-id="' + it.id + '">' +
+          '<div class="item-main"><div class="item-title bi">' + esc(it.title) + '</div>' +
+          '<div class="item-meta"><span class="num" dir="ltr">' + esc(it.alarmLabel || 'Overdue') + '</span><span>' + where + '</span></div></div>' +
+          '<div class="item-right">' +
+          '<button type="button" class="btn btn-sec" data-overdue-done="' + it.id + '">Done</button>' +
+          '<button type="button" class="btn btn-ghost" data-overdue-tomorrow="' + it.id + '">Tomorrow</button>' +
+          '</div></div>';
+      }).join('');
+      return '<section class="card warn-edge" id="overduePanel">' +
+        '<div class="eyebrow warn-txt"><span>Overdue review (' + c.overdue + ')</span><button type="button" class="btn btn-ghost" data-act="close-panel">Close</button></div>' +
+        staleNote +
+        '<div class="sub-list">' + (rows || '<p class="card-sub">All overdue reminders cleared.</p>') + '</div>' +
+        '<div class="btn-row">' +
+        '<button type="button" class="btn btn-primary" data-act="overdue-clear-all">Clear alarms & keep plans</button>' +
+        '</div></section>';
+    }
+    if (S.panel === 'close') {
+      var cand = eligibleEarlierCandidates()[0];
+      var doneToday = S.items.filter(function (it) { return it.status === 'done'; });
+      var openToday = S.items.filter(function (it) { return it.status === 'open' && it.kind === 'plan' && it.date === TODAY; });
+      return '<section class="card brass-edge" id="closePanel">' +
+        '<div class="eyebrow brass-txt"><span>Evening close</span><span>0 auto-rollover</span></div>' +
+        '<h2 class="card-title">Wrap up Sunday 20 Dec</h2>' +
+        '<div class="kv-grid" style="margin-top:10px">' +
+        '<div class="kv-row"><span>Finished today</span><strong class="num">' + doneToday.length + ' completed</strong></div>' +
+        '<div class="kv-row"><span>Waiting on someone</span><strong>' + (S.waiting.length ? ('@' + S.waiting[0].person + ' · ' + S.waiting[0].title) : 'None') + '</strong></div>' +
+        '<div class="kv-row"><span>Unfinished today</span><strong class="num">' + openToday.length + ' (score 50% starting value · no penalty)</strong></div>' +
+        '<div class="kv-row"><span>Tomorrow fixed</span><strong class="num">Fajr 05:20 · 09:30 Safety walk (30 min)</strong></div>' +
+        '</div>' +
+        '<div style="margin-top:10px"><div class="eyebrow">Optional tomorrow priority</div>' +
+        '<div class="btn-row" style="margin-top:6px">' +
+        '<button type="button" class="btn ' + (S.closePinId === 'none' ? 'btn-sec' : 'btn-ghost') + '" data-close-pin="none" aria-pressed="' + (S.closePinId === 'none') + '">Zero additions</button>' +
+        (cand ? '<button type="button" class="btn ' + (S.closePinId === cand.id ? 'btn-sec' : 'btn-ghost') + '" data-close-pin="' + cand.id + '" aria-pressed="' + (S.closePinId === cand.id) + '">Pin: ' + esc(cand.title) + '</button>' : '') +
+        '</div></div>' +
+        '<div class="btn-row">' +
+        '<button type="button" class="btn btn-primary" data-act="close-finish">Finish evening</button>' +
+        '<button type="button" class="btn btn-ghost" data-act="close-finish-zero">Finish with 0 additions</button>' +
+        '<button type="button" class="btn btn-ghost" data-act="close-panel">Cancel</button>' +
+        '</div></section>';
+    }
+    if (S.panel === 'earlier') {
+      var eItems = S.items.filter(function (it) { return it.status === 'open' && it.kind === 'plan' && it.date < TODAY; });
+      var seriesRows = eItems.filter(function (it) { return it.seriesId === 'sr-blindspot'; });
+      var shown = [];
+      var seriesRendered = false;
+      eItems.forEach(function (it) {
+        if (it.seriesId === 'sr-blindspot') {
+          if (!seriesRendered) {
+            seriesRendered = true;
+            shown.push('<div class="item-row"><div class="item-main"><div class="item-title">Blind-spot review (' + seriesRows.length + ' grouped)</div>' +
+              '<div class="item-meta"><span>Latest ' + esc(seriesRows[0].seriesLabel || seriesRows[0].date) + '</span></div>' +
+              (S.seriesExpanded ? ('<div class="item-meta num">' + seriesRows.map(function (sr) { return sr.id + ' (' + (sr.seriesLabel || sr.date) + ')'; }).join(' · ') + '</div>') : '') +
+              '</div><div class="item-right">' +
+              '<button type="button" class="btn btn-ghost" data-act="toggle-series" data-series="sr-blindspot">' + (S.seriesExpanded ? 'Collapse' : 'Inspect ' + seriesRows.length) + '</button>' +
+              '<button type="button" class="btn btn-sec" data-earlier-bring="' + seriesRows[0].id + '">Add</button></div></div>');
+          }
+          return;
+        }
+        if (shown.length < 10) {
+          shown.push('<div class="item-row"><div class="item-main"><div class="item-title bi">' + esc(it.title) + '</div>' +
+            '<div class="item-meta"><span>' + esc(it.unit) + '</span><span class="num">' + it.min + ' min</span></div></div>' +
+            '<div class="item-right"><button type="button" class="btn btn-sec" data-earlier-bring="' + it.id + '">Add</button></div></div>');
+        }
+      });
+      return '<section class="card" id="earlierPanel"><div class="eyebrow"><span class="num">Earlier · ' + c.earlier + ' (' + fmtDur(c.earlierMin) + ')</span>' +
+        '<button type="button" class="btn btn-ghost" data-act="close-panel">Close</button></div>' +
+        '<div class="sub-list">' + shown.join('') + '</div></section>';
+    }
+    if (S.panel === 'upcoming') {
+      var uItems = S.items.filter(function (it) { return it.status === 'open' && it.kind === 'plan' && it.date > TODAY; });
+      return '<section class="card" id="upcomingPanel"><div class="eyebrow"><span class="num">Upcoming · ' + c.upcoming + ' (' + fmtDur(c.upcomingMin) + ')</span>' +
+        '<button type="button" class="btn btn-ghost" data-act="close-panel">Close</button></div>' +
+        '<div class="sub-list">' + uItems.map(function (it) {
+          return '<div class="item-row"><div class="item-main"><div class="item-title bi">' + esc(it.title) + '</div>' +
+            '<div class="item-meta"><span>' + esc(fmtDateShort(it.date)) + '</span><span class="num">' + it.min + ' min</span></div></div>' +
+            '<span class="status-tag lock">Untouched</span></div>';
+        }).join('') + '</div></section>';
+    }
+    if (S.panel === 'date') {
+      return '<section class="card" id="datePanel"><div class="eyebrow"><span>Switch date</span><button type="button" class="btn btn-ghost" data-act="close-panel">Close</button></div>' +
+        '<div class="btn-row">' +
+        '<button type="button" class="btn ' + (S.selectedDate === TODAY ? 'btn-primary' : 'btn-sec') + '" data-select-date="' + TODAY + '">Today · Sun 20 Dec (' + c.today + ')</button>' +
+        '<button type="button" class="btn ' + (S.selectedDate === TOMORROW ? 'btn-primary' : 'btn-sec') + '" data-select-date="' + TOMORROW + '">Tomorrow · Mon 21 Dec</button>' +
+        '<button type="button" class="btn ' + (S.selectedDate === TUESDAY ? 'btn-primary' : 'btn-sec') + '" data-select-date="' + TUESDAY + '">Tue 22 Dec (2)</button>' +
+        '</div></section>';
+    }
+    return '';
+  }
+
+  function renderMainDecision(c) {
+    if (S.closedEvening) {
+      return '<section class="card ok-edge" id="closedReceipt">' +
+        '<div class="eyebrow ok-txt"><span>Evening closed</span><span class="num">Fajr 05:20 tomorrow</span></div>' +
+        '<h2 class="card-title">Sunday closed cleanly</h2>' +
+        '<p class="card-sub">0 automatic rollovers · Earlier (' + c.earlier + ') and Tuesday (' + c.upcoming + ') stayed in place. Score baseline kept at 50% without penalty.</p>' +
+        '<div class="btn-row">' +
+        '<button type="button" class="btn btn-sec" data-act="reopen-evening">Reopen evening</button>' +
+        (S.undoStack.length ? '<button type="button" class="btn btn-ghost" data-act="undo">Undo</button>' : '') +
+        '</div></section>';
+    }
+
+    if (S.proposal) {
+      var pItems = S.proposal.ids.map(byId).filter(Boolean);
+      var used = pItems.reduce(function (s, it) { return s + it.min; }, 0);
+      var slack = Math.max(0, S.proposal.min - used);
+      var stayEarlier = Math.max(0, c.earlier - pItems.length);
+      if (!pItems.length) {
+        var smallest = eligibleEarlierCandidates()[0];
+        return '<section class="card brass-edge" id="proposalCard">' +
+          '<div class="eyebrow brass-txt"><span>Tonight</span><span class="num">0 / ' + S.proposal.min + ' min</span></div>' +
+          '<h2 class="card-title">Nothing in Earlier fits ' + S.proposal.min + ' min intact</h2>' +
+          '<p class="card-sub">Commitments are never split silently. Approve a smaller ' + S.proposal.min + '-min first step or keep tonight clear.</p>' +
+          '<div class="btn-row">' +
+          (smallest ? '<button type="button" class="btn btn-primary" data-act="draft-first-step">Approve ' + S.proposal.min + '-min first step: ' + esc(smallest.title) + '</button>' : '') +
+          '<button type="button" class="btn btn-sec" data-act="cancel-proposal">Keep day clear</button>' +
+          '</div></section>';
+      }
+      var rows = pItems.map(function (it) {
+        return '<div class="item-row" data-proposal-id="' + it.id + '">' +
+          '<div class="item-main"><div class="item-title bi">' + esc(it.title) + '</div>' +
+          '<div class="item-meta"><span class="item-reason">' + esc(it.reason) + '</span><span>' + esc(it.unit) + '</span></div></div>' +
+          '<div class="item-right"><span class="est-tag num" dir="ltr">' + it.min + ' min</span>' +
+          '<button type="button" class="btn btn-sec" data-act="swap-item" data-id="' + it.id + '" aria-label="Swap ' + esc(it.title) + '">' + ic('swap', 'sm') + '<span>Swap</span></button></div></div>';
+      }).join('');
+      return '<section class="card brass-edge" id="proposalCard">' +
+        '<div class="eyebrow brass-txt"><span>Tonight</span><span class="num" dir="ltr">' + used + ' / ' + S.proposal.min + ' min</span></div>' +
+        '<h2 class="card-title">Proposed for tonight</h2>' +
+        '<div class="prop-list">' + rows + '</div>' +
+        '<div class="prop-foot">' +
+        '<div class="slack-bar"><span class="num">' + slack + ' min left</span>' +
+        '<div style="display:flex;gap:6px;flex-wrap:wrap">' +
+        '<button type="button" class="btn btn-ghost" data-act="swap-proposal">' + ic('swap', 'sm') + '<span>Swap</span></button>' +
+        '<button type="button" class="btn btn-ghost" data-act="edit-allowance">Edit time</button></div></div>' +
+        '<div class="btn-row" style="margin-top:0">' +
+        '<button type="button" class="btn btn-primary" data-act="apply-proposal">Use ' + (pItems.length === 1 ? 'this 1' : ('these ' + pItems.length)) + '</button>' +
+        '<button type="button" class="btn btn-ghost" data-act="cancel-proposal">Keep day clear</button></div>' +
+        '<div class="stay-note num">' + stayEarlier + ' stay earlier · Tuesday (' + c.upcoming + ' plans · ' + fmtDur(c.upcomingMin) + ') unchanged</div>' +
+        '</div></section>';
+    }
+
+    var todayPlans = S.items.filter(function (it) { return it.status === 'open' && it.kind === 'plan' && it.date === TODAY; });
+    if (todayPlans.length > 0) {
+      var active = S.activeTaskId ? byId(S.activeTaskId) : null;
+      var focusHtml = '';
+      if (active && active.status === 'open') {
+        var lockedItems = todayPlans.filter(function (it) { return it.locked && it.id !== active.id; });
+        var boundaryTxt = lockedItems.length && lockedItems[0].fixedAt ? ('Next fixed: ' + lockedItems[0].title) : nextPrayerBoundary(TODAY, NOW_HM);
+        var stepsHtml = (active.steps && active.steps.length ? active.steps : [{ t: 'Complete primary deliverable check', d: false }]).map(function (st, idx) {
+          return '<div class="step-row">' +
+            '<button type="button" class="check-btn" role="checkbox" aria-checked="' + (!!st.d) + '" data-step-idx="' + idx + '" aria-label="Step ' + (idx + 1) + '">' +
+            '<span class="check-ring">' + (st.d ? ic('check', 'sm') : '') + '</span></button>' +
+            '<span class="' + (st.d ? 'done ' : '') + 'bi">' + esc(st.t) + '</span></div>';
+        }).join('');
+
+        var overrunHtml = '';
+        if (S.overrun && S.overrun.taskId === active.id) {
+          var aff = S.overrun.affectedId ? byId(S.overrun.affectedId) : null;
+          overrunHtml = '<div class="inline-panel" id="overrunCard">' +
+            '<div class="eyebrow warn-txt"><span class="num">' + S.overrun.overMin + ' min over · ' + (aff ? '1 flexible task affected' : 'schedule boundary check') + '</span><span>Locked items stay fixed</span></div>' +
+            '<div class="kv-grid num">' +
+            '<div class="kv-row"><span>Active task extended</span><strong>' + (active.min - S.overrun.addedMin) + ' min to ' + active.min + ' min (+' + S.overrun.addedMin + ' min)</strong></div>' +
+            (aff ? '<div class="kv-row"><span>Affected flexible task</span><strong>' + esc(aff.title) + ' (' + aff.min + ' min) moves to Tomorrow (0 to ' + aff.min + ' min of 4h)</strong></div>' : '') +
+            '<div class="kv-row"><span>Protected commitments</span><strong>Tuesday (' + c.upcoming + ') ' + (lockedItems.length ? 'and ' + lockedItems[0].title + ' ' : '') + 'unchanged</strong></div>' +
+            '</div>' +
+            '<div class="btn-row">' +
+            (aff ? '<button type="button" class="btn btn-primary" data-act="overrun-move">Move affected task to Tomorrow</button>' : '') +
+            '<button type="button" class="btn btn-sec" data-act="overrun-shorten">Shorten extension (+5 min)</button>' +
+            '<button type="button" class="btn btn-ghost" data-act="overrun-keep">Keep as planned</button>' +
+            '</div></div>';
+        }
+
+        focusHtml = '<section class="card brass-edge" id="focusCard">' +
+          '<div class="eyebrow brass-txt"><span>In focus · ' + esc(active.unit) + '</span><span class="num" dir="ltr">' + active.min + ' min · ' + esc(boundaryTxt) + '</span></div>' +
+          '<h2 class="card-title bi">' + esc(active.title) + '</h2>' +
+          '<div class="step-list">' + stepsHtml + '</div>' +
+          '<div class="btn-row">' +
+          '<button type="button" class="btn btn-ok" data-act="complete-active">' + ic('check', 'sm') + '<span>Done</span></button>' +
+          '<button type="button" class="btn btn-sec" data-act="pause-task">' + ic('pause', 'sm') + '<span>Pause</span></button>' +
+          '<button type="button" class="btn btn-sec" data-act="interrupt-task">' + ic('clock', 'sm') + '<span>Took longer (+25 min)</span></button>' +
+          '</div>' + overrunHtml + '</section>';
+      }
+
+      var firstOpenAssigned = false;
+      var agendaRows = todayPlans.map(function (it) {
+        var isPrimaryNext = !active && !it.locked && !firstOpenAssigned;
+        if (isPrimaryNext) firstOpenAssigned = true;
+        var actBtn = '';
+        if (active && active.id === it.id) {
+          actBtn = '<span class="status-tag ok">Active above</span>';
+        } else if (it.locked) {
+          actBtn = '<span class="status-tag lock">Locked</span>';
+        } else if (isPrimaryNext) {
+          actBtn = '<button type="button" class="btn btn-primary" data-act="start-task" data-start-id="' + it.id + '">' + ic('play', 'sm') + '<span>' + (it.paused ? 'Resume' : 'Start') + '</span></button>';
+        } else {
+          actBtn = '<button type="button" class="btn btn-sec" data-start-id="' + it.id + '">' + (it.paused ? 'Resume' : 'Start') + '</button>';
+        }
+        return '<div class="item-row" data-agenda-id="' + it.id + '">' +
+          '<button type="button" class="check-btn" role="checkbox" aria-checked="false" data-act="complete-row" data-id="' + it.id + '" aria-label="Complete ' + esc(it.title) + '"><span class="check-ring"></span></button>' +
+          '<div class="item-main"><div class="item-title bi">' + esc(it.title) + '</div>' +
+          '<div class="item-meta"><span>' + esc(it.unit) + '</span><span class="num" dir="ltr">' + it.min + ' min</span>' + (it.paused ? '<span>Paused · checkpoint saved</span>' : '') + '</div></div>' +
+          '<div class="item-right">' + actBtn + '</div></div>';
+      }).join('');
+
+      return focusHtml + '<section class="card" id="todayAgenda">' +
+        '<div class="eyebrow"><span>Today\'s agenda</span><span class="num">' + fmtDur(c.todayMin) + (S.allowanceMin ? (' / ' + fmtDur(S.allowanceMin) + ' chosen') : (' of ' + fmtDur(c.budgetMin))) + '</span></div>' +
+        '<div class="agenda-list">' + agendaRows + '</div>' +
+        '<div class="btn-row">' +
+        (c.earlier > 0 ? '<button type="button" class="btn btn-sec" data-act="pick-time" data-min="30">Plan another window</button>' : '') +
+        '<button type="button" class="btn btn-ghost" data-act="im-done">I\'m done</button>' +
+        '</div></section>';
+    }
+
+    if (FIXTURE === 'zero' && c.earlier === 0 && c.upcoming === 0) {
+      return '<section class="card" id="emptyFirstRun">' +
+        '<div class="eyebrow"><span>Fresh agenda</span><span>Offline ready</span></div>' +
+        '<h2 class="card-title">Nothing scheduled today</h2>' +
+        '<p class="card-sub">Try an example to populate an editable draft above, or close the evening cleanly.</p>' +
+        '<div class="btn-row">' +
+        '<button type="button" class="btn btn-primary" data-act="fill-example">Try: "Review supplier quote tomorrow after Dohor 15 min"</button>' +
+        '<button type="button" class="btn btn-ghost" data-act="im-done">I\'m done</button>' +
+        '</div></section>';
+    }
+
+    var customHtml = S.customTimeOpen ? (
+      '<div class="custom-bar">' +
+      '<button type="button" class="btn btn-sec num" data-act="pick-time" data-min="12">12 min</button>' +
+      '<button type="button" class="btn btn-sec num" data-act="pick-time" data-min="45">45 min</button>' +
+      '<button type="button" class="btn btn-sec num" data-act="pick-time" data-min="5">5 min</button>' +
+      '<label class="sr" for="customMinInput">Minutes</label>' +
+      '<input id="customMinInput" type="number" min="5" max="240" step="5" data-input="custom-min" value="' + S.customMinVal + '">' +
+      '<button type="button" class="btn btn-primary" data-act="apply-custom-min">Build proposal</button>' +
+      '</div>'
+    ) : '';
+
+    var guardHtml = (S.urgentNotice && c.urgentOpen > 0) ? (
+      '<div class="inline-panel" id="urgentGuardNotice">' +
+      '<p class="card-sub" style="color:var(--urgent);font-weight:600;margin:0">Resolve or defer the urgent item above before building tonight\'s plan, or defer urgent items explicitly now:</p>' +
+      '<div class="btn-row" style="margin-top:4px">' +
+      '<button type="button" class="btn btn-sec" data-act="defer-all-urgent-and-propose">Defer urgent to tomorrow & show 30 min proposal</button>' +
+      '</div></div>'
+    ) : '';
+
+    return '<section class="card" id="timeChooser">' +
+      '<h2 class="card-title">How much time do you want to use?</h2>' +
+      '<p class="card-sub">' + (c.urgentOpen > 0 ? 'Clear or defer urgent items above first, or close for tonight.' : 'Pick an allowance to preview what fits without touching Tuesday.') + '</p>' +
+      '<div class="chooser-grid">' +
+      '<button type="button" class="time-pill num" data-act="pick-time" data-min="15">15 min</button>' +
+      '<button type="button" class="time-pill num' + (c.urgentOpen === 0 ? ' rec' : '') + '" data-act="pick-time" data-min="30">30 min</button>' +
+      '<button type="button" class="time-pill" data-act="choose-custom-time" aria-expanded="' + S.customTimeOpen + '">Choose</button>' +
+      '<button type="button" class="btn btn-ghost" data-act="im-done">I\'m done</button>' +
+      '</div>' + customHtml + guardHtml + '</section>';
+  }
+
+  function renderContextRail(c, rec, activePanelHtml) {
+    var upLabel = c.upcoming === c.tuesday
+      ? ('<strong>Tue 22</strong><span class="muted num">· ' + c.tuesday + ' plans · ' + fmtDur(c.tuesdayMin) + '</span>')
+      : ('<strong>Upcoming <span class="num">' + c.upcoming + '</span></strong><span class="muted num">· Tue 22 (' + c.tuesday + ') · ' + fmtDur(c.upcomingMin) + '</span>');
+    var horizonCard = (c.earlier > 0 || c.upcoming > 0) ? (
+      '<div class="ledger-stack">' +
+      '<button type="button" class="ledger-row" id="earlierSummary" data-act="see-earlier" aria-expanded="' + (S.panel === 'earlier') + '">' +
+      '<span class="ledger-l"><strong>Earlier <span class="num">' + c.earlier + '</span></strong><span class="muted num">· ' + fmtDur(c.earlierMin) + '</span></span>' +
+      '<span class="ledger-r"><span>See all</span>' + ic('right', 'sm') + '</span></button>' +
+      '<button type="button" class="ledger-row" id="upcomingSummary" data-act="see-upcoming" aria-expanded="' + (S.panel === 'upcoming') + '">' +
+      '<span class="ledger-l">' + upLabel + '</span>' +
+      '<span class="ledger-r"><span>Inspect</span>' + ic('right', 'sm') + '</span></button>' +
+      '</div>'
+    ) : '';
+
+    var impactCard = '';
+    if (S.proposal && !S.panel) {
+      var pItems = S.proposal.ids.map(byId).filter(Boolean);
+      var used = pItems.reduce(function (s, it) { return s + it.min; }, 0);
+      impactCard = '<section class="card tray-card desktop-ctx-panel"><div class="eyebrow brass-txt"><span>Proposed change preview</span><span>Before / After</span></div>' +
+        '<div class="kv-grid num">' +
+        '<div class="kv-row"><span>Today load</span><strong>0 min to ' + used + ' min</strong></div>' +
+        '<div class="kv-row"><span>Earlier backlog</span><strong>' + c.earlier + ' to ' + Math.max(0, c.earlier - pItems.length) + ' plans</strong></div>' +
+        '<div class="kv-row"><span>Tue 22 Dec</span><strong>' + c.upcoming + ' plans (' + fmtDur(c.upcomingMin) + ') untouched</strong></div>' +
+        '</div></section>';
+    } else if (!S.panel) {
+      impactCard = '<section class="card tray-card desktop-ctx-panel"><div class="eyebrow"><span>Boundary & reconciliation</span><span class="num">' + rec.uniqueActiveCount + ' unique IDs</span></div>' +
+        '<div class="kv-grid num">' +
+        '<div class="kv-row"><span>Next prayer</span><strong>' + esc(nextPrayerBoundary(TODAY, NOW_HM)) + '</strong></div>' +
+        '<div class="kv-row"><span>Daily focus budget</span><strong>' + fmtDur(c.todayMin) + ' of ' + fmtDur(c.budgetMin) + '</strong></div>' +
+        '<div class="kv-row"><span>Overdue alarms</span><strong>' + c.overdue + ' (' + rec.alarmIds.withinEarlier.length + ' shared with Earlier)</strong></div>' +
+        '</div></section>';
+    }
+
+    var deskPanel = isDesktop() && activePanelHtml ? ('<div class="desktop-ctx-panel">' + activePanelHtml + '</div>') : '';
+    return deskPanel + horizonCard + impactCard;
+  }
+
+  function render() {
+    document.documentElement.setAttribute('data-theme', S.theme);
+    var c = counts();
+    var rec = reconcile();
+    var vs = computeViewState(c);
+    var app = $('#app');
+    app.setAttribute('data-theme', S.theme);
+    app.setAttribute('data-view-state', vs);
+    app.setAttribute('data-urgent-cleared', c.urgentOpen === 0 ? 'true' : 'false');
+    app.setAttribute('data-count-today', String(c.today));
+    app.setAttribute('data-count-earlier', String(c.earlier));
+    app.setAttribute('data-count-upcoming', String(c.upcoming));
+    app.setAttribute('data-count-overdue', String(c.overdue));
+    app.setAttribute('data-count-holds', String(c.holds));
+    app.setAttribute('data-count-urgent', String(c.urgentOpen));
+    app.setAttribute('data-count-done', String(c.done));
+
+    renderNav(c);
+
+    var pCol = $('#primaryCol');
+    var cCol = $('#contextCol');
+    var sheet = $('#phoneSheet');
+    var scrim = $('#scrim');
+
+    if (S.dest !== 'planning') {
+      pCol.innerHTML = renderSecondaryDest(c);
+      cCol.innerHTML = '';
+      sheet.className = 'phone-sheet';
+      sheet.innerHTML = '';
+      scrim.className = 'scrim';
+      return;
+    }
+
+    var isToday = S.selectedDate === TODAY;
+    var heading = isToday ? 'Today · Sun 20 Dec' : fmtDateShort(S.selectedDate);
+    var pct = Math.min(100, Math.round((c.todayMin / BUDGET_MIN) * 100));
+    var schedTxt = isToday
+      ? (c.today === 0 ? 'Nothing scheduled' : (c.today + (c.today === 1 ? ' plan · ' : ' plans · ') + fmtDur(c.todayMin) + ' of 4h'))
+      : (S.items.filter(function (it) { return it.status === 'open' && it.kind === 'plan' && it.date === S.selectedDate; }).length + ' scheduled on ' + fmtDateShort(S.selectedDate));
+
+    var headHtml = '<header class="day-head">' +
+      '<div class="day-top">' +
+      '<button type="button" class="date-trigger" data-act="date-picker" aria-expanded="' + (S.panel === 'date') + '">' +
+      '<h1 class="date-title" id="dateTitle">' + esc(heading) + '</h1>' +
+      '<span class="chev-box">' + ic('down', 'sm') + '</span></button>' +
+      '<div class="head-tools">' +
+      (!isToday ? '<button type="button" class="btn btn-sec" data-act="go-today">Today</button>' : '') +
+      (S.undoStack.length ? '<button type="button" class="btn btn-sec" id="undoBtn" data-act="undo">' + ic('undo', 'sm') + '<span>Undo</span></button>' : '') +
+      '</div></div>' +
+      '<div class="day-sub" id="dayContext">' +
+      '<span class="load-meter num"><span>' + esc(schedTxt) + '</span><span class="meter-track" aria-hidden="true"><span class="meter-fill" style="display:block;width:' + pct + '%"></span></span></span>' +
+      '<span class="prayer-tag num"><span class="prayer-dot" aria-hidden="true"></span><span>' + esc(nextPrayerBoundary(TODAY, NOW_HM)) + '</span></span>' +
+      '</div></header>';
+
+    var activePanelHtml = buildActivePanelHtml(c, rec);
+
+    if (!isToday) {
+      var dayRows = S.items.filter(function (it) { return it.status === 'open' && it.kind === 'plan' && it.date === S.selectedDate; });
+      pCol.innerHTML = headHtml + renderCapture() +
+        '<section class="card"><div class="eyebrow"><span>' + esc(fmtDateShort(S.selectedDate)) + '</span><span>Separate from Today</span></div>' +
+        (dayRows.length ? ('<div class="sub-list">' + dayRows.map(function (it) {
+          return '<div class="item-row"><div class="item-main"><div class="item-title bi">' + esc(it.title) + '</div><div class="item-meta"><span>' + esc(it.unit) + '</span><span class="num">' + it.min + ' min</span></div></div></div>';
+        }).join('') + '</div>') : '<p class="card-sub">Nothing scheduled on this date.</p>') +
+        '<div class="btn-row"><button type="button" class="btn btn-primary" data-act="go-today">Return to Today (Sun 20 Dec)</button></div></section>';
+      cCol.innerHTML = renderContextRail(c, rec, activePanelHtml);
+    } else {
+      pCol.innerHTML =
+        headHtml +
+        renderCapture() +
+        renderUrgentHoldCard() +
+        renderOverdueCard(c, rec) +
+        renderMainDecision(c);
+      cCol.innerHTML = renderContextRail(c, rec, activePanelHtml);
+    }
+
+    if (!isDesktop() && activePanelHtml) {
+      sheet.innerHTML = activePanelHtml;
+      sheet.className = 'phone-sheet on';
+      scrim.className = 'scrim on';
+    } else {
+      sheet.innerHTML = '';
+      sheet.className = 'phone-sheet';
+      scrim.className = 'scrim';
+    }
+  }
+
+  function submitCapture() {
+    var input = $('#captureInput');
+    var raw = (input ? input.value : S.draftText).trim();
+    if (!raw) return;
+    var parsed = parseDraft(raw);
+    pushUndo('captured plan');
+    var id = 'c' + (++S.seq);
+    var title = parsed ? parsed.cleanTitle : raw;
+    var date = parsed ? parsed.date : S.selectedDate;
+    var min = parsed ? parsed.min : 20;
+    var ownerNote = '';
+    if (parsed && parsed.ambigSam) {
+      var ch = S.draftOv.personChoice || 'unassigned';
+      ownerNote = ch === 'unassigned' ? 'Unassigned (Sam ambiguous)' : ('@' + ch);
+    } else if (parsed && parsed.hasKarim) {
+      ownerNote = '@Karim';
+    }
+    S.items.unshift({
+      id: id, title: title, unit: ownerNote ? ('People · ' + ownerNote) : 'Personal',
+      pri: 2, min: min, date: date, originDate: date, status: 'open', kind: 'plan',
+      deadlineRank: 4, reason: 'Captured', seriesId: '', seriesLabel: '',
+      overdueAlarm: false, alarmLabel: '', urgent: false, locked: false, paused: false, steps: []
+    });
+    S.draftText = '';
+    S.draftOv = { date: '', slot: '', min: '', personChoice: '' };
+    render();
+    var nextInput = $('#captureInput');
+    if (nextInput) nextInput.focus({ preventScroll: true });
+    showToast('Saved "' + title + '" to ' + (date === TODAY ? 'Today' : fmtDateShort(date)), true);
+  }
+
+  document.addEventListener('click', function (e) {
+    var destBtn = e.target.closest('[data-dest]');
+    if (destBtn) {
+      S.dest = destBtn.getAttribute('data-dest');
+      render();
+      return;
+    }
+    var selDate = e.target.closest('[data-select-date]');
+    if (selDate) {
+      S.selectedDate = selDate.getAttribute('data-select-date');
+      S.panel = '';
+      render();
+      return;
+    }
+    var ovDone = e.target.closest('[data-overdue-done]');
+    if (ovDone) {
+      var it1 = byId(ovDone.getAttribute('data-overdue-done'));
+      if (it1) {
+        pushUndo('completed overdue item');
+        it1.status = 'done';
+        it1.overdueAlarm = false;
+        it1.urgent = false;
+        render();
+        showToast('Marked "' + it1.title + '" done', true);
+      }
+      return;
+    }
+    var ovTom = e.target.closest('[data-overdue-tomorrow]');
+    if (ovTom) {
+      var it2 = byId(ovTom.getAttribute('data-overdue-tomorrow'));
+      if (it2) {
+        pushUndo('deferred overdue reminder');
+        it2.date = TOMORROW;
+        it2.overdueAlarm = false;
+        it2.urgent = false;
+        if (it2.kind === 'alarm_only') it2.kind = 'plan';
+        render();
+        showToast('Moved "' + it2.title + '" to Tomorrow', true);
+      }
+      return;
+    }
+    var bringBtn = e.target.closest('[data-earlier-bring]');
+    if (bringBtn) {
+      var eb = byId(bringBtn.getAttribute('data-earlier-bring'));
+      if (eb) {
+        pushUndo('added earlier item to Today');
+        eb.date = TODAY;
+        eb.overdueAlarm = false;
+        S.panel = '';
+        render();
+        showToast('Added "' + eb.title + '" to Today', true);
+      }
+      return;
+    }
+    var pinBtn = e.target.closest('[data-close-pin]');
+    if (pinBtn) {
+      S.closePinId = pinBtn.getAttribute('data-close-pin');
+      render();
+      return;
+    }
+    var stepBtn = e.target.closest('[data-step-idx]');
+    if (stepBtn && S.activeTaskId) {
+      var act = byId(S.activeTaskId);
+      var sIdx = Number(stepBtn.getAttribute('data-step-idx'));
+      if (act) {
+        if (!act.steps || !act.steps.length) act.steps = [{ t: 'Complete primary deliverable check', d: false }];
+        if (act.steps[sIdx]) { act.steps[sIdx].d = !act.steps[sIdx].d; render(); }
+      }
+      return;
+    }
+    var startIdBtn = e.target.closest('[data-start-id]');
+    if (startIdBtn && !e.target.closest('[data-act="start-task"]')) {
+      S.activeTaskId = startIdBtn.getAttribute('data-start-id');
+      var stIt = byId(S.activeTaskId);
+      if (stIt) stIt.paused = false;
+      S.overrun = null;
+      render();
+      return;
+    }
+
+    var btn = e.target.closest('[data-act]');
+    if (!btn) return;
+    var actName = btn.getAttribute('data-act');
+
+    if (actName === 'toggle-theme') {
+      S.theme = S.theme === 'dark' ? 'light' : 'dark';
+      render();
+    } else if (actName === 'badge-explain') {
+      S.panel = S.panel === 'badge' ? '' : 'badge';
+      render();
+    } else if (actName === 'date-picker') {
+      S.panel = S.panel === 'date' ? '' : 'date';
+      render();
+    } else if (actName === 'go-today') {
+      S.selectedDate = TODAY;
+      S.panel = '';
+      render();
+    } else if (actName === 'close-panel') {
+      S.panel = '';
+      render();
+    } else if (actName === 'hold-inspect') {
+      S.panel = S.panel === 'hold' ? '' : 'hold';
+      render();
+    } else if (actName === 'hold-verify') {
+      var h = byId('h01');
+      if (h) {
+        pushUndo('verified transfer hold');
+        h.status = 'done';
+        h.urgent = false;
+        S.panel = '';
+        S.urgentNotice = false;
+        render();
+        showToast('Transfer verified and recorded', true);
+      }
+    } else if (actName === 'hold-defer' || actName === 'hold-clarify') {
+      var hd = byId('h01');
+      if (hd) {
+        pushUndo('deferred hold to tomorrow');
+        hd.date = TOMORROW;
+        hd.urgent = false;
+        S.panel = '';
+        S.urgentNotice = false;
+        render();
+        showToast('Hold deferred to Mon 21 Dec 09:00', true);
+      }
+    } else if (actName === 'urgent-alarm-done') {
+      var ua = S.items.find(function (it) { return it.status === 'open' && it.overdueAlarm && it.urgent; });
+      if (ua) {
+        pushUndo('completed urgent alarm');
+        ua.status = 'done';
+        ua.overdueAlarm = false;
+        ua.urgent = false;
+        S.urgentNotice = false;
+        render();
+        showToast('Urgent alarm marked done', true);
+      }
+    } else if (actName === 'urgent-alarm-defer') {
+      var uad = S.items.find(function (it) { return it.status === 'open' && it.overdueAlarm && it.urgent; });
+      if (uad) {
+        pushUndo('deferred urgent alarm');
+        uad.date = TOMORROW;
+        uad.overdueAlarm = false;
+        uad.urgent = false;
+        if (uad.kind === 'alarm_only') uad.kind = 'plan';
+        S.urgentNotice = false;
+        render();
+        showToast('Urgent alarm moved to Tomorrow', true);
+      }
+    } else if (actName === 'overdue-review') {
+      S.panel = S.panel === 'overdue' ? '' : 'overdue';
+      render();
+    } else if (actName === 'reconcile-overdue') {
+      pushUndo('reconciled stale badge');
+      S.staleGhostIds = [];
+      render();
+      showToast('Badge reconciled to live open reminders', true);
+    } else if (actName === 'overdue-clear-all') {
+      pushUndo('cleared overdue alarms');
+      S.staleGhostIds = [];
+      S.items.forEach(function (it) {
+        if (it.status === 'open' && it.overdueAlarm) {
+          it.overdueAlarm = false;
+          it.urgent = false;
+          if (it.kind === 'alarm_only') it.status = 'done';
+        }
+      });
+      S.panel = '';
+      S.urgentNotice = false;
+      render();
+      showToast('Overdue alarms cleared · Earlier plans preserved', true);
+    } else if (actName === 'pick-time') {
+      hideToast();
+      var min = Number(btn.getAttribute('data-min') || 30);
+      var cNow = counts();
+      if (cNow.urgentOpen > 0) {
+        S.urgentNotice = true;
+        render();
+        var urgEl = $('#urgentHoldCard') || $('#overdueCard');
+        if (urgEl) urgEl.scrollIntoView({ block: 'nearest' });
+        announce('Resolve or defer urgent items before building a proposal');
+        return;
+      }
+      S.allowanceMin = min;
+      S.proposal = buildProposal(min);
+      S.customTimeOpen = false;
+      S.closedEvening = false;
+      S.panel = '';
+      render();
+      announce('Proposed ' + S.proposal.ids.length + ' items for ' + min + ' minutes');
+    } else if (actName === 'defer-all-urgent-and-propose') {
+      pushUndo('deferred urgent items');
+      S.items.forEach(function (it) {
+        if (it.status === 'open' && it.urgent) {
+          it.date = TOMORROW;
+          it.urgent = false;
+          it.overdueAlarm = false;
+          if (it.kind === 'alarm_only') it.kind = 'plan';
+        }
+      });
+      S.urgentNotice = false;
+      S.allowanceMin = 30;
+      S.proposal = buildProposal(30);
+      render();
+      showToast('Urgent items deferred to tomorrow · 30 min proposal ready', true);
+    } else if (actName === 'choose-custom-time') {
+      S.customTimeOpen = !S.customTimeOpen;
+      render();
+    } else if (actName === 'apply-custom-min') {
+      var inp = $('[data-input="custom-min"]');
+      var cm = Math.max(5, Math.min(240, Number(inp ? inp.value : S.customMinVal) || 20));
+      S.customMinVal = cm;
+      if (counts().urgentOpen > 0) { S.urgentNotice = true; render(); return; }
+      S.allowanceMin = cm;
+      S.proposal = buildProposal(cm);
+      S.customTimeOpen = false;
+      render();
+    } else if (actName === 'edit-allowance') {
+      S.proposal = null;
+      S.customTimeOpen = true;
+      render();
+    } else if (actName === 'swap-item') {
+      swapProposalItem(btn.getAttribute('data-id'));
+    } else if (actName === 'swap-proposal') {
+      swapProposalItem('');
+    } else if (actName === 'draft-first-step') {
+      var sm = eligibleEarlierCandidates()[0];
+      if (sm && S.proposal) {
+        pushUndo('approved smaller first step');
+        var stepMin = S.proposal.min;
+        S.items.unshift({
+          id: 'c' + (++S.seq), title: 'First step: ' + sm.title, unit: sm.unit, pri: sm.pri,
+          min: stepMin, date: TODAY, originDate: TODAY, status: 'open', kind: 'plan',
+          deadlineRank: 1, reason: 'Approved smaller step', seriesId: '', seriesLabel: '',
+          overdueAlarm: false, alarmLabel: '', urgent: false, locked: false, paused: false, steps: []
+        });
+        S.proposal = null;
+        render();
+        showToast('Added ' + stepMin + '-min first step (original task untouched)', true);
+      }
+    } else if (actName === 'cancel-proposal') {
+      S.proposal = null;
+      render();
+      announce('Proposal dismissed, day kept clear');
+    } else if (actName === 'apply-proposal') {
+      if (!S.proposal || !S.proposal.ids.length) return;
+      var propIds = S.proposal.ids.slice();
+      S.proposal = null;
+      pushUndo('moved ' + propIds.length + ' plans to Today');
+      var movedCount = 0;
+      propIds.forEach(function (id) {
+        var it = byId(id);
+        if (it) { it.date = TODAY; it.overdueAlarm = false; movedCount++; }
+      });
+      S.activeTaskId = '';
+      render();
+      showToast('Added ' + movedCount + ' plan' + (movedCount === 1 ? '' : 's') + ' to Today', true);
+    } else if (actName === 'start-task') {
+      hideToast();
+      var tid = btn.getAttribute('data-start-id');
+      if (!tid) {
+        var first = S.items.find(function (it) { return it.status === 'open' && it.kind === 'plan' && it.date === TODAY && !it.locked; });
+        tid = first ? first.id : '';
+      }
+      if (tid) {
+        S.activeTaskId = tid;
+        var tObj = byId(tid);
+        if (tObj) tObj.paused = false;
+        S.overrun = null;
+        render();
+        announce('Started ' + (tObj ? tObj.title : 'task'));
+      }
+    } else if (actName === 'pause-task') {
+      var cur = byId(S.activeTaskId);
+      if (cur) cur.paused = true;
+      S.activeTaskId = '';
+      S.overrun = null;
+      render();
+      showToast('Paused · progress saved', false);
+    } else if (actName === 'complete-active') {
+      var doneIt = byId(S.activeTaskId);
+      if (doneIt) {
+        pushUndo('completed ' + doneIt.title);
+        doneIt.status = 'done';
+        doneIt.paused = false;
+        S.activeTaskId = '';
+        S.overrun = null;
+        render();
+        showToast('Finished "' + doneIt.title + '"', true);
+      }
+    } else if (actName === 'complete-row') {
+      var rIt = byId(btn.getAttribute('data-id'));
+      if (rIt) {
+        pushUndo('completed ' + rIt.title);
+        rIt.status = 'done';
+        if (S.activeTaskId === rIt.id) { S.activeTaskId = ''; S.overrun = null; }
+        render();
+        showToast('Finished "' + rIt.title + '"', true);
+      }
+    } else if (actName === 'interrupt-task') {
+      hideToast();
+      var actT = byId(S.activeTaskId);
+      if (!actT) return;
+      if (!S.overrun || S.overrun.taskId !== actT.id) {
+        pushUndo('task overrun extension');
+        var addM = 25;
+        actT.min += addM;
+        var cap = S.allowanceMin || BUDGET_MIN;
+        var totNow = counts().todayMin;
+        var overM = Math.max(addM - 5, totNow - cap, 15);
+        var flexOther = S.items.find(function (it) {
+          return it.status === 'open' && it.kind === 'plan' && it.date === TODAY && it.id !== actT.id && !it.locked;
+        });
+        S.overrun = { taskId: actT.id, addedMin: addM, overMin: overM, affectedId: flexOther ? flexOther.id : '' };
+        render();
+        announce(overM + ' minutes over, review adjustment');
+      }
+    } else if (actName === 'overrun-move') {
+      var yPos = window.scrollY;
+      if (S.overrun && S.overrun.affectedId) {
+        var affIt = byId(S.overrun.affectedId);
+        if (affIt) {
+          S.overrun = null;
+          pushUndo('moved affected task to Tomorrow');
+          affIt.date = TOMORROW;
+          render();
+          window.scrollTo(0, yPos);
+          showToast('Moved "' + affIt.title + '" to Tomorrow · locked work unchanged', true);
+        }
+      }
+    } else if (actName === 'overrun-shorten') {
+      var yPos2 = window.scrollY;
+      if (S.overrun) {
+        var ovRef = S.overrun;
+        var actS = byId(ovRef.taskId);
+        S.overrun = null;
+        pushUndo('shortened overrun estimate');
+        if (actS) actS.min = Math.max(10, actS.min - ovRef.addedMin + 5);
+        render();
+        window.scrollTo(0, yPos2);
+        showToast('Adjusted estimate to +5 min', true);
+      }
+    } else if (actName === 'overrun-keep') {
+      var yPos3 = window.scrollY;
+      S.overrun = null;
+      pushUndo('kept expanded schedule');
+      S.allowanceMin = Math.max(S.allowanceMin, counts().todayMin);
+      render();
+      window.scrollTo(0, yPos3);
+      showToast('Kept schedule as planned', true);
+    } else if (actName === 'im-done') {
+      S.dest = 'planning';
+      S.selectedDate = TODAY;
+      S.panel = 'close';
+      S.proposal = null;
+      render();
+    } else if (actName === 'close-finish' || actName === 'close-finish-zero') {
+      S.panel = '';
+      pushUndo('closed evening');
+      var useZero = actName === 'close-finish-zero' || S.closePinId === 'none';
+      if (!useZero && S.closePinId) {
+        var pinIt = byId(S.closePinId);
+        if (pinIt) { pinIt.date = TOMORROW; pinIt.overdueAlarm = false; }
+      }
+      S.closedEvening = true;
+      render();
+      showToast(useZero ? 'Evening closed · 0 additions' : 'Evening closed · 1 priority set for tomorrow', true);
+    } else if (actName === 'reopen-evening') {
+      S.closedEvening = false;
+      render();
+    } else if (actName === 'see-earlier') {
+      S.panel = S.panel === 'earlier' ? '' : 'earlier';
+      render();
+    } else if (actName === 'see-upcoming') {
+      S.panel = S.panel === 'upcoming' ? '' : 'upcoming';
+      render();
+    } else if (actName === 'toggle-series') {
+      S.seriesExpanded = !S.seriesExpanded;
+      render();
+    } else if (actName === 'fill-example') {
+      S.draftText = 'Review supplier quote tomorrow after Dohor 15 min';
+      render();
+      var ci = $('#captureInput');
+      if (ci) ci.focus({ preventScroll: true });
+    } else if (actName === 'capture-voice') {
+      S.draftText = 'مراجعة فاتورة الاسمنت tomorrow after Dohor 15 min';
+      S.draftOv = { date: '', slot: '', min: '', personChoice: '' };
+      render();
+      var vi = $('#captureInput');
+      if (vi) vi.focus({ preventScroll: true });
+      announce('Voice draft ready for review');
+    } else if (actName === 'undo') {
+      doUndo();
+    }
+  });
+
+  window.addEventListener('resize', function () {
+    if (S.panel) render();
+  });
+
+  document.addEventListener('input', function (e) {
+    if (e.target && e.target.id === 'captureInput') {
+      S.draftText = e.target.value;
+      var cw = $('#captureChips');
+      if (cw) cw.innerHTML = renderChipsHtml();
+    }
+    if (e.target && e.target.getAttribute('data-input') === 'custom-min') {
+      S.customMinVal = Number(e.target.value) || 20;
+    }
+  });
+
+  document.addEventListener('change', function (e) {
+    var cs = e.target && e.target.getAttribute('data-chip-select');
+    if (cs === 'date') { S.draftOv.date = e.target.value; }
+    else if (cs === 'min') { S.draftOv.min = e.target.value; }
+    else if (cs === 'person') { S.draftOv.personChoice = e.target.value; }
+  });
+
+  document.addEventListener('submit', function (e) {
+    if (e.target && e.target.id === 'captureForm') {
+      e.preventDefault();
+      submitCapture();
+    }
+  });
+
+  document.addEventListener('keydown', function (e) {
+    if (e.key === 'Escape') {
+      if (S.panel) { S.panel = ''; render(); }
+      else if (S.proposal) { S.proposal = null; render(); }
+      else if (S.customTimeOpen) { S.customTimeOpen = false; render(); }
+    }
+  });
+
+  window.__plannerNext = {
+    counts: counts,
+    reconcile: reconcile,
+    get state() { return S; }
+  };
+
+  render();
+})();
+</script>
+</body>
+</html>
