@@ -24,3 +24,11 @@ Run `node scripts/verify_planner_layout.cjs --strict` and `node scripts/verify_p
 Pick 15, 30 or a custom number of minutes. Review the proposed changes, swap a row or leave the day clear. Only Apply moves work. Undo in Today is device-local for the current day and skips records edited since the move. A four-hour budget caps proposals. Set working hours and optional prayer buffers for this device, otherwise the available window is an estimate through local midnight. No calendar connection is assumed. Deferring urgency for planning leaves alarms unchanged.
 
 Run `node scripts/verify_planner_proposal.cjs` for scheduling and revision checks and `node scripts/verify_planner_fit.cjs` for the phone Apply, Swap and Undo paths.
+
+## Focus, Week and inventory
+
+Start from the next action or plan detail. Pause before switching tasks. The active focus checkpoint and saved Tasks views live on this device. Time spent never marks a task done. Extend an estimate to review any moves needed. If planning would take too long, use the manual move list. An edit after the preview requires another review.
+
+Use Move with keyboard or touch, or drag in Week on desktop. Check suggested slots and the resulting load. Domains shows the next action and waiting count.
+
+Run `node scripts/verify_planner_focus.cjs` and `node scripts/verify_planner_focus_ui.cjs` alongside the fit and release checks.
