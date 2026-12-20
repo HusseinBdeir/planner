@@ -1628,9 +1628,10 @@
       if (!rem.taskToken || (dTask.token && dTask.token !== rem.taskToken)) continue;
       if (dTask.assigneeName && rem.assigneeName && dTask.assigneeName.toLowerCase() !== String(rem.assigneeName).toLowerCase()) continue;
       const staffTs = dTask.staffUpdatedAt ? new Date(dTask.staffUpdatedAt).getTime() || 0 : 0;
-      // Evidence only moves forward: verification is final, a report from before the owner's last update or
-      // no newer than the evidence already held (a replay or a late older delivery) never replaces it.
-      if (rem.completed || rem.delegationStatus === 'verified') continue;
+      // Evidence only moves forward: a verified (completed) assignment takes no report, and a report from before
+      // the owner's last update or no newer than the evidence already held (a replay or a late older delivery)
+      // never replaces it. A reopened assignment takes a newer report again.
+      if (rem.completed) continue;
       const ownerTs = Number(rem.ownerStatusAt || 0);
       const heldTs = Number(rem.staffUpdatedAt) || Date.parse(rem.staffUpdatedAt || '') || 0;
       if (staffTs ? staffTs < ownerTs || staffTs <= heldTs : ownerTs > 0 || heldTs > 0) continue;
@@ -2829,6 +2830,31 @@
     return Boolean(normalizePushSubEntry(getSavedPushSub()));
   }
 
+  // What the screen may call ready: a saved subscription counts only while this browser still allows
+  // notifications. One left behind after permission was revoked, reset or blocked is shown as needing setup.
+  function plDeviceAlertsReady() {
+    return isThisDevicePushEnabled() && getPushPermissionState() === 'granted';
+  }
+
+  // A saved subscription this browser can no longer use (permission revoked or reset since it was made).
+  function plDeviceSubStale() {
+    return isThisDevicePushEnabled() && getPushPermissionState() !== 'granted';
+  }
+
+  // The last attempt to set up this device failed (within the last 30 minutes) and nothing was saved.
+  function plPushSetupFailed() {
+    const e = state.pushSetupError;
+    return Boolean(e && Date.now() - Number(e.at || 0) < 30 * 60000);
+  }
+
+  // Devices shown as receiving alerts: this browser's own entry is left out while it cannot receive.
+  function plShownDeviceCount() {
+    const subs = getAllActivePushSubscriptions();
+    if (!plDeviceSubStale()) return subs.length;
+    const local = normalizePushSubEntry(getSavedPushSub());
+    return subs.filter((s) => !local || s.endpoint !== local.endpoint).length;
+  }
+
   function getAllActivePushSubscriptions() {
     const byEndpoint = new Map();
     const localSub = normalizePushSubEntry(getSavedPushSub());
@@ -2946,8 +2972,8 @@
     const badgeEl = document.getElementById('push-count-badge');
     const pushBtn = document.getElementById('btn-push-toggle');
     const pDot = document.getElementById('push-dot');
-    const thisArmed = isThisDevicePushEnabled();
-    const totalArmed = getAllActivePushSubscriptions().length;
+    const thisArmed = plDeviceAlertsReady();
+    const totalArmed = plShownDeviceCount();
 
     if (badgeEl) {
       if (count > 0) {
@@ -3370,7 +3396,7 @@
   // Alert setup lives behind the bell; there is no standing setup banner in the agenda.
   function updatePushHudState() {
     const bell = document.getElementById('btn-push-toggle');
-    if (bell) bell.classList.toggle('needs-setup', !isThisDevicePushEnabled());
+    if (bell) bell.classList.toggle('needs-setup', !plDeviceAlertsReady());
     updateAppBadgeCount(false);
   }
 
@@ -5298,6 +5324,9 @@
     const buMeta = BHFIRMS_BUS.find((b) => b.id === buId);
     let assigneeName = planned.assigneeName || '';
     let assigneeId = planned.assigneeId || '';
+    // An ID that belongs to a member with another name is not this person's.
+    const idMember = assigneeId ? state.teamRoster.find((x) => x.id === assigneeId) : null;
+    if (idMember && assigneeName && !rosterSameName(idMember.name, assigneeName)) assigneeId = '';
     if (assigneeId && !assigneeName) {
       const m = state.teamRoster.find((x) => x.id === assigneeId);
       if (m) assigneeName = m.name;
@@ -5715,7 +5744,11 @@
         buId: opts.buId !== undefined ? opts.buId : basePlan.buId || '',
         priority: opts.priority || basePlan.priority || 'p3',
         assigneeName: opts.assigneeName || basePlan.assigneeName || '',
-        assigneeId: opts.assigneeId || basePlan.assigneeId || '',
+        // A person chosen in a form keeps only the ID chosen with it; a name found in the text binds a member
+        // only when that name is unique, so a namesake is never picked silently.
+        assigneeId: opts.assigneeName
+          ? opts.assigneeId || ''
+          : rosterUniqueByName(basePlan.assigneeName)?.id || '',
         planDate: timing.planDate || '',
         horizon: timing.planDate ? horizonFromIso(timing.planDate) : opts.horizon || timing.horizon || 'today',
         daySlot: opts.daySlot || basePlan.daySlot || 'morning',
@@ -5777,6 +5810,27 @@
     if (!n) return undefined;
     const same = (state.teamRoster || []).filter((m) => m && String(m.name || '').trim().toLowerCase() === n);
     return same.length === 1 ? same[0] : undefined;
+  }
+
+  function rosterNameCount(name) {
+    const n = String(name || '').trim().toLowerCase();
+    return n ? (state.teamRoster || []).filter((m) => m && String(m.name || '').trim().toLowerCase() === n).length : 0;
+  }
+
+  function rosterSameName(a, b) {
+    return String(a || '').trim().toLowerCase() === String(b || '').trim().toLowerCase();
+  }
+
+  // A member's name as shown on chips and pickers: two people who share a name are told apart by role, then
+  // unit, then the end of their number, so choosing one never looks like choosing both.
+  function rosterLabel(m) {
+    if (!m) return '';
+    const n = String(m.name || '').trim();
+    if (rosterNameCount(n) < 2) return n;
+    const role = m.role && m.role !== 'Team Member' ? m.role : '';
+    const bu = BHFIRMS_BUS.find((b) => b.id === m.bu)?.short || '';
+    const tail = String(m.phone || '').replace(/\D/g, '').slice(-3);
+    return `${n} · ${role || bu || (tail ? `…${tail}` : String(m.id || ''))}`;
   }
 
   function findRosterMemberFor(item) {
@@ -6170,8 +6224,11 @@
             checklist: Array.isArray(rem.checklist) ? rem.checklist : [],
             dueAt: rem.dueAt || rem.matureAt || 0,
             delegationStatus: rem.delegationStatus || existing.delegationStatus || 'assigned',
-            staffNote: rem.staffNote || existing.staffNote || '',
-            staffUpdatedAt: rem.staffUpdatedAt || existing.staffUpdatedAt || '',
+            // Evidence is published from the plan only. Reports worth keeping were merged above; a report the
+            // merge refused (older than the owner's last update, a replay, or one from before a reopen or a
+            // repeat) is not written back for the staff link to show again.
+            staffNote: rem.staffNote || '',
+            staffUpdatedAt: rem.staffUpdatedAt || '',
             ownerPushTargets,
             pushOnDone: null
           };
@@ -6495,7 +6552,7 @@
     }[slot];
     const steps = Array.isArray(it.checklist) ? it.checklist : [];
     const alarmAt = Number(it.dueAt || it.matureAt || 0);
-    const pushOn = isThisDevicePushEnabled();
+    const pushOn = plDeviceAlertsReady();
 
     if (submitBtn) {
       submitBtn.textContent = it.isDelegated ? 'Assign Plan' : 'Add Plan';
@@ -6883,6 +6940,9 @@
     'completed',
     'completedAt',
     'delegationStatus',
+    'ownerStatusAt', // a reopened or repeating assignment starts a new round; Undo restores the old one
+    'staffNote',
+    'staffUpdatedAt',
     'estMin', // an overrun repair can lengthen the active plan; Undo restores it with the moves
     'estSource'
   ];
@@ -9216,6 +9276,35 @@
     item.updatedAt = Date.now();
   }
 
+  // Wait longer on a hold or timer. The new time counts from now (or from a later unlock); the unlock, the
+  // alarm time and the plan date move together, so Plan details, Day and Tasks all read the same new time and
+  // a later Save cannot bring back the expired one. Undo restores all three.
+  function plWaitLonger(item, days) {
+    if (!item || item.completed) return;
+    const nowTs = Date.now();
+    const hold = Number(item.matureAt || 0) > 0 || isHoldOrTimerRecord(item);
+    const cur = hold ? Number(item.matureAt || item.dueAt || 0) : Number(item.dueAt || item.matureAt || 0);
+    const next = Math.max(nowTs, cur) + days * 86400000;
+    plRecordUndo([item], days === 1 ? 'Wait 24 hours' : 'Wait 3 days');
+    if (hold) item.matureAt = next;
+    if (!hold || Number(item.dueAt || 0) > 0) item.dueAt = next;
+    if (item.planDate) {
+      item.planDate = epochToIsoLocal(next);
+      item.horizon = horizonFromIso(item.planDate);
+    }
+    item.updatedAt = nowTs;
+    plStampUndo([item]);
+    if (state.plVerify && state.plVerify.id === item.id) {
+      state.plVerify = null;
+      closeActiveSheet({ restoreFocus: false });
+    }
+    saveLocalState();
+    renderAll();
+    plRearmTimer(item);
+    syncAll().catch(() => {});
+    showToast(`Waiting until ${plDayWord(epochToIsoLocal(next))} ${plClock(next)}`, { undo: true });
+  }
+
   function plAfterMoves(items, toastMsg, focusId = '') {
     plStampUndo(items);
     saveLocalState();
@@ -9281,6 +9370,18 @@
     item.status = item.completed ? 'done' : 'open';
   }
 
+  // A reopened or repeating assignment starts a new round on the same staff link: it waits for a new report.
+  // The owner time moves forward, so the report already reviewed (or a replay of it) can never mark the new
+  // round done, while a newer report from the same link still arrives. The old report is not kept as evidence.
+  function plRestartDelegation(item, nowTs) {
+    if (!item || !(item.isDelegated || item.assigneeName)) return;
+    const prev = item.delegationStatus || 'assigned';
+    item.delegationStatus = prev === 'assigned' ? 'assigned' : 'sent';
+    item.ownerStatusAt = nowTs;
+    item.staffNote = '';
+    item.staffUpdatedAt = '';
+  }
+
   function plToggleDone(item) {
     const neighbours = plNeighbourIds(item.id);
     plRecordUndo([item], item.completed ? 'Reopen' : 'Complete');
@@ -9289,7 +9390,14 @@
       const base = Math.max(Date.now(), Number(item.dueAt || item.matureAt || Date.now()));
       item.dueAt = base + deltaMs;
       if (item.matureAt) item.matureAt = base + deltaMs;
+      // The next round's date follows its new time, so Day, Week and Plan details agree on when it is.
+      const nextIso = epochToIsoLocal(item.dueAt);
+      if (item.planDate) item.planDate = nextIso;
+      item.horizon = horizonFromIso(nextIso);
+      if (item.kind === 'parked') item.kind = 'task';
       setCompletedState(item, false);
+      // Verifying one round of a repeating assignment never leaves its report waiting in Ready.
+      plRestartDelegation(item, Date.now());
       item.updatedAt = Date.now();
       plStampUndo([item]);
       saveLocalState();
@@ -9325,6 +9433,8 @@
       msg = item.delegationStatus === 'verified' ? `Verified: ${item.title}` : `Completed: ${item.title}`;
     } else {
       item.completedAt = 0;
+      // A reopened assignment is no longer verified: it shows its next action and accepts a newer report.
+      plRestartDelegation(item, nowTs);
       if (state.recentlyCompletedUntil) delete state.recentlyCompletedUntil[item.id];
       // Reopen lands somewhere visible: plans dated before today come back to Today.
       const iso = itemIsoDate(item);
@@ -11107,7 +11217,8 @@
   function dlStage(it, now = Date.now()) {
     if (it.completed) return { key: 'verified', label: 'Verified by you', tone: 'ready', next: null };
     if (!it.assigneeName) return { key: 'unassigned', label: 'Unassigned', tone: 'hold', next: { act: 'whatsapp', label: 'Pick owner' } };
-    const st = it.delegationStatus || 'assigned';
+    // "verified" on an open plan is left by an older reopen: it waits for a new report on the same link.
+    const st = it.delegationStatus === 'verified' ? 'sent' : it.delegationStatus || 'assigned';
     // A name that is not one known team member (shared by two, or not on the team, e.g. from a shortcut or
     // shared text) is never shared to silently: the next action is to confirm who it is.
     if (st === 'assigned' && dlOwnerState(it) !== 'known') {
@@ -11131,7 +11242,7 @@
 
   // Why a follow-up is due, in words: a passed promise and silence are different problems.
   function dlFollowReason(it, now) {
-    const st = it.delegationStatus || 'assigned';
+    const st = it.delegationStatus === 'verified' && !it.completed ? 'sent' : it.delegationStatus || 'assigned';
     if (!['sent', 'seen', 'working'].includes(st) || !it.assigneeName) return '';
     const due = Number(it.dueAt || it.matureAt || 0);
     if (due > 0 && now > due) return 'Promised date passed';
@@ -11392,24 +11503,31 @@
               const items = filtered.filter((r) => r.assigneeName && dlPersonKey(r) === key);
               const verifyN = items.filter((r) => r.delegationStatus === 'done').length;
               const bu = BHFIRMS_BUS.find((b) => b.id === m.bu);
-              const digestN = items.filter((r) => r.delegationStatus !== 'done').length;
+              // An unconfirmed name shared by two members has no digest: it could reach the wrong person.
+              const inferred = String(m.id || '').startsWith('inferred_');
+              const ambiguous = inferred && rosterNameCount(m.name) > 1;
+              const digestN = ambiguous ? 0 : items.filter((r) => r.delegationStatus !== 'done').length;
               return `
                 <section class="dl-person" data-person="${esc(m.name)}" data-person-key="${esc(key)}" aria-label="${esc(m.name)}${m.role ? `, ${esc(m.role)}` : ''}">
                   <div class="dl-person-head">
                     <span class="dl-avatar" aria-hidden="true">${esc(String(m.name || '?').trim().charAt(0).toUpperCase())}</span>
                     <div class="dl-person-copy">
-                      <strong>${esc(m.name)}</strong>
+                      <strong>${esc(inferred ? m.name : rosterLabel(m))}</strong>
                       <span>${esc([bu ? bu.short : '', m.role || '', m.phone ? m.phone : 'No WhatsApp number'].filter(Boolean).join(' · '))}</span>
                       <span class="tabular">${items.length} active${verifyN ? ` · ${verifyN} to verify` : ''}</span>
                     </div>
                     ${digestN ? `<button type="button" class="pl-btn secondary sm" data-act="person-digest" data-person="${esc(m.name)}" data-person-key="${esc(key)}">Digest<span class="tabular">${digestN}</span></button>` : ''}
                   </div>
                   ${items.length ? `<div class="pl-rows">${items.map((r) => dlRowHtml(r, now)).join('')}</div>` : ''}
-                  <form class="pl-inline-form" data-inline-person-form="${esc(m.name)}" data-inline-person-id="${String(m.id || '').startsWith('inferred_') ? '' : esc(m.id)}" data-inline-person-bu="${esc(m.bu || '')}">
-                    <label class="sr-only" for="dl-assign-${esc(m.id)}">New assignment for ${esc(m.name)}</label>
-                    <input type="text" class="pl-inline-input" id="dl-assign-${esc(m.id)}" placeholder="Assign something to ${esc(m.name)}" required>
+                  ${
+                    ambiguous
+                      ? `<p class="pl-quiet dl-person-hint">Two people are called ${esc(m.name)}. Confirm the owner on each plan, or assign from that person's own card.</p>`
+                      : `<form class="pl-inline-form" data-inline-person-form="${esc(m.name)}" data-inline-person-id="${inferred ? '' : esc(m.id)}" data-inline-person-bu="${esc(m.bu || '')}">
+                    <label class="sr-only" for="dl-assign-${esc(m.id)}">New assignment for ${esc(inferred ? m.name : rosterLabel(m))}</label>
+                    <input type="text" class="pl-inline-input" id="dl-assign-${esc(m.id)}" placeholder="Assign something to ${esc(inferred ? m.name : rosterLabel(m))}" required>
                     <button type="submit" class="pl-btn primary sm">Assign</button>
-                  </form>
+                  </form>`
+                  }
                 </section>
               `;
             })
@@ -11451,8 +11569,28 @@
     root.setAttribute('data-count-unassigned', String(unassigned.length));
   }
 
+  // The picked member stays with the form only while the typed name is still theirs; chips show exactly one
+  // choice. Returns the chosen member, or null.
+  function dlSyncOwnerChips(nameInputId, idInputId, chipAttr, idAttr) {
+    const name = document.getElementById(nameInputId)?.value?.trim() || '';
+    const idInp = document.getElementById(idInputId);
+    let member = idInp && idInp.value ? state.teamRoster.find((m) => m.id === idInp.value) : null;
+    if (member && !rosterSameName(member.name, name)) member = null;
+    if (!member) member = rosterUniqueByName(name) || null;
+    if (idInp) idInp.value = member ? member.id : '';
+    document.querySelectorAll(`[${chipAttr}]`).forEach((b) => {
+      const bid = b.getAttribute(idAttr) || '';
+      const on = member ? bid === member.id : !bid && name !== '' && rosterSameName(b.getAttribute(chipAttr), name);
+      b.classList.toggle('active', on);
+      b.setAttribute('aria-pressed', String(on));
+    });
+    return member;
+  }
+
   function dlAssignSummary() {
-    const person = document.getElementById('del-studio-person')?.value?.trim() || '';
+    const member = dlSyncOwnerChips('del-studio-person', 'del-studio-person-id', 'data-studio-pick-person', 'data-studio-pick-id');
+    const typed = document.getElementById('del-studio-person')?.value?.trim() || '';
+    const person = member ? rosterLabel(member) : rosterNameCount(typed) > 1 ? `${typed}: pick which one` : typed;
     const pri = document.getElementById('del-studio-priority')?.value || 'p2';
     const wait = document.getElementById('del-studio-wait')?.value || 'today';
     const bu = document.getElementById('del-studio-bu')?.value || '';
@@ -11465,18 +11603,24 @@
 
   function dlOpenAssignSheet(prefill = {}) {
     const people = dlRosterPeople(state.reminders.filter(isDelegatedItem));
+    // A chip is one person: team members carry their ID; an unconfirmed name shared by two members has no chip.
+    const chips = people.filter((m) => !String(m.id || '').startsWith('inferred_') || rosterNameCount(m.name) < 2);
     const freqBus = getBusByFrequency();
     const body = `
       <form id="del-studio-form" class="dl-assign-form" autocomplete="off">
         <div class="pl-field">
           <label for="del-studio-person">Person</label>
           <input type="text" id="del-studio-person" class="pl-input" list="dl-people-list" value="${esc(prefill.person || '')}" placeholder="Name" required>
-          <datalist id="dl-people-list">${people.map((m) => `<option value="${esc(m.name)}"></option>`).join('')}</datalist>
+          <input type="hidden" id="del-studio-person-id" value="${esc(prefill.memberId || '')}">
+          <datalist id="dl-people-list">${[...new Set(people.map((m) => m.name))].map((n) => `<option value="${esc(n)}"></option>`).join('')}</datalist>
           ${
-            people.length
-              ? `<div class="pl-quick">${people
+            chips.length
+              ? `<div class="pl-quick" role="group" aria-label="Team">${chips
                   .slice(0, 8)
-                  .map((m) => `<button type="button" class="pl-chip" data-studio-pick-person="${esc(m.name)}" data-studio-pick-bu="${esc(m.bu || '')}">${esc(m.name)}</button>`)
+                  .map((m) => {
+                    const mid = String(m.id || '').startsWith('inferred_') ? '' : m.id;
+                    return `<button type="button" class="pl-chip" data-studio-pick-person="${esc(m.name)}" data-studio-pick-id="${esc(mid)}" data-studio-pick-bu="${esc(m.bu || '')}" aria-pressed="false">${esc(mid ? rosterLabel(m) : m.name)}</button>`;
+                  })
                   .join('')}</div>`
               : ''
           }
@@ -11777,6 +11921,15 @@
       return null;
     }
     const sameItems = d.items.map((i) => i.id).join(',') === g.ids;
+    // After WhatsApp opened, "I sent it" records only what was opened: the same person, number and links.
+    const sentTo = g.sentTo;
+    const sameRecipient = !afterOpen || (sentTo && d.key === sentTo.key && d.phone === sentTo.phone && (d.member?.id || '') === sentTo.memberId);
+    const sameLinks = !afterOpen || (sentTo && d.items.every((it) => it.taskToken && it.taskToken === sentTo.tokens[it.id]));
+    if (afterOpen && sameItems && (!sameRecipient || !sameLinks)) {
+      dlOpenDigestPreview(g.person);
+      showToast('The recipient or links changed after WhatsApp opened. Nothing was marked sent. Check the digest again.');
+      return null;
+    }
     if (afterOpen ? !sameItems : !sameItems || d.msg !== g.msg || d.waUrl !== g.waUrl || d.phone !== g.phone) {
       dlOpenDigestPreview(g.person);
       showToast('Assignments changed. Check the updated digest before opening WhatsApp.');
@@ -11798,6 +11951,12 @@
     }
     g.opened = true;
     g.openedAt = Date.now();
+    g.sentTo = {
+      key: ok.d.key,
+      phone: ok.d.phone,
+      memberId: ok.d.member?.id || '',
+      tokens: Object.fromEntries(ok.d.items.map((it) => [it.id, it.taskToken]))
+    };
     // An edited message goes to the same recipient; only the text differs from the preview.
     const edited = document.getElementById('dl-digest-edit')?.value;
     if (typeof edited === 'string' && edited.trim()) g.edited = edited;
@@ -12295,7 +12454,9 @@
 
   function prDeviceState() {
     const perm = typeof Notification === 'undefined' ? 'unsupported' : Notification.permission;
-    const armed = isThisDevicePushEnabled();
+    // Ready only with permission granted: a subscription saved before permission was revoked is not ready.
+    const armed = plDeviceAlertsReady();
+    const stale = plDeviceSubStale();
     if (perm === 'denied') {
       return {
         tone: 'urgent',
@@ -12306,6 +12467,8 @@
     }
     if (armed) return { tone: 'ready', armed, text: 'This device receives alerts', help: '' };
     if (perm === 'unsupported') return { tone: 'hold', armed, text: 'This browser cannot receive alerts', help: 'Open Planner from the Home Screen app to receive alerts.' };
+    if (plPushSetupFailed()) return { tone: 'urgent', armed, text: 'This device could not be set up', help: 'Nothing changed and alerts stay off here. Check the connection, then try again.' };
+    if (stale) return { tone: 'hold', armed, text: 'Not set up on this device', help: 'Notifications were turned off for this browser since it was set up. Enable this device again to receive alerts.' };
     return { tone: 'hold', armed, text: 'Not set up on this device', help: 'Your alert choices are saved, but this device will not ring until it is enabled.' };
   }
 
@@ -12315,7 +12478,7 @@
     const today = status.todaySched;
     const nxt = status.nextPrayer;
     const cd = nxt ? formatCountdown(nxt.epochMs, now) : '';
-    const activeSubsCount = getAllActivePushSubscriptions().length;
+    const activeSubsCount = plShownDeviceCount();
     const dev = prDeviceState();
     const preOptions = [0, 5, 10, 15, 20];
     const preTxt = (m) => (m > 0 ? `${m} min before` : 'At prayer time');
@@ -12657,6 +12820,10 @@
       return false;
     }
     const hadLink = Boolean(item.taskToken);
+    // Steps ticked through the previous person's link are their evidence, not the new owner's.
+    const staffProgress =
+      Boolean(item.staffUpdatedAt) || ['seen', 'working', 'blocked', 'done'].includes(String(item.delegationStatus || ''));
+    if (staffProgress && Array.isArray(item.checklist)) item.checklist = item.checklist.map((s) => ({ ...s, done: false }));
     item.taskToken = '';
     item.staffNote = '';
     item.staffUpdatedAt = '';
@@ -13794,8 +13961,11 @@
       id: item.id,
       checklist: (Array.isArray(item.checklist) ? item.checklist : []).map((s) => ({ ...s }))
     };
-    const targetAt = Number(item.dueAt || item.matureAt || 0);
-    const planDateVal = itemIsoDate(item);
+    // A hold's own unlock time wins over an older alarm time, so Save keeps a hold that was told to wait longer.
+    const holdLike = isHoldOrTimerRecord(item);
+    const targetAt = holdLike ? Number(item.matureAt || item.dueAt || 0) : Number(item.dueAt || item.matureAt || 0);
+    // A hold's date is its unlock day, even where an older plan date was left behind.
+    const planDateVal = holdLike && targetAt > 0 ? epochToIsoLocal(targetAt) : itemIsoDate(item);
     let planTimeVal = '';
     if (targetAt > 0 && (item.hasAlarm || isHoldOrTimerRecord(item))) {
       const d = new Date(targetAt);
@@ -13935,22 +14105,24 @@
           <div class="np-field-wrap">
             <label class="np-sublabel" for="wb-assignee">Assigned to</label>
             <input type="text" id="wb-assignee" class="np-input" value="${esc(item.assigneeName || '')}" placeholder="Just me (or name)">
+            <input type="hidden" id="wb-assignee-id" value="${esc(findRosterMemberFor(item)?.id || '')}">
           </div>
         </div>
 
         ${
           state.teamRoster.length > 0
             ? `
-          <div class="horiz-pill-strip">
+          <div class="horiz-pill-strip" role="group" aria-label="Team">
             <span style="font-size:10.5px;color:var(--text-muted);flex-shrink:0">Team:</span>
             ${state.teamRoster
-              .map(
-                (m) => `
-              <button type="button" class="mini-chip" data-wb-pick-person="${esc(m.name)}" data-wb-pick-bu="${esc(m.bu || '')}">
-                ${esc(m.name)}
+              .map((m) => {
+                const on = findRosterMemberFor(item)?.id === m.id;
+                return `
+              <button type="button" class="mini-chip${on ? ' active' : ''}" data-wb-pick-person="${esc(m.name)}" data-wb-pick-id="${esc(m.id)}" data-wb-pick-bu="${esc(m.bu || '')}" aria-pressed="${on}">
+                ${esc(rosterLabel(m))}
               </button>
-            `
-              )
+            `;
+              })
               .join('')}
           </div>
         `
@@ -14220,14 +14392,14 @@
     `;
   }
 
+  // A plan's own date wins over a stored "tomorrow" horizon, which goes stale at midnight: yesterday's pin for
+  // today never takes one of tomorrow's three places.
+  function ecForTomorrow(r, tomorrowIso) {
+    return r.planDate ? r.planDate === tomorrowIso : r.horizon === 'tomorrow';
+  }
+
   function getTomorrowPinnedOutcomes(tomorrowIso) {
-    return state.reminders.filter(
-      (r) =>
-        !r.deleted &&
-        !r.completed &&
-        r.isFocusOutcome &&
-        (r.planDate === tomorrowIso || r.horizon === 'tomorrow')
-    );
+    return state.reminders.filter((r) => !r.deleted && !r.completed && r.isFocusOutcome && ecForTomorrow(r, tomorrowIso));
   }
 
   // Evening Close choices are a draft. Nothing moves until "Close the day". Leaving or reloading keeps the
@@ -14320,7 +14492,7 @@
   }
 
   function ecStoredPinned(r, tomorrow) {
-    return Boolean(r && !r.deleted && !r.completed && r.isFocusOutcome && (r.planDate === tomorrow || r.horizon === 'tomorrow'));
+    return Boolean(r && !r.deleted && !r.completed && r.isFocusOutcome && ecForTomorrow(r, tomorrow));
   }
 
   // What the plan will be after the close, given the draft.
@@ -14369,8 +14541,8 @@
         const aPin = pinnedIds.has(a.id) ? 1 : 0;
         const bPin = pinnedIds.has(b.id) ? 1 : 0;
         if (aPin !== bPin) return bPin - aPin;
-        const aTmrw = a.planDate === tomorrow || a.horizon === 'tomorrow' ? 1 : 0;
-        const bTmrw = b.planDate === tomorrow || b.horizon === 'tomorrow' ? 1 : 0;
+        const aTmrw = ecForTomorrow(a, tomorrow) ? 1 : 0;
+        const bTmrw = ecForTomorrow(b, tomorrow) ? 1 : 0;
         if (aTmrw !== bTmrw) return bTmrw - aTmrw;
         const aFocus = a.isFocusOutcome ? 1 : 0;
         const bFocus = b.isFocusOutcome ? 1 : 0;
@@ -14461,11 +14633,12 @@
           continue;
         }
         if (r.planDate !== tomorrow) ecMoveKeepTime(r, tomorrow);
-        r.horizon = 'tomorrow';
+        // Horizons follow the real clock: closing 19 Dec after midnight pins 20 Dec, which is already today.
+        r.horizon = horizonFromIso(tomorrow);
         r.isFocusOutcome = true;
       } else if (c === 'week') {
         ecMoveKeepTime(r, shiftIsoDate(today, 3));
-        r.horizon = 'week';
+        r.horizon = horizonFromIso(r.planDate);
         r.isFocusOutcome = false;
       } else if (c === 'unpin') {
         r.isFocusOutcome = false;
@@ -14598,7 +14771,7 @@
                 ? 'Unpinned when you close'
                 : isPinned
                   ? 'Top outcome for tomorrow'
-                  : r.planDate === tomorrow || r.horizon === 'tomorrow'
+                  : ecForTomorrow(r, tomorrow)
                     ? 'Tomorrow'
                     : isCarriedOverItem(r, now)
                       ? `Earlier, ${plShortDate(itemIsoDate(r)) || 'no date'}`
@@ -14749,8 +14922,11 @@
 
     const prefs = normalizeNotifPrefs(state.notifPrefs);
     const pCfg = normalizePrayerConfig(state.prayerConfig);
-    const thisArmed = isThisDevicePushEnabled();
-    const subs = getAllActivePushSubscriptions();
+    // Ready means permission granted as well as a saved subscription (a revoked one needs setup again).
+    const thisArmed = plDeviceAlertsReady();
+    const staleSub = plDeviceSubStale();
+    const setupFailed = !thisArmed && plPushSetupFailed();
+    const shownDevices = plShownDeviceCount();
     const activeTasksWithTimers = state.reminders.filter(
       (r) => !r.completed && !r.deleted && Number(r.matureAt || r.dueAt || 0) > Date.now()
     ).length;
@@ -14881,7 +15057,9 @@
           <strong>${
             thisArmed
               ? 'This device receives Planner alerts'
-              : getPushPermissionState() === 'denied'
+              : setupFailed
+                ? 'This device could not be set up for alerts'
+                : getPushPermissionState() === 'denied'
                 ? 'Notifications are blocked on this device'
                 : getPushPermissionState() === 'unsupported'
                   ? 'This browser cannot receive alerts'
@@ -14890,17 +15068,21 @@
           <span>${
             thisArmed
               ? 'Prayer, task and staff alerts arrive here.'
-              : getPushPermissionState() === 'denied'
+              : setupFailed
+                ? 'Nothing changed and alerts stay off here. Check the connection, then tap Try again.'
+                : getPushPermissionState() === 'denied'
                 ? 'Allow notifications for Planner in your browser or iPhone Settings, then tap Try again.'
                 : getPushPermissionState() === 'unsupported'
                   ? 'On iPhone, add Planner to the Home Screen first, then open it from there.'
-                  : 'Your alert choices are saved. Enable this device to receive them here.'
+                  : staleSub
+                    ? 'Notifications were turned off for this browser since it was set up. Enable this device again to receive alerts.'
+                    : 'Your alert choices are saved. Enable this device to receive them here.'
           }</span>
-          <span class="tabular">Devices receiving alerts: ${subs.length} · Chime ${prefs.chime ? 'on' : 'muted'}</span>
+          <span class="tabular">Devices receiving alerts: ${shownDevices} · Chime ${prefs.chime ? 'on' : 'muted'}</span>
         </div>
         <div style="display:flex;gap:6px;flex-wrap:wrap">
             <button type="button" class="t-act-btn primary" id="btn-notif-enable-device">
-              ${thisArmed ? 'Refresh this device' : getPushPermissionState() === 'denied' ? 'Try again' : 'Enable on this device'}
+              ${thisArmed ? 'Refresh this device' : getPushPermissionState() === 'denied' || setupFailed ? 'Try again' : 'Enable on this device'}
             </button>
             <button type="button" class="t-act-btn" id="btn-notif-rearm-all">Re-arm timers</button>
             <button type="button" class="t-act-btn" data-notif-toggle="chime" aria-pressed="${prefs.chime ? 'true' : 'false'}">
@@ -15479,8 +15661,15 @@
       showToast('Add Planner to your Home Screen first to enable iOS Web Push');
       return false;
     }
-    const perm = await Notification.requestPermission();
+    let perm = 'default';
+    try {
+      perm = await Notification.requestPermission();
+    } catch {
+      perm = Notification.permission || 'default';
+    }
     if (perm !== 'granted') {
+      updatePushHudState();
+      requestBackgroundRender();
       showToast(
         perm === 'denied'
           ? 'Notifications are blocked for Planner. Allow them in Settings, then try again.'
@@ -15488,11 +15677,26 @@
       );
       return false;
     }
-    const reg = await navigator.serviceWorker.ready;
-    const sub = await reg.pushManager.subscribe({
-      userVisibleOnly: true,
-      applicationServerKey: b64UrlToU8(VAPID_PUBLIC_B64)
-    });
+    // A failed subscription saves nothing and never reports this device as ready.
+    let sub = null;
+    try {
+      const reg = await navigator.serviceWorker.ready;
+      sub = await reg.pushManager.subscribe({
+        userVisibleOnly: true,
+        applicationServerKey: b64UrlToU8(VAPID_PUBLIC_B64)
+      });
+      if (!normalizePushSubEntry(sub && typeof sub.toJSON === 'function' ? sub.toJSON() : null)) throw new Error('empty subscription');
+    } catch (err) {
+      // Shown in the device status too, since a toast can sit behind an open sheet.
+      state.pushSetupError = { at: Date.now(), blocked: Boolean(err && err.name === 'NotAllowedError') };
+      updatePushHudState();
+      requestBackgroundRender();
+      showToast(
+        `This device could not be set up for alerts${state.pushSetupError.blocked ? ': notifications are not allowed' : ''}. Nothing changed. Try again from the bell.`
+      );
+      return false;
+    }
+    state.pushSetupError = null;
     localStorage.setItem(PUSH_REG_KEY, JSON.stringify(sub.toJSON()));
     seedUncheckedDueNotifications();
     const migMeta = getPlannerMigrationMeta();
@@ -15546,6 +15750,18 @@
 
   function bindOwnerEvents() {
     installTapGuard();
+    // Permission revoked or granted in browser settings while Planner is open: the bell and Prayers follow.
+    try {
+      navigator.permissions
+        ?.query({ name: 'notifications' })
+        .then((st) => {
+          st.onchange = () => {
+            updatePushHudState();
+            requestBackgroundRender();
+          };
+        })
+        .catch(() => {});
+    } catch {}
     // Top HUD Score button -> switch to 100% Score tab
     document.getElementById('hud-score-btn')?.addEventListener('click', () => {
       state.activeTab = 'score';
@@ -16396,8 +16612,16 @@
           document.getElementById(person ? 'del-studio-title' : 'del-studio-person')?.focus({ preventScroll: true });
           return true;
         }
+        // Two people with this name: the owner picks one; a name alone is never bound to either.
+        const owner = dlSyncOwnerChips('del-studio-person', 'del-studio-person-id', 'data-studio-pick-person', 'data-studio-pick-id');
+        if (!owner && rosterNameCount(person) > 1) {
+          const who = state.teamRoster.filter((m) => rosterSameName(m.name, person)).map(rosterLabel).join(' or ');
+          showToast(`Two people are called ${person}. Pick one: ${who}.`);
+          document.querySelector(`#del-studio-form [data-studio-pick-person][data-studio-pick-id]:not([data-studio-pick-id=""])`)?.focus({ preventScroll: true });
+          return true;
+        }
         // One assignment per submit: a double tap or repeated submit within 2 s never creates a second one.
-        const sig = `${person}|${title}`.toLowerCase();
+        const sig = `${owner ? owner.id : person}|${title}`.toLowerCase();
         if (state.dlAssignGuard && state.dlAssignGuard.sig === sig && Date.now() - state.dlAssignGuard.at < 2000) return true;
         state.dlAssignGuard = { sig, at: Date.now() };
         e.target.querySelectorAll('button[type="submit"]').forEach((b) => (b.disabled = true));
@@ -16405,7 +16629,8 @@
         state.studioAssigneeBu = buId;
         const made = await addQuickInlineTask({
           title,
-          assigneeName: person,
+          assigneeName: owner ? owner.name : person,
+          assigneeId: owner ? owner.id : '',
           buId,
           priority,
           waitChoice,
@@ -16423,7 +16648,7 @@
           dlOpenSharePreview(made.id, false);
         } else {
           closeActiveSheet({ restoreFocus: false });
-          showToast(`Assigned to ${person}. Tracked here, not sent yet.`);
+          showToast(`Assigned to ${owner ? rosterLabel(owner) : person}. Tracked here, not sent yet.`);
           document.querySelector(`#view-delegated [data-act="open-workbench"][data-id="${CSS.escape(made.id)}"]`)?.focus({ preventScroll: true });
         }
         return true;
@@ -16450,8 +16675,29 @@
         const pendingStepTxt = document.getElementById('wb-step-input')?.value?.trim() || '';
         const stagedSteps = state.wbDraft && state.wbDraft.id === item.id ? state.wbDraft.checklist : null;
         const subAct = e.submitter?.getAttribute?.('data-wb-submit') || 'save';
+        // The owner is the member picked (by ID) or the plan's current member while the name is unchanged, else
+        // the one member with the typed name. A shared name with no pick is refused unless it is the plan's
+        // unchanged, still unconfirmed owner.
+        let wbOwner = null;
+        if (newAssignee) {
+          const pickedId = document.getElementById('wb-assignee-id')?.value || '';
+          const picked = pickedId ? state.teamRoster.find((m) => m.id === pickedId) : null;
+          const current = findRosterMemberFor(item);
+          wbOwner =
+            (picked && rosterSameName(picked.name, newAssignee) && picked) ||
+            (current && rosterSameName(current.name, newAssignee) && current) ||
+            rosterUniqueByName(newAssignee) ||
+            null;
+          const unchangedUnconfirmed = !item.assigneeId && rosterSameName(item.assigneeName, newAssignee);
+          if (!wbOwner && rosterNameCount(newAssignee) > 1 && !unchangedUnconfirmed) {
+            const who = state.teamRoster.filter((m) => rosterSameName(m.name, newAssignee)).map(rosterLabel).join(' or ');
+            showToast(`Two people are called ${newAssignee}. Tap the one you mean: ${who}.`);
+            document.querySelector('#sheet-body [data-wb-pick-person]')?.focus({ preventScroll: true });
+            return true;
+          }
+        }
         // Warn before anything is saved; Cancel keeps the sheet and every field exactly as typed.
-        if (!confirmOwnerChange(item, newAssignee)) {
+        if (!confirmOwnerChange(item, newAssignee, wbOwner ? wbOwner.id : '')) {
           document.getElementById('wb-assignee')?.focus({ preventScroll: true });
           return true;
         }
@@ -16513,14 +16759,8 @@
 
         let ownerDropped = false;
         if (newAssignee) {
-          // Keep the current member when the name is unchanged (two members may share it); otherwise bind a
-          // member only when the typed name is unique, so a save never moves the plan to a namesake.
-          const current = findRosterMemberFor(item);
-          const rosterMatch =
-            current && String(current.name).trim().toLowerCase() === newAssignee.trim().toLowerCase()
-              ? current
-              : rosterUniqueByName(newAssignee);
-          ownerDropped = applyOwnerChange(item, newAssignee, rosterMatch?.id || '');
+          // The member resolved above: a chosen namesake is a real owner change (old link and evidence retired).
+          ownerDropped = applyOwnerChange(item, wbOwner ? wbOwner.name : newAssignee, wbOwner ? wbOwner.id : '');
           item.isDelegated = true;
           item.subTag = newAssignee;
           item.subGroup = newAssignee;
@@ -16738,14 +16978,12 @@
         state.studioAssigneeName = pName;
         if (pBu) state.studioAssigneeBu = pBu;
         const pInp = document.getElementById('del-studio-person');
+        const idInp = document.getElementById('del-studio-person-id');
         const bSel = document.getElementById('del-studio-bu');
         if (pInp) pInp.value = pName;
+        if (idInp) idInp.value = studioPickPerson.getAttribute('data-studio-pick-id') || '';
         if (bSel && pBu) bSel.value = pBu;
-        document.querySelectorAll('[data-studio-pick-person]').forEach((b) => {
-          b.classList.toggle('active', b.getAttribute('data-studio-pick-person') === pName);
-          b.setAttribute('aria-pressed', String(b.getAttribute('data-studio-pick-person') === pName));
-        });
-        dlAssignSummary();
+        dlAssignSummary(); // marks only the chosen chip, by member ID
         document.getElementById('del-studio-title')?.focus();
         return;
       }
@@ -16760,9 +16998,12 @@
         const pName = wbPickPerson.getAttribute('data-wb-pick-person') || '';
         const pBu = wbPickPerson.getAttribute('data-wb-pick-bu') || '';
         const aInp = document.getElementById('wb-assignee');
+        const idInp = document.getElementById('wb-assignee-id');
         const bSel = document.getElementById('wb-bu');
         if (aInp) aInp.value = pName;
+        if (idInp) idInp.value = wbPickPerson.getAttribute('data-wb-pick-id') || '';
         if (bSel && pBu) bSel.value = pBu;
+        dlSyncOwnerChips('wb-assignee', 'wb-assignee-id', 'data-wb-pick-person', 'data-wb-pick-id');
         return;
       }
 
@@ -16975,16 +17216,7 @@
           return;
         }
         if (act === 'snooze-1d' || act === 'snooze-3d') {
-          const addMs = act === 'snooze-1d' ? 86400000 : 3 * 86400000;
-          const base = Math.max(Date.now(), Number(item.matureAt || item.dueAt || Date.now()));
-          if (item.matureAt) item.matureAt = base + addMs;
-          else item.dueAt = base + addMs;
-          item.updatedAt = Date.now();
-          saveLocalState();
-          renderAll();
-          scheduleCloudTimerPush(item, null, true).catch(() => {});
-          syncAll().catch(() => {});
-          showToast(`⏳ Snoozed ${act === 'snooze-1d' ? '+24h' : '+3d'} & cloud alarm updated`);
+          plWaitLonger(item, act === 'snooze-1d' ? 1 : 3);
           return;
         }
         if (act === 'release-now') {
@@ -17332,6 +17564,8 @@
     });
     document.getElementById('sheet-body')?.addEventListener('input', (e) => {
       if (e.target.closest?.('#del-studio-form')) dlAssignSummary();
+      // Typing another name in Plan details lets go of the picked member and its chip.
+      if (e.target.id === 'wb-assignee') dlSyncOwnerChips('wb-assignee', 'wb-assignee-id', 'data-wb-pick-person', 'data-wb-pick-id');
     });
 
     // Focus moves into a sheet when it opens and returns to the control that opened it.
