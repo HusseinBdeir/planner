@@ -30,10 +30,12 @@ function model(rows, now = NOW, tIso = TODAY) {
       ready.push(r);
       buckets.today.push(r);
     } else if (r.matureAt > now) buckets.waiting.push(r);
+    else if (r.kind === 'parked' || !r.planDate) buckets.someday.push(r);
     else if (r.planDate < tIso) buckets.earlier.push(r);
     else if (r.planDate === tIso) buckets.today.push(r);
     else buckets.upcoming.push(r);
   }
+  // Include the 20-minute display fallback in plModel's total.
   const plannedToday = buckets.today.reduce((n, r) => n + (r.estMin || 20), 0);
   return freeze({ now, tIso, active, buckets, completed, ready, plannedToday, total: active.length });
 }
@@ -80,15 +82,15 @@ function checkDay(rows, moved, counts) {
   assert.deepEqual(ids(rows), ids(sunday()));
 }
 
-let passed = 0;
+let passed = 0, failed = 0;
 const start = performance.now();
 function test(name, run) {
   try {
     run();
     passed++;
   } catch (error) {
-    console.error('FAIL', name);
-    throw error;
+    failed++;
+    console.error('FAIL', name, error);
   } finally {
     process.env.TZ = 'Asia/Beirut';
   }
@@ -286,4 +288,189 @@ test('deadline then dependency before ordinary work', () => {
   const rows = input.map(id => plan(id, 10, fields[id]));
   picks(P.propose({ model: model(rows), allowance: 20 }), expected, 20, 0);
 });
-console.log('PASS planner proposal (' + passed + ' cases, ' + Math.round(performance.now() - start) + ' ms)');
+
+// R's Wave 3 regressions. Keep the clock, IDs, occupied minutes and review
+// reasons independent of the proposal implementation.
+const at = hhmm => Date.parse(TODAY + 'T' + hhmm + '+02:00');
+const morning = (rows, options = {}) => ({
+  model: model(rows, at('08:00')), workingHours: [[at('08:00'), at('12:00')]],
+  allowance: 240, ...options
+});
+const unknown = { estMin: 20, estSource: 'unknown' }; // normalized display fallback
+const needsLength = p => ids(p.exclusions.filter(e => e.reason === 'needs-estimate'));
+const urgentReasons = p => p.urgent.map(e => e.id + '/' + e.reason).sort();
+
+for (const [name, deadlineAt, reason] of [
+  ['missed', at('07:59'), 'missed-deadline'],
+  ['unmeetable', at('08:14'), 'deadline']
+]) test(name + ' protected deadlines require review but never a move', () => {
+  const locked = ['critical', 'high', 'assigned', 'pinned'];
+  const rows = locked.map(id => plan(id, 15, { ...protectedCases[id], deadlineAt }));
+  rows.push(plan('safe', 10), plan('possible', 15, { priority: 'p1', deadlineAt: at('08:15') }));
+  const p = P.propose(morning(rows, { allowance: 10 }));
+  picks(p, ['safe'], 10, 0);
+  assert.deepEqual(p.alternatives, []);
+  const expected = locked.map(id => id + '/' + reason).sort();
+  assert.deepEqual(urgentReasons(p), expected);
+  assert.deepEqual(urgentReasons(P.propose(morning(rows, { allowance: 0, remainingMin: 0 }))), expected);
+});
+
+test('a timed commitment uses its own reserved interval when checking its deadline', () => {
+  const rows = [plan('on-time', 30, { dueAt: at('08:00'), deadlineAt: at('08:30') }),
+    plan('too-late', 30, { dueAt: at('09:00'), deadlineAt: at('09:29') })];
+  const p = P.propose(morning(rows));
+  assert.deepEqual(urgentReasons(p), ['too-late/deadline']);
+  picks(p, [], 0, 180);
+});
+
+test('parked, verified and completed records cannot create phantom deadline reviews', () => {
+  const rows = [{ kind: 'parked' }, protectedCases.verified, protectedCases.completed]
+    .flatMap((fields, i) => ['07:59', '08:05'].map(time => plan(i + '-' + time, 15, { ...fields, deadlineAt: at(time) })));
+  const p = P.propose(morning(rows));
+  picks(p, [], 0, 240);
+  assert.deepEqual(p.urgent, []);
+  assert.deepEqual(needsLength(p), []);
+});
+
+test('the reviewed item itself becomes impossible before its deadline', () => {
+  const rows = [plan('due', 15, { deadlineAt: at('10:15') }), plan('other', 15)];
+  const input = time => ({ model: model(rows, at(time)), allowance: 30 });
+  const preview = freeze(P.propose(input('09:58')));
+  picks(preview, ['due', 'other'], 30, 0);
+  const fresh = input('10:01');
+  const next = P.propose(fresh);
+  picks(next, ['other'], 15, 15);
+  assert.deepEqual(urgentReasons(next), ['due/deadline']);
+  const refused = P.apply(preview, fresh);
+  rejected(refused, 'due');
+  assert.equal(refused.conflicts.find(c => c.id === 'due').reason, 'deadline');
+});
+
+// A review spanning 09:58 to 10:01 still has room for both picks. Only the
+// new urgent item invalidates it. Repeated Apply must keep rejecting it.
+for (const [reason, fields] of [
+  ['overdue', { hasAlarm: true, dueAt: at('10:00') }],
+  ['verify', { kind: 'wait', matureAt: at('10:00') }],
+  ['missed-deadline', { priority: 'p1', deadlineAt: at('10:00'), ...unknown }],
+  ['deadline', { priority: 'p2', deadlineAt: at('10:15') }]
+]) test('review clock crosses ' + reason, () => {
+  const rows = [plan('event', 15, fields), plan('a', 15), plan('b', 15)];
+  const input = time => ({ model: model(rows, at(time)), allowance: 30, remainingMin: 240 });
+  const preview = freeze(P.propose(input('09:58')));
+  picks(preview, ['a', 'b'], 30, 0);
+  assert.deepEqual(preview.urgent, []);
+  const fresh = input('10:01');
+  assert.deepEqual(urgentReasons(P.propose(fresh)), ['event/' + reason]);
+  for (let i = 0; i < 2; i++) {
+    const result = P.apply(preview, fresh);
+    rejected(result, 'event');
+    assert.ok(result.conflicts.some(c => c.id === 'event' && c.reason === reason));
+  }
+});
+
+test('ask only flexible Earlier plans for a length', () => {
+  const cases = {
+    earlier: {}, today: { planDate: TODAY }, tuesday: { planDate: TUE },
+    someday: { planDate: '' }, parked: { kind: 'parked' }, high: protectedCases.high,
+    assigned: protectedCases.assigned, blocked: protectedCases.blocked
+  };
+  const rows = Object.entries(cases).map(([id, fields]) => plan(id, 20, { ...unknown, ...fields }));
+  const p = P.propose(morning(rows));
+  assert.deepEqual(needsLength(p), ['earlier']);
+  assert.deepEqual(p.changes, []);
+  assert.deepEqual(p.alternatives, []);
+});
+
+// The 09:00 notification is a point in time. It cannot take the whole
+// 09:00–12:00 window out of personal availability.
+for (const [name, fields] of Object.entries({
+  delegated: { ...unknown, assigneeName: 'Karim' },
+  waiting: { ...unknown, kind: 'wait', matureAt: at('09:00') },
+  timer: { ...unknown, kind: 'timer', hasAlarm: true },
+  reminder: { ...unknown, kind: 'reminder', hasAlarm: true },
+  alarm: { ...unknown, kind: 'alarm', hasAlarm: true },
+  parked: { kind: 'parked' },
+  snoozed: { snoozedUntil: at('11:00') }
+})) test(name + ' does not reserve the rest of the morning', () => {
+  const rows = [plan(name, 20, { dueAt: at('09:00'), ...fields }), plan('work', 120)];
+  const p = P.propose(morning(rows, { remainingMin: 240 }));
+  assert.equal(p.capacity, 240);
+  picks(p, ['work'], 120, 120);
+  assert.deepEqual(needsLength(p), []);
+});
+
+// For a personal timed task with no known end, identify the exact cutoff.
+test('a personal fixed start without a length exposes the limiting record', () => {
+  const task = plan('personal', 20, { ...unknown, hasAlarm: true, dueAt: at('09:00') });
+  const p = P.propose(morning([task, plan('long', 120), plan('short', 30)]));
+  assert.deepEqual(p.unknownFixed, [{ id: 'personal', start: at('09:00') }]);
+  assert.equal(p.capacity, 60);
+  picks(p, ['short'], 30, 30);
+  assert.deepEqual(needsLength(p), []);
+});
+
+test('explicit meeting end still blocks time without an estimate', () => {
+  const meeting = plan('meeting', 20, { ...unknown, dueAt: at('09:00'), endAt: at('10:00') });
+  const p = P.propose(morning([meeting, plan('work', 120)]));
+  assert.equal(p.capacity, 180);
+  picks(p, ['work'], 120, 60);
+  assert.equal(p.items[0].start, at('10:00'));
+});
+test('a backwards reminder end cannot invalidate all other windows', () => {
+  const bad = plan('bad', 20, { dueAt: at('09:00'), endAt: at('08:30') });
+  const p = P.propose(morning([bad, plan('work', 30)], {
+    fixed: [[at('08:00'), at('08:15')]]
+  }));
+  // Still reserve the known 20 minutes at 09:00.
+  assert.equal(p.capacity, 205);
+  picks(p, ['work'], 30, 175);
+  assert.equal(p.items[0].start, at('08:15'));
+});
+for (const [key, bad] of [
+  ['workingHours', [at('12:00'), at('08:00')]],
+  ['fixed', [at('09:00'), NaN]],
+  ['prayerBuffers', [at('09:00')]]
+]) test('malformed caller interval fails closed: ' + key, () => {
+  const p = P.propose(morning([plan('work', 30)], { [key]: [bad] }));
+  rejected(p);
+  assert.equal(p.capacity, 0);
+  assert.ok(p.conflicts.some(c => c.reason === 'invalid-window'));
+});
+test('unknown Today work and a ready hold do not consume fallback minutes', () => {
+  const rows = [plan('booked', 210, { planDate: TODAY }), plan('unknown', 20, { ...unknown, planDate: TODAY }),
+    plan('ready', 20, { ...unknown, kind: 'wait', matureAt: at('07:45') }), plan('work', 30)];
+  const p = P.propose(morning(rows));
+  assert.equal(p.remaining, 30);
+  assert.equal(p.capacity, 30);
+  picks(p, ['work'], 30, 0);
+});
+test('23:40:01 has only 19 complete minutes left, including the proposed 15', () => {
+  const p = P.propose({ model: model([plan('work', 15)], at('23:40:01')), allowance: 30 });
+  assert.equal(p.capacity, 19);
+  picks(p, ['work'], 15, 4);
+});
+
+test('one-slot swaps visit every eligible candidate before repeating', () => {
+  const input = morning(['d', 'c', 'b', 'a'].map(id => plan(id, 15)), { allowance: 15 });
+  let p = P.propose(input);
+  picks(p, ['a'], 15, 0);
+  for (const next of ['b', 'c', 'd', 'a']) {
+    p = P.swap(freeze(reload(p)), p.items[0].id, input);
+    picks(p, [next], 15, 0);
+    assert.equal(P.validate(p, input).ok, true);
+  }
+});
+test('explicit swap keeps the other pick and rejects a newly locked alternative', () => {
+  const rows = ['a', 'b', 'c', 'd'].map(id => plan(id, 15));
+  const input = morning(rows, { allowance: 30 });
+  const p = freeze(P.propose(input));
+  picks(P.swap(p, 'b', input, 'd'), ['a', 'd'], 30, 0);
+  const updated = morning(rows.map(r => r.id === 'd' ? { ...r, priority: 'p1' } : r), { allowance: 30 });
+  const invalid = P.swap(p, 'b', updated, 'd');
+  assert.equal(invalid.ok, false);
+  rejected(P.apply(invalid, updated));
+});
+
+const elapsed = Math.round(performance.now() - start);
+if (failed) throw new Error('Planner proposal: ' + failed + ' failed, ' + passed + ' passed (' + elapsed + ' ms)');
+console.log('PASS planner proposal (' + passed + ' cases, ' + elapsed + ' ms)');
