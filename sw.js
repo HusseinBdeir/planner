@@ -11,6 +11,7 @@ const APP_SHELL = [
   './js/planner_engine.js?v=45.5.0',
   './js/planning/snapshot.js?v=45.5.0',
   './js/planning/proposal.js?v=45.5.0',
+  './js/planning/focus.js?v=45.5.0',
   './js/app.js?v=45.5.0',
   './manifest.json?v=45.5.0',
   './icon.svg?v=45.5.0',
