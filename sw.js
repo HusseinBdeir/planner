@@ -1,6 +1,7 @@
 /* Planner: Standalone Executive & Personal PWA for Planning, Tasks, Delegation, 100% Score & Shia Prayer Times (Service Worker v45.8.0) */
 const CACHE_NAME = 'bhf-planner-v45.8.0';
 const NAV_CACHE = 'theo-cmd-nav-handoff-v1';
+const RETIRED_URL = './__planner_delivery_retired.json';
 const DELIVERIES_URL = './__planner_delivery_receipts.json';
 const PENDING_NAV_URL = './__theo_cmd_pending_nav.json';
 const UNREAD_NOTIFS_URL = './__theo_cmd_unread_notifs.json';
@@ -199,6 +200,32 @@ function serializeAlert(action) {
   return pushHandlingChain;
 }
 
+let retired = false;
+async function resetDelivery(retire) {
+  seen.clear();
+  if (retire) retired = true;
+  const cache = await caches.open(NAV_CACHE);
+  if (retire) await cache.put(RETIRED_URL, new Response('true'));
+  await cache.delete(DELIVERIES_URL);
+  await cache.delete(PENDING_NAV_URL);
+  await cache.delete(UNREAD_NOTIFS_URL);
+  await applySwAppBadge(0);
+}
+
+async function retiredPush() {
+  // An offline sign-out can leave a previous endpoint registered. Keep
+  // WebKit's required push acknowledgement free of former owner data.
+  const tag = 'planner-retired';
+  await self.registration.showNotification('Planner', {
+    body: 'Alerts are off for this sign-in.', silent: true, tag, renotify: false
+  });
+  try {
+    for (const n of await self.registration.getNotifications({ tag })) {
+      if (n.tag === tag) n.close();
+    }
+  } catch {}
+}
+
 async function deliver(d, remote, skipUnread) {
   const now = Date.now();
   const title = d.title || 'Planner';
@@ -208,13 +235,16 @@ async function deliver(d, remote, skipUnread) {
   let cache;
   try {
     cache = await caches.open(NAV_CACHE);
+    if (remote && (retired || await cache.match(RETIRED_URL))) return retiredPush();
     const receipt = await cache.match(DELIVERIES_URL);
     if (receipt) {
       for (const [k, ts] of await receipt.json()) {
         if (typeof k === 'string' && Number.isFinite(ts) && ts > (seen.get(k) || 0)) seen.set(k, ts);
       }
     }
-  } catch {}
+  } catch {
+    if (remote) return retiredPush();
+  }
   for (const [k, ts] of seen) if (now - ts >= 86400000) seen.delete(k);
   const repeat = seen.has(key) && now - seen.get(key) < maxAge;
   if (repeat && !remote) return;
@@ -256,6 +286,18 @@ self.addEventListener('push', (event) => {
 self.addEventListener('message', (event) => {
   const m = event.data;
   if (!m) return;
+  if (m.type === 'planner-reset-delivery') {
+    event.waitUntil(serializeAlert(() => resetDelivery(m.retire === true)));
+    return;
+  }
+  if (m.type === 'planner-enable-delivery') {
+    event.waitUntil(serializeAlert(async () => {
+      const cache = await caches.open(NAV_CACHE);
+      await cache.delete(RETIRED_URL);
+      retired = false;
+    }));
+    return;
+  }
   if (m.type === 'SKIP_WAITING') {
     self.skipWaiting();
     return;
