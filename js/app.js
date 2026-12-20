@@ -11481,7 +11481,8 @@
     } else if (viewMode === 'pipeline') {
       const stages = [
         ['notsent', 'Not sent', filtered.filter((r) => !r.delegationStatus || r.delegationStatus === 'assigned')],
-        ['sent', 'Shared, awaiting seen', filtered.filter((r) => r.delegationStatus === 'sent')],
+        // An open plan still marked verified (left by an older reopen) waits on its link like a shared one.
+        ['sent', 'Shared, awaiting seen', filtered.filter((r) => r.delegationStatus === 'sent' || (r.delegationStatus === 'verified' && !r.completed))],
         ['working', 'Seen and working', filtered.filter((r) => ['seen', 'working', 'blocked'].includes(r.delegationStatus))],
         ['done', 'Staff reported done', filtered.filter((r) => r.delegationStatus === 'done')]
       ];
@@ -11615,8 +11616,11 @@
           <datalist id="dl-people-list">${[...new Set(people.map((m) => m.name))].map((n) => `<option value="${esc(n)}"></option>`).join('')}</datalist>
           ${
             chips.length
-              ? `<div class="pl-quick" role="group" aria-label="Team">${chips
-                  .slice(0, 8)
+              ? `<div class="pl-quick" role="group" aria-label="Team">${[
+                  ...chips.slice(0, 8),
+                  // Past the first eight, namesakes still get a chip: a shared name can only be bound by choosing.
+                  ...chips.slice(8).filter((m) => rosterNameCount(m.name) > 1)
+                ]
                   .map((m) => {
                     const mid = String(m.id || '').startsWith('inferred_') ? '' : m.id;
                     return `<button type="button" class="pl-chip" data-studio-pick-person="${esc(m.name)}" data-studio-pick-id="${esc(mid)}" data-studio-pick-bu="${esc(m.bu || '')}" aria-pressed="false">${esc(mid ? rosterLabel(m) : m.name)}</button>`;
@@ -11721,7 +11725,19 @@
       sub: esc(item.title),
       focus: share.phone ? '[data-act="share-confirm"]' : '#dl-share-phone'
     });
-    state.dlShare = { id: item.id, nudge: Boolean(isNudge), token, msg: share.msg, waUrl: share.waUrl, opened: false, openedAt: 0, done: false };
+    state.dlShare = { id: item.id, nudge: Boolean(isNudge), token, who: dlShareIdentity(item), msg: share.msg, waUrl: share.waUrl, opened: false, openedAt: 0, done: false };
+  }
+
+  // Who and which link a share is for: the stable member, the name, the number and the saved token. Two people
+  // with the same name and no number produce the same message, so the text alone cannot tell them apart.
+  function dlShareIdentity(item) {
+    const member = findRosterMemberFor(item);
+    return {
+      memberId: member ? member.id : String(item.assigneeId || ''),
+      name: String(item.assigneeName || '').trim().toLowerCase(),
+      phone: (member?.phone || '').replace(/[^0-9]/g, ''),
+      token: String(item.taskToken || '')
+    };
   }
 
   // Re-checks the preview against current details; returns null and refreshes the preview if anything changed.
@@ -11732,6 +11748,22 @@
     if (!item || item.completed || item.deleted || !item.assigneeName) {
       closeActiveSheet({ restoreFocus: false });
       showToast('This assignment changed. Nothing was sent.');
+      return null;
+    }
+    // The same person and the same link on every path (Open, Open again, Copy, I sent it). Once WhatsApp opened
+    // or the link was copied, the saved token must be the one handed off: an owner change, a rotated or a
+    // revoked link means "I sent it" would describe another record, so nothing is marked and a fresh preview opens.
+    const who = dlShareIdentity(item);
+    const sameWho = Boolean(s.who) && who.memberId === s.who.memberId && who.name === s.who.name && who.phone === s.who.phone;
+    const sameLink = s.opened ? who.token === s.token : who.token === s.who?.token || who.token === s.token;
+    if (!sameWho || !sameLink) {
+      const wasOpened = s.opened;
+      dlOpenSharePreview(id, s.nudge);
+      showToast(
+        wasOpened
+          ? 'The recipient or link changed after WhatsApp opened. Nothing was marked sent. Check the new preview.'
+          : 'Details changed. Check the updated preview before opening WhatsApp.'
+      );
       return null;
     }
     const share = buildDelegationShare(item, s.nudge, s.token);
@@ -11923,7 +11955,13 @@
     const sameItems = d.items.map((i) => i.id).join(',') === g.ids;
     // After WhatsApp opened, "I sent it" records only what was opened: the same person, number and links.
     const sentTo = g.sentTo;
-    const sameRecipient = !afterOpen || (sentTo && d.key === sentTo.key && d.phone === sentTo.phone && (d.member?.id || '') === sentTo.memberId);
+    const sameRecipient =
+      !afterOpen ||
+      (sentTo &&
+        d.key === sentTo.key &&
+        d.phone === sentTo.phone &&
+        (d.member?.id || '') === sentTo.memberId &&
+        String(d.targetName || '').trim().toLowerCase() === sentTo.name);
     const sameLinks = !afterOpen || (sentTo && d.items.every((it) => it.taskToken && it.taskToken === sentTo.tokens[it.id]));
     if (afterOpen && sameItems && (!sameRecipient || !sameLinks)) {
       dlOpenDigestPreview(g.person);
@@ -11953,6 +11991,7 @@
     g.openedAt = Date.now();
     g.sentTo = {
       key: ok.d.key,
+      name: String(ok.d.targetName || '').trim().toLowerCase(),
       phone: ok.d.phone,
       memberId: ok.d.member?.id || '',
       tokens: Object.fromEntries(ok.d.items.map((it) => [it.id, it.taskToken]))
