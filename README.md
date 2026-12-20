@@ -50,3 +50,5 @@ Routines start off. Test the example, set quiet hours and enable a routine to pr
 Check sync status before changing devices. Retry a failed sync and review competing edits. Local operation IDs protect against stale acknowledgements. The relay still uses its existing merge protocol. Work changed remotely between the read and write may require reconciliation.
 
 Run `node scripts/verify_planner_installed.cjs` for the isolated offline, upgrade, recovery and performance checks.
+
+Recovery is scoped to a sign-in on this device. Signing out separates that work and retires local alerts. Enable alerts again after signing back in. A rotated trust key cannot prove the same identity with this relay. Earlier pending changes remain stored separately and are not silently imported. A paired device syncs with the relay. The workstation bridge is only used without a relay sign-in.
