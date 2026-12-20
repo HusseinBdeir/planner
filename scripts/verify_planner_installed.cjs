@@ -1,5 +1,6 @@
 'use strict';
 // node scripts/verify_planner_installed.cjs [--app ../planner-c69-P] [--only manifest,worker,cache] [--out <temp-dir>]
+// Storage failures only: node scripts/verify_planner_installed.cjs --only quota
 // Every selected case is mandatory. --list prints the contract. No installed
 // browser profile, personal data, real notification, clipboard or relay access.
 process.env.TZ = 'Asia/Beirut';
@@ -249,6 +250,9 @@ ui.conflict = async t => {
   await syncedOnce(t, { id: peer.id, title: 'Local lathe' });
 };
 
+const quota = require('./verify_planner_installed_quota.cjs')({ online, offline, reconnect, synced, syncedOnce });
+Object.assign(ui, quota);
+
 ui.auth = async t => {
   await online(t);
   await offline(t);
@@ -466,7 +470,7 @@ ui.performance = async t => {
 
 async function main() {
   assert.deepEqual(Object.keys({ ...logic, ...ui }).sort(), Object.keys(cases).sort(), 'all cases wired');
-  const names = ONLY.length ? [...new Set(ONLY)] : Object.keys(cases);
+  const names = ONLY.length ? [...new Set(ONLY.flatMap(n => n === 'quota' ? Object.keys(quota) : [n]))] : Object.keys(cases);
   for (const name of names) assert.ok(Object.hasOwn(cases, name), 'unknown case ' + name);
   if (flag('--list')) return names.forEach(n => console.log(n + '  ' + cases[n]));
   const out = path.resolve(arg('--out') || path.join(os.tmpdir(), 'planner-installed-' + Date.now()));
@@ -495,7 +499,7 @@ async function main() {
         else {
           harness ||= await start();
           report.browser = harness.version;
-          await harness.scenario(ui[name], options[name]);
+          await harness.scenario(ui[name], Object.hasOwn(quota, name) ? { audit: true } : options[name]);
         }
         report.tests[name] = { pass: true };
         console.log('[PASS] ' + name);
