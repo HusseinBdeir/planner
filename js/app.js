@@ -373,12 +373,15 @@
     const hadKey = isStoreKeyShape(CLOUD_KEY);
     try {
       localStorage.removeItem(PAIR_STORE_KEY);
-      localStorage.removeItem('theo_cmd_fit_receipt_v1'); // an apply receipt belongs to the signed-in owner only
-      localStorage.removeItem('theo_cmd_focus_v1'); // so does task progress on this device
-      localStorage.removeItem('theo_cmd_close_draft_v1'); // and an unfinished evening close
-      state.ecDraft = null;
     } catch {}
     CLOUD_KEY = '';
+    // The signed-out owner's storage (ledger, drafts, close choices, focus timer, apply receipt, journal) moves
+    // into that owner's vault and returns only when the same owner signs in again. If it cannot be moved safely
+    // it stays where it is, nothing is shown or saved, and a different sign-in is refused until it can.
+    if (plEnsureLiveOwner('unpaired').ok) plResetOwnerMemory();
+    else plBlockOwner();
+    state.ecDraft = null;
+    plRetireDeviceDelivery().catch(() => {});
     updatePairBannerState();
     if (typeof renderAll === 'function') renderAll();
     const now = Date.now();
@@ -411,10 +414,14 @@
   let CLOUD_KEY = loadPairedStoreKey();
 
   function hasPairedStoreKey() {
-    if (!isStoreKeyShape(CLOUD_KEY)) {
+    if (!isStoreKeyShape(CLOUD_KEY) && !plOwnerBlocked) {
       const refreshed = loadPairedStoreKey();
       if (isStoreKeyShape(refreshed)) {
+        // Signed in elsewhere (another tab): live storage moves to that owner first, or the key is not used.
+        const switched = plEnsureLiveOwner(plOwnerTagFor(refreshed));
+        if (!switched.ok) return false;
         CLOUD_KEY = refreshed;
+        if (switched.switched) setTimeout(plReloadOwner, 0);
         updatePairBannerState();
       }
     }
@@ -539,9 +546,19 @@
       showToast(msg);
       return false;
     }
+    // Live storage must belong to this owner before the sign-in is committed: another owner's data moves to its
+    // vault first. If that cannot happen safely, the sign-in is refused and nothing changes.
+    const switched = plEnsureLiveOwner(plOwnerTagFor(derived));
+    if (!switched.ok) {
+      const msg = 'Storage on this device is full or unavailable, so Planner cannot keep the previous sign-in separate. Free up space and try again.';
+      setPlannerGateError(msg);
+      showToast(msg);
+      return false;
+    }
     stopPlannerPushPair();
     localStorage.setItem(PAIR_STORE_KEY, derived);
     CLOUD_KEY = derived;
+    plReloadOwner();
     updatePairBannerState();
     return true;
   }
@@ -1347,6 +1364,8 @@
   }
 
   function loadLocalState() {
+    // Blocked sign-in change: live storage still holds the previous owner's data and is never read into view.
+    if (plOwnerBlocked) return;
     try {
       const savedPrefs = JSON.parse(localStorage.getItem(NOTIF_PREFS_KEY) || 'null');
       if (savedPrefs && typeof savedPrefs === 'object') {
@@ -1396,30 +1415,14 @@
   var syncAckGen = 0;
   var syncMergingIncoming = false;
 
-  function setSyncPill(kind) {
-    const btn = document.getElementById('btn-sync-now');
-    const dot = document.getElementById('sync-dot');
-    const lbl = document.getElementById('sync-label');
-    if (!btn) return;
-    if (kind === 'ok') {
-      btn.hidden = true;
-      btn.removeAttribute('data-sync-state');
-      return;
-    }
-    const map = {
-      saving: ['Saving', 'sync-dot saving', 'Saving your changes'],
-      offline: ['Saved on this device', 'sync-dot warn', 'Offline. Changes are saved on this device and sync when you reconnect. Tap to retry.'],
-      failed: ['Sync failed · Retry', 'sync-dot fail', 'Sync failed. Your changes are saved on this device. Tap to retry.']
-    };
-    const m = map[kind] || map.failed;
-    btn.hidden = false;
-    btn.setAttribute('data-sync-state', kind);
-    btn.setAttribute('aria-label', m[2]);
-    if (lbl) lbl.textContent = m[0];
-    if (dot) dot.className = m[1];
+  // The pill reflects the sync journal (Saved here, Syncing, Synced, Needs review); see plRenderSyncStatus.
+  function setSyncPill() {
+    plRenderSyncStatus();
   }
 
   function saveLocalState() {
+    // While a sign-in change is blocked, live storage still holds the previous owner's data: never write over it.
+    if (plOwnerBlocked) return;
     if (!syncMergingIncoming) syncWriteGen += 1;
     state.updatedAt = Date.now();
     for (const [iso, rec] of Object.entries(state.dailyScores)) {
@@ -1442,8 +1445,16 @@
     });
     try {
       localStorage.setItem(STORAGE_KEY, payload);
+      plStorageError = false;
+    } catch {
+      plStorageError = true; // shown as Not saved; never as Saved here or Synced
+    }
+    try {
       localStorage.setItem(LEGACY_LEDGER_KEY, payload);
     } catch {}
+    // A local change is recorded against the last confirmed base; merges from the relay are not local changes.
+    if (!syncMergingIncoming) plJournalRecord();
+    else plRenderSyncStatus();
   }
 
   function mergeIncomingLedger(incoming, renderAfter = true) {
@@ -3284,6 +3295,7 @@
   }
 
   async function syncNotificationsWithSwCache() {
+    const ownerEp = plOwnerEpoch;
     const allowAutoSeeded = hasPairedStoreKey() || isThisDevicePushEnabled();
     const checkedSet = new Set(state.checkedNotifKeys || []);
     const byKey = new Map();
@@ -3384,6 +3396,8 @@
       }
     } catch {}
 
+    // Read for one sign-in: after a sign-out or another sign-in it is dropped, never merged into the next owner.
+    if (ownerEp !== plOwnerEpoch || plOwnerBlocked) return;
     if (changed) {
       state.notifications = Array.from(byKey.values())
         .sort((a, b) => Number(b.ts || 0) - Number(a.ts || 0))
@@ -3576,10 +3590,14 @@
     if (delaySec < 5 || delaySec > 25 * 86400) return false;
 
     inFlightItemTimers.add(item.id);
+    // Started for one sign-in: after a sign-out or another sign-in it neither sends nor writes anything.
+    const ownerEp = plOwnerEpoch;
+    const keyAt = CLOUD_KEY;
     try {
       if (!cloudDocs) {
         cloudDocs = await fetchCloudDocsSnapshot();
       }
+      if (ownerEp !== plOwnerEpoch) return false;
 
       const expSec = Math.floor(targetAt / 1000) + 12 * 3600;
       const payload = buildTaskNotificationPayload(item);
@@ -3594,7 +3612,7 @@
           method: 'POST',
           headers: { 'Content-Type': 'text/plain;charset=UTF-8' },
           body: JSON.stringify({
-            key: CLOUD_KEY,
+            key: keyAt,
             op: 'patch',
             patch: { [legacyBareKey]: { id: 'cancelled', updatedAt: new Date().toISOString() } }
           })
@@ -3602,6 +3620,7 @@
       }
 
       for (let i = 0; i < subs.length; i++) {
+        if (ownerEp !== plOwnerEpoch) return false;
         const sub = subs[i];
         const devShort = String(sub.id || computeCmdDeviceId(sub.endpoint))
           .replace(/[^a-zA-Z0-9]/g, '')
@@ -3622,11 +3641,12 @@
         try {
           const vapid = await signVapid(sub.endpoint, expSec);
           const bodyB64 = await encryptWebPush(sub.keys, payload);
+          if (ownerEp !== plOwnerEpoch) return false;
           const r = await fetch(CLOUD_URL, {
             method: 'POST',
             headers: { 'Content-Type': 'text/plain;charset=UTF-8' },
             body: JSON.stringify({
-              key: CLOUD_KEY,
+              key: keyAt,
               op: 'push_delay',
               timerKey,
               timerId,
@@ -3644,6 +3664,7 @@
           }
         } catch {}
       }
+      if (ownerEp !== plOwnerEpoch) return false;
       saveLocalTaskSchedMap(localMap);
       return armedAny;
     } finally {
@@ -4347,10 +4368,12 @@
 
     prayerScheduleInFlight = true;
     let scheduledCount = 0;
+    const ownerEp = plOwnerEpoch; // a sign-in change stops this run from sending or writing anything more
     try {
       if (!cloudDocs) {
         cloudDocs = await fetchCloudDocsSnapshot();
       }
+      if (ownerEp !== plOwnerEpoch) return 0;
       let prevLocalMap = {};
       if (!forceReschedule) {
         try {
@@ -4373,6 +4396,7 @@
 
         for (const p of sched.prayers) {
           for (const sub of subs) {
+            if (ownerEp !== plOwnerEpoch) return scheduledCount;
             const devShort = String(sub.id || sub.endpoint.slice(-12))
               .replace(/[^a-zA-Z0-9]/g, '')
               .slice(-12);
@@ -4441,7 +4465,7 @@
                     if (cloudDocs) cloudDocs[preTimerKey] = { id: preTimerId, expSec };
                     scheduledCount++;
                     try {
-                      localStorage.setItem(PRAYER_SCHED_KEY, JSON.stringify(nextLocalMap));
+                      if (ownerEp === plOwnerEpoch) localStorage.setItem(PRAYER_SCHED_KEY, JSON.stringify(nextLocalMap));
                     } catch {}
                     await new Promise((res) => setTimeout(res, 250));
                   }
@@ -4496,7 +4520,7 @@
                   if (cloudDocs) cloudDocs[timerKey] = { id: timerId, expSec };
                   scheduledCount++;
                   try {
-                    localStorage.setItem(PRAYER_SCHED_KEY, JSON.stringify(nextLocalMap));
+                    if (ownerEp === plOwnerEpoch) localStorage.setItem(PRAYER_SCHED_KEY, JSON.stringify(nextLocalMap));
                   } catch {}
                   await new Promise((res) => setTimeout(res, 250));
                 }
@@ -4512,7 +4536,7 @@
       }
 
       try {
-        localStorage.setItem(PRAYER_SCHED_KEY, JSON.stringify(nextLocalMap));
+        if (ownerEp === plOwnerEpoch) localStorage.setItem(PRAYER_SCHED_KEY, JSON.stringify(nextLocalMap));
       } catch {}
     } catch {} finally {
       prayerScheduleInFlight = false;
@@ -5445,10 +5469,14 @@
   const CAPTURE_DRAFT_KEY = 'theo_cmd_capture_draft_v1';
 
   function persistCaptureDraft(text) {
+    if (plOwnerBlocked) return;
     try {
       const v = String(text || '');
       if (v.trim()) localStorage.setItem(CAPTURE_DRAFT_KEY, v.slice(0, 1500));
-      else localStorage.removeItem(CAPTURE_DRAFT_KEY);
+      else {
+        localStorage.removeItem(CAPTURE_DRAFT_KEY);
+        plRenderShareNote(false); // the shared draft was added or cleared
+      }
     } catch {}
   }
 
@@ -6002,6 +6030,644 @@
     return '';
   }
 
+  /* ============================================================================
+     WAVE 6: ONE OWNER PER DEVICE STORAGE, DURABLE SYNC JOURNAL AND SYNC STATUS
+     Everything private (ledger, legacy copy, drafts, inbox, schedules, journal, routines) belongs to the
+     signed-in owner: a hash of the store key. The relay gives no stable account ID, so a rotated trust key is a
+     different, unproven owner. Signing out moves that owner's storage into an isolated vault on this device; a
+     sign-in restores only its own vault. Nothing from one owner is shown, merged or uploaded under another.
+     Sync goes through PlannerRecovery: each local change is recorded against the last confirmed base, the relay
+     is read before every write, one durable operation is sent (and retried) until it is confirmed, and an edit
+     made here and elsewhere waits for an explicit choice.
+     ============================================================================ */
+  const LIVE_OWNER_KEY = 'theo_cmd_live_owner_v1';
+  const VAULT_PREFIX = 'theo_cmd_vault_v1:';
+  const RECOVERY_KEY = 'theo_cmd_recovery_v1';
+  const DEVICE_ID_KEY = 'theo_cmd_device_id_v1';
+  const ROUTINES_KEY = 'theo_cmd_routines_v1';
+  const ACTIVITY_KEY = 'theo_cmd_activity_v1';
+  const CAPTURE_PREV_KEY = 'theo_cmd_capture_prev_v1';
+
+  // Every key that holds one owner's data or unfinished work (drafts, close choices, focus timer, apply receipt).
+  function plOwnerScopedKeys() {
+    return [
+      STORAGE_KEY, LEGACY_LEDGER_KEY, CAPTURE_DRAFT_KEY, CAPTURE_PREV_KEY, NOTIF_INBOX_KEY, NOTIF_CHECKED_KEY,
+      NOTIF_PREFS_KEY, CLOUD_PUSH_DEVS_KEY, TASK_SCHED_KEY, TASK_ALERTED_KEY, PRAYER_SCHED_KEY, PRAYER_ALERTED_KEY,
+      FIT_DEFER_KEY, FIT_RECEIPT_KEY, PLAN_PREFS_KEY, TK_VIEWS_KEY, FOCUS_KEY, EC_DRAFT_KEY, RECOVERY_KEY,
+      ROUTINES_KEY, ACTIVITY_KEY
+    ];
+  }
+
+  // Raised on every sign-in change. Work started for one owner checks it after each await and stops, so a late
+  // reply or timer never reads, writes or sends anything for the next owner.
+  let plOwnerEpoch = 0;
+  // A sign-in change that cannot move the previous owner's data safely (storage full or unavailable) is blocked:
+  // that data stays where it is, nothing is shown, saved or synced, and only the same owner can sign back in.
+  let plOwnerBlocked = false;
+  // The last local write failed: the app never claims Synced or Saved here until a write succeeds again.
+  let plStorageError = false;
+  // A new app version is waiting to take over while something was open; it reloads once the app is hidden.
+  let plDeferredReload = false;
+
+  function plOwnerTagFor(key) {
+    return isStoreKeyShape(key) ? sha256HexSync(`planner-fit-owner:${key}`).slice(0, 16) : 'unpaired';
+  }
+
+  function plVaultRead(tag) {
+    try {
+      const v = JSON.parse(localStorage.getItem(VAULT_PREFIX + tag) || 'null');
+      return v && v.v === 1 && v.owner === tag && v.items && typeof v.items === 'object' ? v : null;
+    } catch {
+      return null;
+    }
+  }
+
+  function plVaultTags() {
+    const out = [];
+    try {
+      for (let i = 0; i < localStorage.length; i++) {
+        const k = localStorage.key(i) || '';
+        if (k.startsWith(VAULT_PREFIX)) out.push(k.slice(VAULT_PREFIX.length));
+      }
+    } catch {}
+    return out;
+  }
+
+  // Moves the live owner's storage into that owner's vault. Fails closed: the live copy is removed only after the
+  // vault copy is written and read back intact, so the last copy of anything is never discarded. Every owner key
+  // is kept, whatever it holds (drafts, scores, roster, routines, close choices). Returns false when blocked.
+  function plVaultStash(tag) {
+    const keys = plOwnerScopedKeys();
+    const items = {};
+    try {
+      for (const k of keys) {
+        const v = localStorage.getItem(k);
+        if (v !== null) items[k] = v;
+      }
+    } catch {
+      return false;
+    }
+    if (!Object.keys(items).length) return true;
+    const prior = plVaultRead(tag);
+    const merged = { ...(prior ? prior.items : {}), ...items };
+    // The legacy mirror repeats the ledger exactly and is rebuilt from it, so only the ledger needs vault space.
+    const mirrorOnly = merged[LEGACY_LEDGER_KEY] !== undefined && merged[LEGACY_LEDGER_KEY] === merged[STORAGE_KEY];
+    if (mirrorOnly) delete merged[LEGACY_LEDGER_KEY];
+    const payload = JSON.stringify({ v: 1, owner: tag, savedAt: Date.now(), items: merged });
+    try {
+      if (mirrorOnly) localStorage.removeItem(LEGACY_LEDGER_KEY); // a duplicate: the ledger itself stays put
+      localStorage.setItem(VAULT_PREFIX + tag, payload);
+      if (localStorage.getItem(VAULT_PREFIX + tag) !== payload) return false;
+    } catch {
+      return false;
+    }
+    for (const k of keys) {
+      try {
+        localStorage.removeItem(k);
+      } catch {}
+    }
+    return true;
+  }
+
+  function plRemoveKeys(keys) {
+    for (const k of keys) {
+      try {
+        localStorage.removeItem(k);
+      } catch {}
+    }
+  }
+
+  // Writes an owner's vault values into live storage. All or nothing: returns the keys written ([] without a
+  // vault), or null when a write failed, after taking back what it wrote. The vault itself is never removed
+  // here: only once the owner marker is saved too (see plEnsureLiveOwner). `onlyMissing` keeps live values.
+  function plVaultRestoreItems(tag, onlyMissing = false) {
+    const v = plVaultRead(tag);
+    if (!v) return { written: [], complete: true };
+    const allowed = new Set(plOwnerScopedKeys());
+    const written = [];
+    let complete = true;
+    for (const [k, val] of Object.entries(v.items)) {
+      if (!allowed.has(k) || typeof val !== 'string') continue;
+      try {
+        if (onlyMissing && localStorage.getItem(k) !== null) {
+          complete = false;
+          continue;
+        }
+        localStorage.setItem(k, val);
+        written.push(k);
+      } catch {
+        plRemoveKeys(written);
+        return null;
+      }
+    }
+    return { written, complete };
+  }
+
+  // Makes live storage belong to the owner `tag` (default: the current sign-in). Runs before anything reads the
+  // ledger: at start, before a sign-in is committed, after a sign-out and when another tab changes the sign-in.
+  // An install from before owner tags belongs to the sign-in it is used with. Work saved while signed out is
+  // never adopted by a new sign-in. The data and the owner marker move together: a vault is removed only after
+  // its data and the marker are both saved; a failed marker takes the restored data back out of live storage.
+  // Returns { ok:false } when the move is not safe; the last copy of anything always remains.
+  function plEnsureLiveOwner(tag = plFitOwnerTag()) {
+    let live = '';
+    try {
+      live = localStorage.getItem(LIVE_OWNER_KEY) || '';
+    } catch {
+      return { ok: false };
+    }
+    if (!live) {
+      try {
+        localStorage.setItem(LIVE_OWNER_KEY, tag);
+      } catch {}
+      return { ok: true, switched: false };
+    }
+    if (live === tag) {
+      // A sign-out whose marker could not be saved leaves this owner's data in its vault while the marker still
+      // names them. It comes back before anything is read or written, so the next sign-out cannot replace it.
+      if (tag !== 'unpaired' && plVaultRead(tag)) {
+        const res = plVaultRestoreItems(tag, true);
+        if (!res) return { ok: false };
+        if (res.complete) {
+          try {
+            localStorage.removeItem(VAULT_PREFIX + tag);
+          } catch {}
+        }
+        return { ok: true, switched: res.written.length > 0 };
+      }
+      return { ok: true, switched: false };
+    }
+    if (!plVaultStash(live)) return { ok: false };
+    // Live storage is empty now; the previous owner's data is in its vault and the marker still names them.
+    if (tag === 'unpaired') {
+      try {
+        localStorage.setItem(LIVE_OWNER_KEY, 'unpaired');
+      } catch {
+        return { ok: false };
+      }
+      return { ok: true, switched: true };
+    }
+    const res = plVaultRestoreItems(tag, false);
+    if (!res) return { ok: false };
+    try {
+      localStorage.setItem(LIVE_OWNER_KEY, tag);
+    } catch {
+      plRemoveKeys(res.written); // still in the vault: nothing is lost, and nothing is left under the wrong owner
+      return { ok: false };
+    }
+    try {
+      localStorage.removeItem(VAULT_PREFIX + tag);
+    } catch {}
+    return { ok: true, switched: true };
+  }
+
+  // Blocked: nothing private is shown, saved or synced until the same owner signs in or storage frees up.
+  function plBlockOwner() {
+    plOwnerBlocked = true;
+    plResetOwnerMemory();
+    CLOUD_KEY = '';
+    updatePairBannerState();
+    setPlannerGateError(
+      'Planner cannot keep the previous sign-in separate because storage on this device is full or unavailable. Its work is kept as it is. Free up space and reopen Planner, or sign in with the same account.'
+    );
+  }
+
+  // Clears every private value held in memory and on screen, so the next owner starts from storage alone.
+  function plResetOwnerMemory() {
+    plOwnerEpoch += 1;
+    state.reminders = [];
+    state.deletedIds = [];
+    state.dailyScores = {};
+    state.teamRoster = [...DEFAULT_TEAM_ROSTER];
+    state.prayerConfig = { ...DEFAULT_PRAYER_CONFIG };
+    state.notifPrefs = { ...DEFAULT_NOTIF_PREFS };
+    state.learnedRouting = { tokens: {}, updatedAt: 0 };
+    state.notifications = [];
+    state.checkedNotifKeys = [];
+    state.cloudPushDevices = [];
+    state.delegatedCloudMap = {};
+    state.lastBulkTriageUndo = null;
+    state.plFit = null;
+    state.plNextPick = '';
+    state.plLiveNotice = null;
+    state.navNotice = null;
+    state.rtSuggestions = [];
+    state.capturePrev = '';
+    state.updatedAt = 0;
+    state.draft = createEmptyDraft();
+    plJournal = null;
+    plRoutines = null;
+    const inp = document.getElementById('capture-input');
+    if (inp) inp.value = '';
+    if (document.getElementById('sheet-backdrop') && !document.getElementById('sheet-backdrop').hidden) {
+      try {
+        closeActiveSheet({ restoreFocus: false });
+      } catch {}
+    }
+  }
+
+  // The device stops showing alerts for an owner who signed out: the push subscription is retired (the relay can
+  // no longer reach it) and the worker's unread list and pending route are emptied.
+  async function plRetireDeviceDelivery() {
+    try {
+      localStorage.removeItem(PUSH_REG_KEY);
+    } catch {}
+    try {
+      const reg = await navigator.serviceWorker?.getRegistration?.();
+      // Alerts already on screen for that owner are closed, so the next owner never reads their titles.
+      try {
+        for (const n of (await reg?.getNotifications?.()) || []) n.close();
+      } catch {}
+      const sub = await reg?.pushManager?.getSubscription?.();
+      if (sub) await sub.unsubscribe();
+    } catch {}
+    await plClearWorkerInbox();
+    try {
+      navigator.clearAppBadge?.();
+    } catch {}
+  }
+
+  async function plClearWorkerInbox() {
+    try {
+      if (!('caches' in window)) return;
+      const cache = await caches.open(CMD_NAV_CACHE);
+      await cache.put(
+        CMD_UNREAD_NOTIFS_URL,
+        new Response(JSON.stringify({ items: [], updatedAt: new Date().toISOString() }), { headers: { 'Content-Type': 'application/json' } })
+      );
+      await cache.delete(CMD_PENDING_NAV_URL);
+    } catch {}
+  }
+
+  // After the sign-in changed (live storage already moved by plEnsureLiveOwner): everything is read again.
+  function plReloadOwner() {
+    plResetOwnerMemory();
+    plOwnerBlocked = false;
+    loadLocalState();
+    plJournalLoad();
+    plActivityLoad();
+    restoreCaptureDraft();
+    plClearWorkerInbox().then(() => syncNotificationsWithSwCache()).catch(() => {});
+    renderAll();
+  }
+
+  function plDeviceId() {
+    try {
+      let id = localStorage.getItem(DEVICE_ID_KEY) || '';
+      if (!/^dev_[a-z0-9]{6,}$/i.test(id)) {
+        id = `dev_${randomToken(12)}`;
+        localStorage.setItem(DEVICE_ID_KEY, id);
+      }
+      return id;
+    } catch {
+      return 'local';
+    }
+  }
+
+  let plJournal = null; // this owner's PlannerRecovery journal, or null before the first confirmed read
+  let plSyncLastError = '';
+
+  function plJournalLoad() {
+    plJournal = null;
+    if (!window.PlannerRecovery || !isStoreKeyShape(CLOUD_KEY)) return null;
+    try {
+      const saved = JSON.parse(localStorage.getItem(RECOVERY_KEY) || 'null');
+      if (saved && saved.v === 1 && saved.owner === plFitOwnerTag()) {
+        plJournal = window.PlannerRecovery.open(saved, { owner: saved.owner, deviceId: saved.deviceId });
+      }
+    } catch {}
+    if (plJournal) plJournalReconcile();
+    return plJournal;
+  }
+
+  // On start the stored ledger and the journal can disagree when one of the two writes failed. The newer copy of
+  // each plan wins in view, then every local difference is recorded as pending against the confirmed base, so a
+  // change saved offline is uploaded on reconnect (never replaced by the older relay copy) and nothing reads as
+  // Synced until the relay confirms it.
+  function plJournalReconcile() {
+    const R = window.PlannerRecovery;
+    if (!plJournal || !R) return;
+    try {
+      const view = R.current(plJournal);
+      const deleted = new Set(state.deletedIds || []);
+      const byId = new Map(state.reminders.map((r) => [r.id, r]));
+      let changed = false;
+      for (const r of Array.isArray(view.reminders) ? view.reminders : []) {
+        if (!r || !r.id || r.deleted || deleted.has(r.id)) continue;
+        const mine = byId.get(r.id);
+        if (!mine || Number(r.updatedAt || 0) > Number(mine.updatedAt || 0)) {
+          byId.set(r.id, normalizeReminderItem(r));
+          changed = true;
+        }
+      }
+      if (changed) {
+        state.reminders = [...byId.values()].sort((a, b) => Number(b.createdAt || 0) - Number(a.createdAt || 0));
+        syncMergingIncoming = true;
+        try {
+          saveLocalState();
+        } finally {
+          syncMergingIncoming = false;
+        }
+      }
+      plJournal = R.record(plJournal, plLedgerSnapshot(), Date.now());
+      plJournalSave();
+    } catch {}
+  }
+
+  function plJournalSave() {
+    if (!plJournal || plOwnerBlocked) return;
+    try {
+      localStorage.setItem(RECOVERY_KEY, JSON.stringify(plJournal));
+    } catch {
+      plStorageError = true; // pending work would not survive a restart: never claim Saved here or Synced
+    }
+  }
+
+  // What the journal records: plans in their normalized stored form, so a plan sent and echoed back by the relay
+  // compares equal and a lost reply is recognised as delivered.
+  function plLedgerSnapshot() {
+    return {
+      reminders: state.reminders.map((r) => (r && !r.deleted ? normalizeReminderItem(r) : r)),
+      deletedIds: state.deletedIds.slice(-400),
+      dailyScores: state.dailyScores,
+      teamRoster: state.teamRoster,
+      prayerConfig: state.prayerConfig,
+      notifPrefs: state.notifPrefs,
+      learnedRouting: state.learnedRouting || { tokens: {}, updatedAt: 0 },
+      updatedAt: state.updatedAt
+    };
+  }
+
+  // The relay copy is read through the same normalizers as local storage, so the journal compares like with like.
+  function plNormalizeLedger(raw) {
+    const L = raw && typeof raw === 'object' && !Array.isArray(raw) ? raw : {};
+    const out = { ...L };
+    if (Array.isArray(L.reminders)) {
+      out.reminders = L.reminders
+        .filter((r) => r && r.id && !PURGED_DEMO_IDS.includes(r.id) && !PURGED_DEMO_TITLES.has(String(r.title || '').trim().toLowerCase()))
+        .map((r) => (r.deleted ? r : normalizeReminderItem(r)));
+    }
+    if (L.dailyScores && typeof L.dailyScores === 'object' && !Array.isArray(L.dailyScores)) {
+      out.dailyScores = Object.fromEntries(
+        Object.entries(L.dailyScores)
+          .filter(([iso, rec]) => /^\d{4}-\d{2}-\d{2}$/.test(iso) && rec && typeof rec === 'object' && !Array.isArray(rec))
+          .map(([iso, rec]) => [iso, normalizeDayScoreRecord(rec, iso)])
+      );
+    }
+    if (L.prayerConfig && typeof L.prayerConfig === 'object') out.prayerConfig = normalizePrayerConfig(L.prayerConfig);
+    if (L.notifPrefs && typeof L.notifPrefs === 'object') out.notifPrefs = normalizeNotifPrefs(L.notifPrefs);
+    return out;
+  }
+
+  // Records a local change against the confirmed base. Called from every local save.
+  function plJournalRecord() {
+    if (!plJournal || !window.PlannerRecovery) return;
+    try {
+      const next = window.PlannerRecovery.record(plJournal, plLedgerSnapshot(), Date.now());
+      if (next !== plJournal) {
+        plJournal = next;
+        plJournalSave();
+      }
+    } catch {}
+    plRenderSyncStatus();
+  }
+
+  // The local view becomes the journal's view: confirmed base, remote changes and this device's pending edits.
+  function plAdoptJournalView() {
+    if (!plJournal || !window.PlannerRecovery) return;
+    const cur = window.PlannerRecovery.current(plJournal);
+    const del = new Set([...(Array.isArray(cur.deletedIds) ? cur.deletedIds : []), ...PURGED_DEMO_IDS]);
+    const before = JSON.stringify(plLedgerSnapshot());
+    syncMergingIncoming = true;
+    try {
+      state.reminders = (Array.isArray(cur.reminders) ? cur.reminders : [])
+        .filter((r) => r && r.id && !r.deleted && !del.has(r.id))
+        .map((r) => normalizeReminderItem(r))
+        .sort((a, b) => Number(b.createdAt || 0) - Number(a.createdAt || 0));
+      state.deletedIds = [...new Set([...(Array.isArray(cur.deletedIds) ? cur.deletedIds : []), ...state.deletedIds.filter((id) => PURGED_DEMO_IDS.includes(id))])].slice(-400);
+      if (Array.isArray(cur.teamRoster)) state.teamRoster = cur.teamRoster.filter((m) => m && m.id && !del.has(m.id));
+      if (cur.dailyScores && typeof cur.dailyScores === 'object') state.dailyScores = cur.dailyScores;
+      if (cur.prayerConfig) state.prayerConfig = normalizePrayerConfig(cur.prayerConfig);
+      if (cur.notifPrefs) state.notifPrefs = normalizeNotifPrefs(cur.notifPrefs);
+      if (cur.learnedRouting && typeof cur.learnedRouting === 'object') state.learnedRouting = cur.learnedRouting;
+      // Stored only when the view actually changed: a confirmed echo leaves storage exactly as it was.
+      if (JSON.stringify(plLedgerSnapshot()) !== before) saveLocalState();
+    } finally {
+      syncMergingIncoming = false;
+    }
+    requestBackgroundRender();
+  }
+
+  function plJournalFail(ticket, reason) {
+    plSyncLastError = reason;
+    if (plJournal && window.PlannerRecovery) {
+      plJournal = window.PlannerRecovery.fail(plJournal, ticket, reason);
+      plJournalSave();
+    }
+  }
+
+  // Sync activity on this device, newest first. Titles stay with the owner (owner-scoped storage).
+  let plActivity = [];
+  function plActivityLoad() {
+    try {
+      const a = JSON.parse(localStorage.getItem(ACTIVITY_KEY) || '[]');
+      plActivity = Array.isArray(a) ? a.filter((e) => e && e.at && e.text).slice(0, 30) : [];
+    } catch {
+      plActivity = [];
+    }
+  }
+  function plActivityLog(text) {
+    const last = plActivity[0];
+    if (last && last.text === text && Date.now() - last.at < 60000) return;
+    plActivity = [{ at: Date.now(), text }, ...plActivity].slice(0, 30);
+    try {
+      localStorage.setItem(ACTIVITY_KEY, JSON.stringify(plActivity));
+    } catch {}
+  }
+
+  function plFreshness(ts, now = Date.now()) {
+    if (!ts) return '';
+    const s = Math.max(0, Math.round((now - ts) / 1000));
+    if (s < 60) return 'just now';
+    if (s < 3600) return `${Math.round(s / 60)} min ago`;
+    const iso = epochToIsoLocal(ts);
+    return iso === todayIso() ? `at ${plClock(ts)}` : `${plShortDate(iso)} ${plClock(ts)}`;
+  }
+
+  // One status for the whole app: Saved here, Syncing, Synced or Needs review, with freshness and the reason.
+  function plSyncStatus() {
+    if (isHeadlessQuarantine() || !isStoreKeyShape(CLOUD_KEY)) return { kind: 'none' };
+    const R = window.PlannerRecovery;
+    const offline = navigator.onLine === false;
+    if (plStorageError) return { kind: 'not-saved', offline, syncedAt: Number(plJournal?.syncedAt || 0), error: 'storage', review: 0, pending: true };
+    if (!plJournal || !R) return { kind: syncInFlight ? 'syncing' : 'saved-here', offline, syncedAt: 0, error: plSyncLastError, review: 0, pending: true };
+    return {
+      kind: R.status(plJournal),
+      offline,
+      syncedAt: Number(plJournal.syncedAt || 0),
+      error: plJournal.error || '',
+      review: plJournal.review.length,
+      pending: Boolean(plJournal.pending || plJournal.sent)
+    };
+  }
+
+  function plSyncDetail(s) {
+    const last = s.syncedAt ? `Last sync ${plFreshness(s.syncedAt)}` : 'Not uploaded yet';
+    if (s.kind === 'not-saved') return `The latest change could not be saved on this device (storage is full or unavailable). Keep Planner open, free up space, then make the change again. ${last}.`;
+    if (s.kind === 'needs-review') return `${s.review} change${s.review === 1 ? '' : 's'} made here and on another device. Choose which version to keep. ${last}.`;
+    if (s.kind === 'syncing') return `Sending your changes. ${last}.`;
+    if (s.kind === 'synced') return `Everything here is on the relay. ${last}.`;
+    const why = s.offline
+      ? 'You are offline. Changes stay on this device and upload when you reconnect.'
+      : s.error === 'auth'
+        ? 'Sign in again to upload changes saved on this device.'
+        : s.error
+          ? "The last upload failed or was not confirmed. Changes are kept here. Tap Retry."
+          : 'Changes are kept on this device until the relay confirms them.';
+    return `${why} ${last}.`;
+  }
+
+  function plRenderSyncStatus() {
+    const s = plSyncStatus();
+    const btn = document.getElementById('btn-sync-now');
+    const lbl = document.getElementById('sync-label');
+    const dot = document.getElementById('sync-dot');
+    if (btn) {
+      if (s.kind === 'none') {
+        btn.hidden = true;
+        btn.removeAttribute('data-sync-state');
+      } else {
+        const text = { 'not-saved': 'Not saved', 'needs-review': 'Needs review', syncing: 'Syncing', synced: 'Synced', 'saved-here': 'Saved here' }[s.kind] || 'Saved here';
+        const tone = { 'not-saved': 'fail', 'needs-review': 'fail', syncing: 'saving', synced: 'ok', 'saved-here': 'warn' }[s.kind];
+        btn.hidden = false;
+        btn.setAttribute('data-sync-state', s.kind);
+        btn.setAttribute(
+          'aria-label',
+          `${text}. ${plSyncDetail(s)} ${s.kind === 'needs-review' ? 'Tap to compare versions.' : 'Tap to sync now.'}`
+        );
+        btn.title = plSyncDetail(s);
+        if (lbl) lbl.textContent = text;
+        if (dot) dot.className = `sync-dot ${tone}`;
+      }
+    }
+    const line = document.getElementById('pl-sync-status');
+    if (line) {
+      const html = plSyncLineHtml(s);
+      if (!html) line.hidden = true;
+      else {
+        line.hidden = false;
+        line.innerHTML = html;
+        line.setAttribute('data-sync-status', s.kind);
+      }
+    }
+  }
+
+  // The Planning line appears only when something needs attention: saved here, failed or needing review.
+  function plSyncLineHtml(s) {
+    if (!s || s.kind === 'none' || s.kind === 'synced' || s.kind === 'syncing') return '';
+    const btn =
+      s.kind === 'needs-review'
+        ? '<button type="button" class="pl-link-btn" data-act="recovery-open">Compare versions</button>'
+        : s.offline
+          ? ''
+          : '<button type="button" class="pl-link-btn" data-act="sync-retry">Retry</button>';
+    const k = s.kind === 'needs-review' ? 'Needs review' : s.kind === 'not-saved' ? 'Not saved' : 'Saved here';
+    return `<span class="pl-sync-k">${k}</span><span class="pl-sync-why">${esc(plSyncDetail(s))}</span>${s.kind === 'not-saved' ? '' : btn}`;
+  }
+
+  function plReviewValueHtml(kind, value) {
+    if (value === null || value === undefined) return '<p class="pl-quiet">Deleted</p>';
+    if (kind === 'reminders') {
+      const when = itemIsoDate(value);
+      return `
+        <p class="rv-title">${esc(value.title || 'Untitled plan')}</p>
+        <p class="rv-meta tabular">${esc([when ? plDayWord(when) : 'Someday', value.completed ? 'Done' : '', value.assigneeName ? `@${value.assigneeName}` : ''].filter(Boolean).join(' · '))}</p>
+        ${value.notes ? `<p class="rv-notes">${esc(String(value.notes).slice(0, 160))}</p>` : ''}
+        <p class="rv-meta tabular">Changed ${esc(plFreshness(Number(value.updatedAt || 0)) || 'earlier')}</p>
+      `;
+    }
+    if (kind === 'teamRoster') return `<p class="rv-title">${esc(value.name || 'Team member')}</p><p class="rv-meta">${esc(value.role || '')}</p>`;
+    return `<p class="rv-meta">${esc(kind === 'dailyScores' ? 'Score choices' : kind === 'prayerConfig' ? 'Prayer settings' : kind === 'notifPrefs' ? 'Alert preferences' : 'Settings')} changed ${esc(plFreshness(Number(value.updatedAt || 0)) || 'earlier')}</p>`;
+  }
+
+  // Sync details: what needs review (both versions side by side, an explicit choice each), freshness, the
+  // reason for a failure with a targeted retry, isolated work from an earlier sign-in, and recent activity.
+  function plOpenRecoverySheet() {
+    const s = plSyncStatus();
+    const review = plJournal ? plJournal.review : [];
+    const reasonText = { 'both-edited': 'Changed here and on another device', 'remote-deleted': 'Deleted on another device, changed here', 'local-deleted': 'Deleted here, changed on another device' };
+    const items = review
+      .map(
+        (r) => `
+        <section class="rv-item" data-review-key="${esc(r.key)}">
+          <h3 class="rv-h">${esc(reasonText[r.reason] || 'Changed in two places')}</h3>
+          <div class="rv-grid">
+            <div class="rv-side"><h4>This device</h4>${plReviewValueHtml(r.kind, r.local)}</div>
+            <div class="rv-side"><h4>Other device</h4>${plReviewValueHtml(r.kind, r.remote)}</div>
+          </div>
+          <div class="rv-acts" role="group" aria-label="Choose a version">
+            ${r.local !== null && r.remote !== null ? `<button type="button" class="pl-btn primary" data-act="recovery-resolve" data-key="${esc(r.key)}" data-choice="local">Keep this device's version</button>` : ''}
+            ${r.local === null ? `<button type="button" class="pl-btn secondary" data-act="recovery-resolve" data-key="${esc(r.key)}" data-choice="local">Keep it deleted</button>` : ''}
+            <button type="button" class="pl-btn secondary" data-act="recovery-resolve" data-key="${esc(r.key)}" data-choice="remote">${r.remote === null ? 'Accept the deletion' : 'Keep the other version'}</button>
+            ${r.remote === null && r.kind === 'reminders' && r.local ? `<button type="button" class="pl-btn secondary" data-act="recovery-resolve" data-key="${esc(r.key)}" data-choice="copy">Keep a copy as a new plan</button>` : ''}
+          </div>
+        </section>`
+      )
+      .join('');
+    const others = plVaultTags().filter((t) => t !== plFitOwnerTag() && t !== 'unpaired').length;
+    const body = `
+      <p class="pl-sheet-p" role="status">${esc(plSyncDetail(s))}</p>
+      ${items || ''}
+      ${
+        s.kind === 'saved-here' && !s.offline
+          ? '<div class="pl-foot-row"><button type="button" class="pl-btn primary" data-act="sync-retry">Retry now</button></div>'
+          : ''
+      }
+      ${
+        others
+          ? '<p class="pl-quiet">Work saved on this device under an earlier sign-in is kept separately. It is not shown or uploaded, and it returns when that sign-in is restored.</p>'
+          : ''
+      }
+      ${plActivityHtml()}
+    `;
+    plOpenSheet('recovery', review.length ? 'Review changes' : 'Sync', body, { sub: esc(s.syncedAt ? `Last sync ${plFreshness(s.syncedAt)}` : 'Not uploaded yet') });
+  }
+
+  function plActivityHtml() {
+    const routine = (plRoutinesState()?.activity || []).map((e) => ({ at: e.at, text: plRoutineActivityText(e) }));
+    const all = [...plActivity, ...routine].sort((a, b) => b.at - a.at).slice(0, 12);
+    if (!all.length) return '<section class="pl-sec rt-activity"><h3 class="rt-h">Activity</h3><p class="pl-quiet">Nothing yet.</p></section>';
+    return `
+      <section class="pl-sec rt-activity" aria-labelledby="rt-act-h">
+        <h3 class="rt-h" id="rt-act-h">Activity</h3>
+        <ul class="rt-act-list">${all.map((e) => `<li><span class="tabular">${esc(plFreshness(e.at))}</span> ${esc(e.text)}</li>`).join('')}</ul>
+      </section>`;
+  }
+
+  function plResolveReview(key, choice) {
+    if (!plJournal || !window.PlannerRecovery) return;
+    const item = plJournal.review.find((r) => r.key === key);
+    if (!item) return;
+    const newId = choice === 'copy' ? `rem_${Date.now()}_${Math.random().toString(36).slice(2, 6)}` : undefined;
+    const next = window.PlannerRecovery.resolve(plJournal, key, choice, Date.now(), newId);
+    if (next === plJournal) {
+      showToast('Wait for the current upload to finish, then choose again.');
+      return;
+    }
+    plJournal = next;
+    plJournalSave();
+    plAdoptJournalView();
+    const title = item.local?.title || item.remote?.title || 'a plan';
+    plActivityLog(choice === 'local' ? `Kept this device's version of “${title}”` : choice === 'copy' ? `Kept a copy of “${title}”` : `Kept the other version of “${title}”`);
+    plRenderSyncStatus();
+    if (plJournal.review.length) plOpenRecoverySheet();
+    else {
+      closeActiveSheet({ restoreFocus: false });
+      showToast('Choice saved. Uploading now.');
+    }
+    syncAll().catch(() => {});
+  }
+
   let syncInFlight = false;
   let syncPending = false;
   let pendingDelegatedItem = null;
@@ -6032,18 +6698,18 @@
       return;
     }
     if (navigator.onLine === false) {
-      setSyncPill('offline');
+      plRenderSyncStatus();
       return;
     }
     const genAtStart = syncWriteGen;
-    if (genAtStart !== syncAckGen) setSyncPill('saving');
     let syncedOk = false;
 
-    // 1. Try Local Bridge if reachable
-    if (!state.bridgeOrigin) {
+    // 1. The local PC bridge is used only when this device is not signed in to the relay. Signed in, the relay
+    //    is the owner-scoped record, and a bridge (with no owner of its own) never receives or merges this ledger.
+    if (!state.bridgeOrigin && !isStoreKeyShape(CLOUD_KEY)) {
       await probeBridge();
     }
-    if (state.bridgeOrigin) {
+    if (state.bridgeOrigin && !isStoreKeyShape(CLOUD_KEY)) {
       try {
         const res = await fetch(`${state.bridgeOrigin}/api/personal-ledger`, {
           method: 'POST',
@@ -6085,28 +6751,67 @@
       if (syncBtn) syncBtn.hidden = true;
       return;
     }
+    const R = window.PlannerRecovery;
+    // A reply that arrives after the sign-in changed belongs to the earlier owner and is never applied.
+    if (plOwnerBlocked) return;
+    const keyAtStart = CLOUD_KEY;
+    const ownerAtStart = plFitOwnerTag();
+    const epochAtStart = plOwnerEpoch;
+    const stale = () => CLOUD_KEY !== keyAtStart || plOwnerEpoch !== epochAtStart || plFitOwnerTag() !== ownerAtStart;
+    let tx = null;
     try {
+      plRenderSyncStatus();
       const getRes = await fetch(CLOUD_URL, {
         method: 'POST',
         headers: { 'Content-Type': 'text/plain;charset=UTF-8' },
-        body: JSON.stringify({ key: CLOUD_KEY, op: 'get_control' })
+        body: JSON.stringify({ key: keyAtStart, op: 'get_control' })
       });
+      if (stale()) return;
       if (!getRes.ok && getRes.status === 401) {
+        plJournalFail(null, 'auth');
         await maybeHandlePlannerHttp401(getRes);
+        return;
       }
+      if (!getRes.ok) plJournalFail(null, 'network');
       if (getRes.ok) {
         const store = await getRes.json();
+        if (stale()) return;
         const docs = store?.docs || store || {};
-        syncMergingIncoming = true;
-        try {
-          if (docs.personal_ledger) {
+        // Read before write: the relay's ledger is compared with the last confirmed base and this device's
+        // pending changes. The first confirmed read on this device takes the relay copy as the base; anything
+        // only here, or newer here, becomes pending and uploads once.
+        if (R) {
+          const remote = plNormalizeLedger(docs.personal_ledger || {});
+          if (!plJournal) {
+            plJournal = R.open(null, { owner: ownerAtStart, deviceId: plDeviceId(), base: remote });
+            syncMergingIncoming = true;
+            try {
+              mergeIncomingLedger(remote, false);
+            } finally {
+              syncMergingIncoming = false;
+            }
+            plJournal = R.record(plJournal, plLedgerSnapshot(), Date.now());
+          } else {
+            const reviewBefore = plJournal.review.length;
+            plJournal = R.incoming(plJournal, remote, Date.now(), ownerAtStart);
+            if (plJournal.review.length > reviewBefore) {
+              plActivityLog(`${plJournal.review.length - reviewBefore} change${plJournal.review.length - reviewBefore === 1 ? '' : 's'} need review: edited here and on another device`);
+            }
+            plAdoptJournalView();
+          }
+          plJournalSave();
+          plSyncLastError = '';
+        } else if (docs.personal_ledger) {
+          syncMergingIncoming = true;
+          try {
             mergeIncomingLedger(docs.personal_ledger, false);
+          } finally {
+            syncMergingIncoming = false;
           }
-          if (docs.delegated_tasks && typeof docs.delegated_tasks === 'object') {
-            mergeDelegatedCloudStatus(docs.delegated_tasks);
-          }
-        } finally {
-          syncMergingIncoming = false;
+        }
+        // Staff reports are local changes to this owner's plans: recorded, so the ledger carries them.
+        if (docs.delegated_tasks && typeof docs.delegated_tasks === 'object') {
+          mergeDelegatedCloudStatus(docs.delegated_tasks);
         }
         const migMetaAtStart = getPlannerMigrationMeta();
         const oldDevToRetire =
@@ -6130,7 +6835,9 @@
 
         // Arm exact-second serverless Web Push notifications FIRST so armedPrayers/armedTimers in push_registry are fresh & pruned
         await scheduleUpcomingPrayerCloudPushes(docs).catch(() => {});
+        if (stale()) return;
         await scheduleAllActiveTaskCloudPushes(docs).catch(() => {});
+        if (stale()) return;
         seedUncheckedDueNotifications();
 
         // Ensure local browser Web Push subscription is registered AND retire any old origin device id from push_registry
@@ -6163,6 +6870,7 @@
             return true;
           });
           const slots = await buildPlannerPushSlots(localSub, 5);
+          if (stale()) return;
           const devEntry = {
             ...prevEntry,
             id: computeCmdDeviceId(localSub.endpoint),
@@ -6198,6 +6906,7 @@
         const nextDelMap = { ...(docs.delegated_tasks || {}) };
         const nowSec = Math.floor(Date.now() / 1000);
         const ownerPushTargets = await buildOwnerPushTargets(nowSec + 7 * 86400);
+        if (stale()) return;
         // Only links the owner actually handed off are published. A plan that was unassigned, reassigned
         // (its old token cleared) or deleted drops its previous link; valid existing links are kept.
         for (const delId of state.deletedIds || []) delete nextDelMap[delId];
@@ -6234,36 +6943,51 @@
           };
         }
 
-        const patchPayload = {
-          personal_ledger: {
-            reminders: state.reminders,
-            deletedIds: state.deletedIds.slice(-300),
-            dailyScores: state.dailyScores,
-            teamRoster: state.teamRoster,
-            prayerConfig: state.prayerConfig,
-            notifPrefs: state.notifPrefs,
-            learnedRouting: state.learnedRouting || { tokens: {}, updatedAt: 0 },
-            updatedAt: state.updatedAt
-          },
-          delegated_tasks: nextDelMap
-        };
+        if (stale()) return;
+        // One durable operation: persisted before it is sent, carrying only what changed against the base.
+        // An unconfirmed earlier attempt is retried under the same operation ID after the next read.
+        const patchPayload = { delegated_tasks: nextDelMap };
+        if (R && plJournal) {
+          tx = R.begin(plJournal, Date.now());
+          plJournal = tx.journal;
+          plJournalSave();
+          if (tx.ledger) {
+            patchPayload.personal_ledger = tx.ledger;
+            plAdoptJournalView(); // begin can move a stamp forward so the relay accepts the newer edit
+          }
+        } else {
+          patchPayload.personal_ledger = plLedgerSnapshot();
+        }
         if (nextPushRegistry) {
           patchPayload.push_registry = nextPushRegistry;
         }
+        plRenderSyncStatus();
 
-        const patchRes = await fetch(CLOUD_URL, {
-          method: 'POST',
-          headers: { 'Content-Type': 'text/plain;charset=UTF-8' },
-          body: JSON.stringify({
-            key: CLOUD_KEY,
-            op: 'patch',
-            ackOnly: true,
-            patch: patchPayload
-          })
-        });
-
+        let patchRes;
+        try {
+          patchRes = await fetch(CLOUD_URL, {
+            method: 'POST',
+            headers: { 'Content-Type': 'text/plain;charset=UTF-8' },
+            body: JSON.stringify({
+              key: keyAtStart,
+              op: 'patch',
+              ackOnly: true,
+              patch: patchPayload
+            })
+          });
+        } catch (err) {
+          // The relay may have stored it and lost the reply: kept as unconfirmed and settled by the next read.
+          if (!stale() && tx && tx.ticket) {
+            plJournalFail(tx.ticket, navigator.onLine === false ? 'offline' : 'network');
+            plActivityLog(`Upload not confirmed (${navigator.onLine === false ? 'offline' : 'connection lost'}). Kept on this device.`);
+          }
+          throw err;
+        }
+        if (stale()) return;
         if (patchRes && patchRes.status === 401) {
+          if (tx && tx.ticket) plJournalFail(tx.ticket, 'auth');
           await maybeHandlePlannerHttp401(patchRes);
+          return;
         }
         if (patchRes && patchRes.ok) {
           if (retiredOldDeviceNow) {
@@ -6273,17 +6997,31 @@
               updateMigrationBannerState();
             }
           }
+          if (R && plJournal && tx && tx.ticket) {
+            const sent = (tx.ledger?.reminders || []).length + (tx.ledger?.deletedIds || []).length;
+            plJournal = R.ack(plJournal, tx.ticket, Date.now());
+            plJournalSave();
+            plAdoptJournalView();
+            if (sent) plActivityLog(`Synced ${sent} change${sent === 1 ? '' : 's'}`);
+          }
+          plSyncLastError = '';
           syncedOk = true;
           syncAckGen = Math.max(syncAckGen, genAtStart);
-          setSyncPill('ok');
           requestBackgroundRender();
+        } else if (tx && tx.ticket) {
+          plJournalFail(tx.ticket, 'network');
+          plActivityLog('Upload failed. Kept on this device.');
         }
       }
-    } catch {}
-
-    if (!syncedOk && !navigator.webdriver) {
-      setSyncPill(navigator.onLine === false ? 'offline' : 'failed');
+    } catch {
+      if (!stale()) {
+        const reason = navigator.onLine === false ? 'offline' : 'network';
+        if (plJournal && !plJournal.active) plJournalFail(null, plJournal.error || reason);
+        else if (!plSyncLastError) plSyncLastError = reason;
+      }
     }
+    if (syncedOk) plSyncLastError = '';
+    plRenderSyncStatus();
   }
 
   /* ============================================================================
@@ -8756,6 +9494,7 @@
     let main = plFitDoneHtml() + (kind === 'overdue' ? overdue + ready : ready + overdue) + plDeadlinesCardHtml(model, snap);
     main += focusCard;
     main += plFitCardHtml(model, snap);
+    main += plRoutineCardsHtml(); // prepared by an opted-in routine; nothing moves until reviewed and applied
     if (!focusCard) main += plNextCardHtml(model, snap, { asRow: Boolean(nextItem && skipIds.has(nextItem.id)) });
     const b = model.buckets;
     const earlierLeads = todayEmpty || kind === 'earlier';
@@ -8768,6 +9507,7 @@
     if (todayEmpty && earlierN === 0) main += plEmptyDayHtml(iso, model) + plPeriodsHtml(iso, model, { skipIds });
     else if (!todayEmpty) main += plPeriodsHtml(iso, model, { skipIds });
     main += plDoneTodayHtml(model);
+    main += plRoutinesEntryHtml();
     if (!aside) return main + plComingUpHtml(model);
     return `
       <div class="pl-day-main">${main}</div>
@@ -9058,6 +9798,10 @@
             <button type="button" class="pl-date-btn" data-act="open-date-picker" aria-haspopup="dialog"><span class="pl-date-text">${esc(title)}</span><span class="pl-date-chev" aria-hidden="true">${plIcon('chevron')}</span><span class="sr-only">, choose a date</span></button>
           </h1>
           <div class="pl-load" id="plan-load">${load}</div>
+          ${(() => {
+            const line = plSyncLineHtml(plSyncStatus());
+            return `<p class="pl-sync-status" id="pl-sync-status" data-sync-status="${esc(plSyncStatus().kind)}"${line ? '' : ' hidden'}>${line}</p>`;
+          })()}
         </div>
         <div class="pl-head-actions">
           ${back}${undo}
@@ -10091,8 +10835,10 @@
     if (!item) return;
     plRecordUndo([item], 'Move');
     const beforeSnap = { title: item.title, category: item.category, buId: item.buId, assigneeName: item.assigneeName, daySlot: item.daySlot };
+    const fromIso = itemIsoDate(item);
     plMoveItem(item, mv.date === 'someday' ? '' : mv.date, mv.date === 'someday' ? '' : mv.slot);
     recordRoutingCorrection(beforeSnap, item);
+    if (mv.date !== 'someday') plRoutineDeferred(item, fromIso, mv.date); // an explicit deferral for the park routine
     closeActiveSheet({ restoreFocus: false });
     const where = mv.date === 'someday' ? 'Someday' : `${plDayWord(mv.date)}, ${PL_SLOT_NAMES[mv.slot].toLowerCase()}`;
     plAfterMoves([item], `Moved to ${where}`, item.id);
@@ -11081,6 +11827,7 @@
         </div>
         <button type="button" class="pl-btn ghost sm" data-act="tk-open-done">Done history${plIcon('right', 'sm')}</button>
       </div>
+      ${plNavNoticeHtml()}
       <div class="tk-tools">
         <div class="pl-search">
           ${plIcon('search')}
@@ -12038,8 +12785,535 @@
   }
 
   // Wave 3 actions (Tasks, Delegation, sharing). Returns true when handled.
+  /* ============================================================================
+     WAVE 6: OPT-IN ROUTINES, PRIVATE SHARED DRAFTS, EXACT NOTIFICATION ROUTES AND INSTALL OFFER
+     Routines are off until tested and turned on. They run only while Planner is open (on open, on return and
+     at the evening close), prepare a suggestion inside Planner and never move, send, complete, verify or delete
+     anything, and never notify. Shared text and old ?ingest links open a private draft that is saved only when
+     the owner adds it.
+     ============================================================================ */
+  const RT_IDS = ['fajr', 'promises', 'park'];
+  const RT_COPY = {
+    fajr: {
+      name: 'Morning draft after Fajr',
+      example: 'Review a 45 min draft. Fixed plans stay put.'
+    },
+    promises: {
+      name: 'Unresolved promises at close',
+      example: 'At Evening close, lists shared assignments still waiting, including reports that need your review.'
+    },
+    park: {
+      name: 'Park a series after two deferrals',
+      example: 'After you put off the same repeating plan two times, asks whether to park the series. Dates stay as they are.'
+    }
+  };
+  const RT_QUIET = [null, ['22:00', '07:00'], ['21:00', '06:00']];
+  let plRoutines = null;
+
+  function plRoutinesState() {
+    const A = window.PlannerAutomation;
+    if (!A) return null;
+    const owner = plFitOwnerTag();
+    if (!plRoutines || plRoutines.owner !== owner) {
+      let saved = null;
+      try {
+        saved = JSON.parse(localStorage.getItem(ROUTINES_KEY) || 'null');
+      } catch {}
+      plRoutines = A.open(saved, owner);
+    }
+    return plRoutines;
+  }
+
+  function plRoutinesSave(next) {
+    if (!next || plOwnerBlocked) return;
+    plRoutines = next;
+    try {
+      localStorage.setItem(ROUTINES_KEY, JSON.stringify(next));
+    } catch {
+      plStorageError = true;
+    }
+  }
+
+  function plRoutineCtx(event) {
+    const model = plModel(Date.now());
+    let fajrAt = NaN;
+    try {
+      fajrAt = computeShiaPrayerTimesForDate(model.tIso).fajr.epochMs;
+    } catch {}
+    return { event, model, fajrAt, fit: plFitOptions(45, {}, model) };
+  }
+
+  function plRoutineActivityText(e) {
+    const name = RT_COPY[e.rule]?.name || 'Routine';
+    const n = Number(e.count || 0);
+    const words = {
+      enabled: 'turned on',
+      disabled: 'turned off',
+      paused: 'paused',
+      resumed: 'resumed',
+      updated: 'settings changed',
+      deleted: 'deleted',
+      suppressed: 'hidden until later',
+      prepared: `prepared a suggestion (${n} plan${n === 1 ? '' : 's'})`,
+      deferred: `counted a deferral (${n} of 2)`
+    };
+    return `${name}: ${words[e.action] || e.action}`;
+  }
+
+  // Evaluates enabled routines for this owner. Suggestions are shown in Planner only; fresh ones are announced once.
+  function plRunRoutines(event) {
+    const A = window.PlannerAutomation;
+    if (!A || plOwnerBlocked || !isStoreKeyShape(CLOUD_KEY)) return [];
+    const s = plRoutinesState();
+    if (!s || !Object.values(s.rules || {}).some((r) => r && r.enabled)) {
+      state.rtSuggestions = [];
+      return [];
+    }
+    let res;
+    try {
+      res = A.evaluate(s, plRoutineCtx(event));
+    } catch {
+      return [];
+    }
+    if (res.state !== s) plRoutinesSave(res.state);
+    const evaluated = event === 'close' ? ['promises'] : ['fajr', 'park'];
+    // A suggestion with nothing in it (no plan fits) is not shown or announced.
+    const useful = res.suggestions.filter((x) => Array.isArray(x.ids) && x.ids.length);
+    state.rtSuggestions = [...(state.rtSuggestions || []).filter((x) => !evaluated.includes(x.rule)), ...useful];
+    const fresh = useful.filter((x) => x.fresh);
+    if (fresh.length) plAnnounce(`Routine suggestion: ${fresh.map(plRoutineSuggestionText).join(' ')}`);
+    return useful;
+  }
+
+  function plRoutineSuggestionText(x) {
+    const n = x.ids.length;
+    if (x.rule === 'fajr') return `A ${x.allowance || 45} min draft is ready from ${n} earlier plan${n === 1 ? '' : 's'}. Nothing moves until you apply it.`;
+    if (x.rule === 'promises') return `${n} shared assignment${n === 1 ? '' : 's'} still open.`;
+    const first = state.reminders.find((r) => r.id === x.ids[0]);
+    return `“${first ? first.title : 'A repeating plan'}” was put off twice. Park the series?`;
+  }
+
+  // Day cards for prepared suggestions. Review opens the usual preview; Not today hides it for the rest of the day.
+  function plRoutineCardsHtml() {
+    const list = (state.rtSuggestions || []).filter((x) => x.rule !== 'promises' && !(x.rule === 'fajr' && state.plFit));
+    return list
+      .map(
+        (x) => `
+        <section class="rt-suggest" data-rule="${esc(x.rule)}" aria-label="${esc(RT_COPY[x.rule]?.name || 'Routine')}">
+          <p class="rt-suggest-k">Routine · ${esc(RT_COPY[x.rule]?.name || '')}</p>
+          <p class="rt-suggest-t">${esc(plRoutineSuggestionText(x))}</p>
+          <div class="rt-suggest-acts">
+            <button type="button" class="pl-btn primary sm" data-act="routine-review" data-key="${esc(x.key)}">${x.rule === 'fajr' ? 'Review draft' : 'Review'}</button>
+            <button type="button" class="pl-btn ghost sm" data-act="routine-dismiss" data-key="${esc(x.key)}">Not today</button>
+          </div>
+        </section>`
+      )
+      .join('');
+  }
+
+  // The visible, restrained entry: one quiet row at the end of Today.
+  function plRoutinesEntryHtml() {
+    const s = plRoutinesState();
+    if (!s) return '';
+    const rules = s.rules || {};
+    const on = RT_IDS.filter((id) => rules[id]?.enabled && !rules[id].paused).length;
+    const paused = RT_IDS.filter((id) => rules[id]?.enabled && rules[id].paused).length;
+    const sum = on ? `${on} on` : paused ? `${paused} paused` : 'Off';
+    return `
+      <div class="pl-routines-row">
+        <button type="button" class="pl-link-btn pl-routines-btn" data-act="routines" aria-haspopup="dialog">${plIcon('clock', 'sm')}<span>Routines</span><span class="pl-routines-sum">${esc(sum)}</span></button>
+        ${plInstallOfferHtml()}
+      </div>`;
+  }
+
+  function plRoutineCardHtml(id, s) {
+    const A = window.PlannerAutomation;
+    const p = A.preview(id, null, s) || {};
+    const rule = s.rules[id];
+    const enabled = Boolean(rule?.enabled);
+    const paused = Boolean(rule?.paused);
+    const status = !enabled ? 'Off' : paused ? 'Paused' : 'On';
+    const quiet = rule?.quiet;
+    const tested = Boolean(state.rtTested && state.rtTested[id]);
+    const sample = state.rtSample && state.rtSample[id];
+    let when = p.trigger || '';
+    if (id === 'fajr') {
+      try {
+        when += ` (Fajr ${computeShiaPrayerTimesForDate(todayIso()).fajr.time24} today)`;
+      } catch {}
+    }
+    const qIdx = RT_QUIET.findIndex((q) => JSON.stringify(q) === JSON.stringify(quiet || null));
+    return `
+      <section class="rt-card" data-rule="${id}" aria-labelledby="rt-h-${id}">
+        <div class="rt-head"><h3 class="rt-name" id="rt-h-${id}">${esc(RT_COPY[id].name)}</h3><span class="rt-status is-${status.toLowerCase()}">${status}</span></div>
+        <dl class="pl-evidence rt-facts">
+          <div><dt>When</dt><dd>${esc(when)}</dd></div>
+          <div><dt>Looks at</dt><dd>${esc(p.scope || '')}</dd></div>
+          <div><dt>Example</dt><dd>${esc(RT_COPY[id].example)}</dd></div>
+          <div><dt>Quiet hours</dt><dd class="tabular">${quiet ? `${esc(quiet[0])}–${esc(quiet[1])}` : 'None'}</dd></div>
+          <div><dt>Last run</dt><dd>${p.lastRun ? esc(plFreshness(p.lastRun)) : 'Never run'}</dd></div>
+        </dl>
+        ${sample ? `<p class="rt-sample" role="status">${esc(sample)}</p>` : ''}
+        <div class="rt-acts">
+          <button type="button" class="pl-btn secondary sm" data-act="routine-test" data-rule="${id}">Test on today's plans</button>
+          ${
+            !enabled
+              ? `<button type="button" class="pl-btn primary sm" data-act="routine-enable" data-rule="${id}"${tested ? '' : ` disabled aria-describedby="rt-need-test-${id}"`}>Turn on</button>${tested ? '' : `<span class="rt-hint" id="rt-need-test-${id}">Test it first</span>`}`
+              : paused
+                ? `<button type="button" class="pl-btn primary sm" data-act="routine-resume" data-rule="${id}">Resume</button>`
+                : `<button type="button" class="pl-btn secondary sm" data-act="routine-pause" data-rule="${id}">Pause</button>`
+          }
+          <button type="button" class="pl-btn ghost sm" data-act="routine-quiet" data-rule="${id}" aria-label="Quiet hours for ${esc(RT_COPY[id].name)}: ${quiet ? `${esc(quiet[0])} to ${esc(quiet[1])}` : 'none'}. Change">Quiet hours: ${qIdx > 0 ? `${esc(quiet[0])}–${esc(quiet[1])}` : 'none'}</button>
+          ${rule ? `<button type="button" class="pl-btn ghost sm" data-act="routine-delete" data-rule="${id}">Delete</button>` : ''}
+        </div>
+      </section>`;
+  }
+
+  function plOpenRoutinesSheet(focusSel = '') {
+    const s = plRoutinesState();
+    if (!s) {
+      showToast('Routines are not available in this version.');
+      return;
+    }
+    const body = `
+      <p class="pl-sheet-p">Routines suggest changes while Planner is open on this device. You choose what to apply.</p>
+      ${RT_IDS.map((id) => plRoutineCardHtml(id, s)).join('')}
+      ${plActivityHtml()}
+    `;
+    plOpenSheet('routines', 'Routines', body, { sub: 'Test each one on today’s plans before turning it on', focus: focusSel || '[data-act="routine-test"]' });
+  }
+
+  function plTestRoutine(id) {
+    const A = window.PlannerAutomation;
+    const s = plRoutinesState();
+    if (!A || !s) return;
+    const ctx = plRoutineCtx(id === 'promises' ? 'close' : 'open');
+    // A test shows what the routine would prepare today, as if it ran after Fajr. It saves nothing.
+    if (id === 'fajr') ctx.fajrAt = Math.min(Number.isFinite(ctx.fajrAt) ? ctx.fajrAt : ctx.model.now, ctx.model.now);
+    let sug = null;
+    try {
+      sug = (A.preview(id, ctx, s)?.suggestions || []).find((x) => x.ids && x.ids.length) || null;
+    } catch {}
+    const titles = (ids) => ids.map((x) => state.reminders.find((r) => r.id === x)?.title).filter(Boolean).slice(0, 3).join(', ');
+    let text;
+    if (id === 'fajr') {
+      text = sug
+        ? `Sample preview on today's plans: a ${sug.allowance || 45} min draft with ${sug.ids.length} plan${sug.ids.length === 1 ? '' : 's'}: ${titles(sug.ids)}. Nothing changed.`
+        : "Sample preview on today's plans: no flexible earlier plan fits a 45 min draft today, so no draft would be prepared. Nothing changed.";
+    } else if (id === 'promises') {
+      text = sug
+        ? `Sample preview at today's close: ${sug.ids.length} promise${sug.ids.length === 1 ? '' : 's'} still open: ${titles(sug.ids)}. Nothing changed.`
+        : "Sample preview at today's close: no shared assignment is waiting. Nothing changed.";
+    } else {
+      text = sug
+        ? `Sample preview: would ask whether to park “${titles(sug.ids)}”. Nothing changed.`
+        : 'Sample preview: no repeating plan has been put off twice yet, so nothing would be asked today. Nothing changed.';
+    }
+    state.rtTested = { ...(state.rtTested || {}), [id]: true };
+    state.rtSample = { ...(state.rtSample || {}), [id]: text };
+    plOpenRoutinesSheet(`[data-act="routine-enable"][data-rule="${id}"], [data-act="routine-pause"][data-rule="${id}"], [data-act="routine-resume"][data-rule="${id}"]`);
+    plAnnounce(text);
+  }
+
+  function plConfigureRoutine(id, change, focusAct) {
+    const A = window.PlannerAutomation;
+    const s = plRoutinesState();
+    if (!A || !s || plOwnerBlocked) return;
+    plRoutinesSave(A.configure(s, id, change, Date.now()));
+    plRunRoutines('resume');
+    plOpenRoutinesSheet(focusAct ? `[data-act="${focusAct}"][data-rule="${id}"]` : '');
+    renderPlanningView();
+  }
+
+  // A deferral the owner made explicitly (a move to a later day) counts towards the park routine.
+  function plRoutineDeferred(item, fromIso, toIso) {
+    const A = window.PlannerAutomation;
+    const s = plRoutinesState();
+    if (!A || !s || !item || !fromIso || !toIso || toIso <= fromIso) return;
+    const next = A.defer(s, item, `move:${item.id}:${fromIso}:${toIso}:${Date.now()}`, Date.now());
+    if (next !== s) plRoutinesSave(next);
+  }
+
+  /* ---------- Private shared drafts ---------- */
+  function plReadShareFragment() {
+    const m = String(location.hash || '').match(/(?:^#|&)planner-share=([^&]*)/);
+    if (!m) return '';
+    try {
+      return decodeURIComponent(m[1]).slice(0, 1500);
+    } catch {
+      return '';
+    }
+  }
+
+  // Shared text becomes the capture draft on this device only: not saved as a plan, not synced, not uploaded.
+  // An earlier unsaved draft is kept and can be brought back. Focus stays in the draft for editing.
+  function plOpenSharedDraft(text) {
+    const inp = document.getElementById('capture-input');
+    const clean = String(text || '').slice(0, 1500);
+    if (!inp || !clean.trim()) return;
+    let prior = '';
+    try {
+      prior = (inp.value || localStorage.getItem(CAPTURE_DRAFT_KEY) || '').trim();
+    } catch {}
+    if (prior && prior !== clean.trim()) {
+      state.capturePrev = prior;
+      try {
+        localStorage.setItem(CAPTURE_PREV_KEY, prior.slice(0, 1500));
+      } catch {}
+    }
+    inp.value = clean;
+    state.draft.text = clean;
+    persistCaptureDraft(clean);
+    inp.dispatchEvent(new Event('input', { bubbles: true }));
+    plRenderShareNote(true);
+    setTimeout(() => {
+      try {
+        inp.focus({ preventScroll: true });
+        inp.setSelectionRange(inp.value.length, inp.value.length);
+      } catch {}
+    }, 0);
+  }
+
+  function plRenderShareNote(show) {
+    let note = document.getElementById('capture-share-note');
+    if (!show) {
+      note?.remove();
+      return;
+    }
+    if (!note) {
+      const anchor = document.getElementById('capture-input-shell')?.closest('form') || document.getElementById('capture-input-shell');
+      if (!anchor) return;
+      note = document.createElement('p');
+      note.id = 'capture-share-note';
+      note.className = 'capture-share-note';
+      anchor.insertAdjacentElement('afterend', note);
+    }
+    let prev = state.capturePrev || '';
+    if (!prev) {
+      try {
+        prev = localStorage.getItem(CAPTURE_PREV_KEY) || '';
+      } catch {}
+    }
+    note.innerHTML = `<span>Shared text is a private draft on this device. Nothing is saved or sent until you add it.</span>${prev ? '<button type="button" class="pl-link-btn" data-act="capture-prev-restore">Use your earlier draft instead</button>' : ''}`;
+  }
+
+  /* ---------- Notification routes ---------- */
+  let plLastNav = { sig: '', at: 0 };
+  // Lands on the exact plan (its details open), or explains why it cannot and shows a usable task list.
+  function plNavToTask(taskId) {
+    const id = String(taskId || '');
+    if (!id) return 'none';
+    const r = state.reminders.find((x) => x.id === id);
+    state.activeTab = 'tasks';
+    if (!r || r.deleted) {
+      state.navNotice = { kind: 'missing', at: Date.now() };
+      renderAll();
+      plAnnounce('That plan was not found on this device.');
+      return 'missing';
+    }
+    if (r.completed) {
+      state.navNotice = { kind: 'done', title: r.title, doneAt: Number(r.completedAt || r.updatedAt || 0), at: Date.now() };
+      renderAll();
+      plAnnounce(`${r.title} is already done.`);
+      return 'done';
+    }
+    state.navNotice = null;
+    renderAll();
+    openTaskWorkbenchSheet(id);
+    return 'open';
+  }
+
+  function plNavNoticeHtml() {
+    const n = state.navNotice;
+    if (!n || Date.now() - Number(n.at || 0) > 10 * 60000) return '';
+    const text =
+      n.kind === 'done'
+        ? `“${n.title}” is already done${n.doneAt ? ` (finished ${plFreshness(n.doneAt)})` : ''}. Your open plans are below, and it is listed under Done.`
+        : 'That plan was not found on this device. It may have been deleted or belong to another sign-in. Your open plans are below.';
+    return `
+      <div class="pl-live tk-nav-notice" id="tk-nav-notice" role="status">
+        ${plIcon('alert')}
+        <span class="pl-live-text">${esc(text)}</span>
+        <button type="button" class="pl-icon-btn" data-act="nav-notice-dismiss" aria-label="Dismiss">${plIcon('x')}</button>
+      </div>`;
+  }
+
+  // One tap can arrive both as a message and as a stored route: the same route within a few seconds opens once.
+  function plNavOnce(sig) {
+    const now = Date.now();
+    if (plLastNav.sig === sig && now - plLastNav.at < 5000) return false;
+    plLastNav = { sig, at: now };
+    return true;
+  }
+
+  /* ---------- Install offer ---------- */
+  const OPEN_DAYS_KEY = 'theo_cmd_open_days_v1';
+  const INSTALL_DISMISS_KEY = 'theo_cmd_install_dismissed_v1';
+  function plNoteOpenDay() {
+    try {
+      const days = JSON.parse(localStorage.getItem(OPEN_DAYS_KEY) || '[]');
+      const list = Array.isArray(days) ? days.filter((d) => /^\d{4}-\d{2}-\d{2}$/.test(d)) : [];
+      if (!list.includes(todayIso())) localStorage.setItem(OPEN_DAYS_KEY, JSON.stringify([...list, todayIso()].slice(-5)));
+    } catch {}
+  }
+
+  // Offered after use on three different days, only where installing is possible: the browser's own prompt,
+  // or Safari on iPhone and iPad (Add to Home Screen). Never inside the installed app.
+  function plInstallOfferKind() {
+    if (isStandalone()) return '';
+    try {
+      const days = JSON.parse(localStorage.getItem(OPEN_DAYS_KEY) || '[]');
+      if (!Array.isArray(days) || days.length < 3) return '';
+      if (Number(localStorage.getItem(INSTALL_DISMISS_KEY) || 0) > Date.now()) return '';
+    } catch {
+      return '';
+    }
+    if (window.plannerInstallPrompt) return 'prompt';
+    const ua = navigator.userAgent || '';
+    if (/iPhone|iPad|iPod/.test(ua) && /Safari/.test(ua) && !/CriOS|FxiOS|EdgiOS/.test(ua)) return 'ios';
+    return '';
+  }
+
+  function plInstallOfferHtml() {
+    if (!plInstallOfferKind()) return '';
+    return `<span class="pl-install"><button type="button" class="pl-link-btn" data-act="install-app">Install Planner</button><button type="button" class="pl-icon-btn" data-act="install-dismiss" aria-label="Not now">${plIcon('x')}</button></span>`;
+  }
+
+  async function plInstallApp() {
+    const p = window.plannerInstallPrompt;
+    if (p && typeof p.prompt === 'function') {
+      try {
+        await p.prompt();
+        const choice = await p.userChoice;
+        if (choice && choice.outcome === 'accepted') window.plannerInstallPrompt = null;
+      } catch {}
+      renderPlanningView();
+      return;
+    }
+    plOpenSheet(
+      'install',
+      'Install Planner',
+      '<p class="pl-sheet-p">In Safari, tap Share, then Add to Home Screen. Planner then opens on its own, keeps working offline and can show alerts once you enable them.</p><div class="pl-foot-row"><button type="button" class="pl-btn secondary" data-act="sheet-cancel">Close</button></div>'
+    );
+  }
+
+  function w6HandleAct(act, btn) {
+    const rule = btn.getAttribute('data-rule') || '';
+    const key = btn.getAttribute('data-key') || '';
+    switch (act) {
+      case 'sync-retry':
+        syncAll().catch(() => {});
+        return true;
+      case 'recovery-open':
+        plOpenRecoverySheet();
+        return true;
+      case 'recovery-resolve':
+        plResolveReview(key, btn.getAttribute('data-choice') || '');
+        return true;
+      case 'routines':
+        plOpenRoutinesSheet();
+        return true;
+      case 'routine-test':
+        if (RT_IDS.includes(rule)) plTestRoutine(rule);
+        return true;
+      case 'routine-enable':
+        if (!RT_IDS.includes(rule)) return true;
+        if (!(state.rtTested && state.rtTested[rule])) {
+          showToast('Test it on today’s plans first.');
+          return true;
+        }
+        plConfigureRoutine(rule, { enabled: true, paused: false }, 'routine-pause');
+        return true;
+      case 'routine-pause':
+        if (RT_IDS.includes(rule)) plConfigureRoutine(rule, { paused: true }, 'routine-resume');
+        return true;
+      case 'routine-resume':
+        if (RT_IDS.includes(rule)) plConfigureRoutine(rule, { paused: false }, 'routine-pause');
+        return true;
+      case 'routine-quiet': {
+        if (!RT_IDS.includes(rule)) return true;
+        const cur = plRoutinesState()?.rules?.[rule]?.quiet || null;
+        const i = RT_QUIET.findIndex((q) => JSON.stringify(q) === JSON.stringify(cur));
+        plConfigureRoutine(rule, { quiet: RT_QUIET[(i + 1) % RT_QUIET.length] }, 'routine-quiet');
+        return true;
+      }
+      case 'routine-delete': {
+        const A = window.PlannerAutomation;
+        const s = plRoutinesState();
+        if (!A || !s || !RT_IDS.includes(rule)) return true;
+        plRoutinesSave(A.remove(s, rule, Date.now()));
+        state.rtSuggestions = (state.rtSuggestions || []).filter((x) => x.rule !== rule);
+        if (state.rtTested) delete state.rtTested[rule];
+        plOpenRoutinesSheet();
+        renderPlanningView();
+        showToast(`${RT_COPY[rule].name} deleted. It is off until you set it up again.`);
+        return true;
+      }
+      case 'routine-review': {
+        const x = (state.rtSuggestions || []).find((s2) => s2.key === key);
+        if (!x) return true;
+        if (x.rule === 'fajr') {
+          plFitPropose(x.allowance || 45);
+          renderPlanningView();
+          const card = document.getElementById('pl-fit');
+          card?.scrollIntoView({ block: 'nearest', behavior: plReducedMotion() ? 'auto' : 'smooth' });
+          card?.querySelector('[data-act="fit-apply"], [data-act="fit-cancel"]')?.focus({ preventScroll: true });
+        } else if (x.ids[0]) {
+          openTaskWorkbenchSheet(x.ids[0]);
+        }
+        return true;
+      }
+      case 'routine-dismiss': {
+        const A = window.PlannerAutomation;
+        const s = plRoutinesState();
+        if (!A || !s) return true;
+        const end = new Date();
+        end.setHours(23, 59, 59, 999);
+        plRoutinesSave(A.suppress(s, key, end.getTime(), Date.now()));
+        state.rtSuggestions = (state.rtSuggestions || []).filter((s2) => s2.key !== key);
+        renderPlanningView();
+        document.querySelector('#planning-head [data-act="open-date-picker"]')?.focus({ preventScroll: true });
+        return true;
+      }
+      case 'nav-notice-dismiss':
+        state.navNotice = null;
+        renderTasksView();
+        return true;
+      case 'capture-prev-restore': {
+        let prev = state.capturePrev || '';
+        try {
+          prev = prev || localStorage.getItem(CAPTURE_PREV_KEY) || '';
+          localStorage.removeItem(CAPTURE_PREV_KEY);
+        } catch {}
+        state.capturePrev = '';
+        const inp = document.getElementById('capture-input');
+        if (inp && prev) {
+          inp.value = prev;
+          state.draft.text = prev;
+          persistCaptureDraft(prev);
+          inp.dispatchEvent(new Event('input', { bubbles: true }));
+          inp.focus({ preventScroll: true });
+        }
+        plRenderShareNote(false);
+        return true;
+      }
+      case 'install-app':
+        plInstallApp();
+        return true;
+      case 'install-dismiss':
+        try {
+          localStorage.setItem(INSTALL_DISMISS_KEY, String(Date.now() + 30 * 86400000));
+        } catch {}
+        renderPlanningView();
+        return true;
+      default:
+        return false;
+    }
+  }
+
   function w3HandleAct(act, btn) {
     const id = btn.getAttribute('data-id') || '';
+    if (w6HandleAct(act, btn)) return true;
     switch (act) {
       case 'tk-open-filters':
         tkOpenFilterSheet();
@@ -14849,6 +16123,17 @@
           ? `<p class="ec-focus">${plIcon('clock', 'sm')}<span>${focusNow.running ? 'In focus' : 'Paused'}: ${esc(focusNow.item.title)}, ${esc(plDur(Math.round(focusNow.ms / 60000)))} so far. Closing the day does not complete it.</span></p>`
           : ''
       }
+      ${(() => {
+        // Opted-in "unresolved promises" routine: a list only, each one still decided by the owner.
+        const x = (state.rtSuggestions || []).find((s2) => s2.rule === 'promises');
+        const rows = x ? x.ids.map((id) => state.reminders.find((r) => r.id === id)).filter(Boolean) : [];
+        return rows.length
+          ? `<section class="ec-promises" aria-label="Promises still open"><p class="rt-suggest-k">Routine · Unresolved promises</p><ul>${rows
+              .slice(0, 6)
+              .map((r) => `<li><button type="button" class="pl-link-btn" data-act="open-workbench" data-id="${esc(r.id)}">${esc(r.title)}</button> <span class="tabular">@${esc(r.assigneeName || '')} · ${esc(dlStage(r).label)}</span></li>`)
+              .join('')}</ul></section>`
+          : '';
+      })()}
 
       <section class="ec-sec ec-score" aria-labelledby="ec-score-h">
         <div class="pl-sec-head"><h3 id="ec-score-h">Score</h3><span class="pl-sec-count tabular">${sc.total}%${recorded ? '' : ' <span class="sc-start">starting value</span>'}</span></div>
@@ -14914,6 +16199,7 @@
 
   function openEveningCloseSheet() {
     plCloseMenu(false);
+    plRunRoutines('close');
     state.openClusterSheetId = '';
     state.openTaskWorkbenchId = '';
     state.openSheetKind = 'evening_close';
@@ -15763,7 +17049,8 @@
     'snooze-1d', 'snooze-3d', 'release-now', 'set-day-slot', 'set-horizon', 'toggle-focus-outcome', 'undo-bulk-triage',
     'dl-share', 'dl-nudge', 'person-digest', 'whatsapp', 'alarm-done', 'alarm-snooze', 'alarm-drop',
     'fit-time', 'fit-custom-go', 'fit-apply', 'fit-swap', 'fit-undo', 'fit-set-est', 'fit-cancel',
-    'focus-start', 'focus-resume', 'focus-pause', 'focus-done', 'focus-apply', 'focus-shorten', 'focus-keep', 'focus-switch', 'focus-extend'
+    'focus-start', 'focus-resume', 'focus-pause', 'focus-done', 'focus-apply', 'focus-shorten', 'focus-keep', 'focus-switch', 'focus-extend',
+    'recovery-resolve', 'routine-enable', 'routine-delete', 'routine-review', 'sync-retry'
   ]);
   let lastGuardedTap = null;
   function installTapGuard() {
@@ -15816,8 +17103,12 @@
     });
 
     // Sync, Push, Theme buttons
+    // The status pill: a targeted retry, or the review of changes that need an explicit choice.
     document.getElementById('btn-sync-now')?.addEventListener('click', () => {
-      showToast('Syncing');
+      if (plSyncStatus().kind === 'needs-review') {
+        plOpenRecoverySheet();
+        return;
+      }
       syncAll().catch(() => {});
     });
 
@@ -18433,7 +19724,10 @@
   function applyCommandNotificationNav(raw) {
     const data = raw && typeof raw.data === 'object' ? raw.data : raw;
     if (!data || typeof data !== 'object') return false;
+    if (plOwnerBlocked || !isStoreKeyShape(CLOUD_KEY)) return false;
     const checkedTag = String(raw?.checkedTag || data.checkedTag || data.tag || data.id || '').trim();
+    // The worker both posts the route and stores it for a cold start: one tap opens once.
+    if (!plNavOnce(`${data.tab || ''}|${data.taskId || ''}|${checkedTag}|${data.openPrayer ? 1 : 0}|${data.openEveningClose ? 1 : 0}`)) return true;
     const shouldOpenEveningClose = Boolean(
       data.openEveningClose || checkedTag.startsWith('cmd-evening-')
     );
@@ -18457,37 +19751,45 @@
     } else if (checkedTag) {
       markNotificationsChecked((n) => n && (n.tag === checkedTag || n.id === checkedTag));
     }
-    renderAll();
+    if (data.taskId && !shouldOpenEveningClose) {
+      // The exact plan opens, or the reason it cannot (done or not found) is shown above the task list.
+      if (!document.getElementById('sheet-backdrop')?.hidden) closeActiveSheet({ restoreFocus: false });
+      plNavToTask(String(data.taskId));
+    } else {
+      renderAll();
+    }
     if (shouldOpenEveningClose) {
       openEveningCloseSheet();
-    }
-    if (data.taskId) {
-      setTimeout(() => {
-        const el = document.querySelector(`[data-row-id="${CSS.escape(String(data.taskId))}"]`);
-        if (el && typeof el.scrollIntoView === 'function') {
-          el.scrollIntoView({ behavior: 'smooth', block: 'center' });
-        }
-      }, 60);
     }
     syncAll().catch(() => {});
     return true;
   }
 
-  async function consumePendingCommandNav() {
-    try {
-      if ('caches' in window) {
-        const cache = await caches.open(CMD_NAV_CACHE);
-        const res = await cache.match(CMD_PENDING_NAV_URL);
-        if (res) {
-          await cache.delete(CMD_PENDING_NAV_URL);
-          const pending = await res.json().catch(() => null);
-          if (pending && Date.now() - Number(pending.ts || 0) < 10 * 60 * 1000) {
-            return applyCommandNotificationNav(pending);
+  // One reader at a time: concurrent wake-ups (start, focus, return) never apply the same stored route twice.
+  let pendingNavRead = null;
+  function consumePendingCommandNav() {
+    if (pendingNavRead) return pendingNavRead;
+    const ownerEp = plOwnerEpoch;
+    pendingNavRead = (async () => {
+      try {
+        if ('caches' in window) {
+          const cache = await caches.open(CMD_NAV_CACHE);
+          const res = await cache.match(CMD_PENDING_NAV_URL);
+          if (res) {
+            await cache.delete(CMD_PENDING_NAV_URL);
+            const pending = await res.json().catch(() => null);
+            if (ownerEp !== plOwnerEpoch) return false;
+            if (pending && Date.now() - Number(pending.ts || 0) < 10 * 60 * 1000) {
+              return applyCommandNotificationNav(pending);
+            }
           }
         }
-      }
-    } catch {}
-    return false;
+      } catch {}
+      return false;
+    })().finally(() => {
+      pendingNavRead = null;
+    });
+    return pendingNavRead;
   }
 
   async function init() {
@@ -18499,10 +19801,23 @@
     if ('serviceWorker' in navigator && location.protocol.startsWith('http')) {
       let refreshingSw = false;
       const hadController = Boolean(navigator.serviceWorker.controller);
-      navigator.serviceWorker.addEventListener('controllerchange', () => {
-        if (!hadController || refreshingSw) return;
+      // A new app version takes over once. The reload waits while something is open or being typed (a sheet,
+      // a form field), so no unsaved detail edit is lost; it happens when the app is hidden or idle again.
+      const reloadForNewVersion = () => {
+        if (refreshingSw) return;
+        if (isFormControlFocused() || (state.openSheetKind && !document.getElementById('sheet-backdrop')?.hidden)) {
+          plDeferredReload = true;
+          return;
+        }
         refreshingSw = true;
         location.reload();
+      };
+      navigator.serviceWorker.addEventListener('controllerchange', () => {
+        if (!hadController) return;
+        reloadForNewVersion();
+      });
+      document.addEventListener('visibilitychange', () => {
+        if (plDeferredReload && document.visibilityState === 'hidden') reloadForNewVersion();
       });
       navigator.serviceWorker.addEventListener('message', (e) => {
         if (!e.data) return;
@@ -18558,9 +19873,25 @@
     }
 
     const launchAuthCode = consumePlannerAuthLaunchCode(false);
-    loadLocalState();
+    // Live storage belongs to this sign-in before anything is read. If it cannot be made so safely, nothing
+    // private is read, shown, saved or synced (the previous owner's data stays as it is).
+    if (plEnsureLiveOwner().ok) {
+      loadLocalState();
+      plJournalLoad();
+      plActivityLoad();
+    } else {
+      plBlockOwner();
+    }
+    plNoteOpenDay();
     if (migRes) {
       const applyRes = migRes.ok ? applyPlannerHashMigration(migRes) : migRes;
+      if (applyRes.ok) {
+        // The imported ledger and key arrive together: live storage now belongs to that sign-in.
+        try {
+          localStorage.setItem(LIVE_OWNER_KEY, plFitOwnerTag());
+        } catch {}
+        plJournalLoad();
+      }
       if (!applyRes.ok) {
         showToast(
           applyRes.reason === 'key-mismatch'
@@ -18596,6 +19927,11 @@
       .filter(Boolean)
       .join(' ')
       .slice(0, 1500);
+    // Shared text (the share target's private fragment) and old ?ingest/?text/?share_* links open a private,
+    // editable draft. Nothing is saved, synced or uploaded until the owner adds it.
+    const captureParam = params.get('capture') === '1';
+    const sharedFragment = plReadShareFragment();
+    const sharedText = plOwnerBlocked || !isStoreKeyShape(CLOUD_KEY) ? '' : sharedFragment || pendingIngestText;
 
     if (prayerParam === '1') {
       state.activeTab = 'prayers';
@@ -18606,7 +19942,7 @@
       markNotificationsChecked(
         (n) => n && (n.openEveningClose || String(n.tag || '').startsWith('cmd-evening-'))
       );
-    } else if (pendingIngestText) {
+    } else if (sharedText || pendingIngestText || captureParam) {
       state.activeTab = 'planning';
     } else if (initTab) {
       state.activeTab = normalizeCommandTab(initTab);
@@ -18617,9 +19953,15 @@
       state.expandedRowId = navTaskId;
       markNotificationsChecked((n) => n && n.taskId === navTaskId);
     }
-    if (initTab || closeParam || navTaskId || prayerParam || ingestParam || shareTitle || shareUrl) {
+    // The address bar keeps no shared text, route or shortcut flag once read.
+    if (initTab || closeParam || navTaskId || prayerParam || ingestParam || shareTitle || shareUrl || captureParam || sharedFragment) {
       try {
-        history.replaceState(null, '', window.location.pathname + (window.location.hash || ''));
+        const keepHash = String(window.location.hash || '')
+          .replace(/^#/, '')
+          .split('&')
+          .filter((part) => part && !/^planner-share=/.test(part))
+          .join('&');
+        history.replaceState(null, '', window.location.pathname + (keepHash ? `#${keepHash}` : ''));
       } catch {}
     }
 
@@ -18631,6 +19973,12 @@
       }
     });
     window.addEventListener('storage', (e) => {
+      // Signed in or out in another tab: start again from storage, so this tab never shows or syncs the
+      // previous owner's data under the new sign-in.
+      if (e.key === PAIR_STORE_KEY || e.key === LIVE_OWNER_KEY) {
+        location.reload();
+        return;
+      }
       if (e.key === STORAGE_KEY || e.key === LEGACY_LEDGER_KEY || e.key === NOTIF_INBOX_KEY) {
         loadLocalState();
         requestBackgroundRender();
@@ -18655,6 +20003,9 @@
       }
       if (document.visibilityState === 'visible') {
         if (!isFormControlFocused()) loadLocalState();
+        // Returning to the app recomputes opted-in routines (a prior "Not today" still holds).
+        plRunRoutines('resume');
+        plRenderSyncStatus();
         syncNotificationsWithSwCache().finally(() => {
           consumePendingCommandNav().finally(() => {
             seedUncheckedDueNotifications();
@@ -18676,15 +20027,20 @@
     updatePairBannerState();
     updateMigrationBannerState();
     bindOwnerEvents();
-    if (!pendingIngestText) restoreCaptureDraft();
-    if (pendingIngestText) {
-      state.draft.text = pendingIngestText;
-      await addTaskFromDraft(false);
-    } else {
-      renderAll();
-      if (closeParam === '1') {
-        openEveningCloseSheet();
-      }
+    if (!sharedText) restoreCaptureDraft();
+    plRunRoutines('open');
+    renderAll();
+    plRenderSyncStatus();
+    if (sharedText) {
+      plOpenSharedDraft(sharedText);
+    } else if (captureParam) {
+      // The Capture shortcut lands in the text field, keeping any unsaved draft.
+      setTimeout(() => document.getElementById('capture-input')?.focus({ preventScroll: true }), 0);
+    }
+    if (closeParam === '1') {
+      openEveningCloseSheet();
+    } else if (navTaskId && !sharedText) {
+      plNavToTask(navTaskId);
     }
 
     await syncNotificationsWithSwCache();
