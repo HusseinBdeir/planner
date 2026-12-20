@@ -35,6 +35,12 @@ const fullDay = () => [
   work(), plan('ten', 10), plan('five', 5), plan('outline', 15, { title: 'Outline Monday call' }),
   plan('high', 100, { priority: 'p2' }), plan('pin', 30, { isFocusOutcome: true }), fixed(), tomorrow(225)
 ];
+// Same totals with real time-of-day constraints. At 11:15 the morning is
+// nearly over, so the 100-minute high priority plan belongs in the evening.
+function slottedDay() {
+  const slots = { high: 'evening', pin: 'afternoon', ten: 'afternoon', five: 'afternoon' };
+  return fullDay().map(r => ({ ...r, daySlot: slots[r.id] || r.daySlot }));
+}
 const schedule = {
   budget: 240, original: 230, projected: 255, excess: 15, moved: ['outline'],
   fixed: ['high', 'pin', 'call', 'booked'], destination: TOMORROW, available: 15,
@@ -60,4 +66,4 @@ const protectedFields = {
   snoozed: { snoozedUntil: NOW + 60 * MIN }, future: { planDate: MONDAY, horizon: 'week' }
 };
 
-module.exports = { TODAY, TOMORROW, MONDAY, NOW, MIN, clock, plan, interruption, fullDay, schedule, conflicts, protectedFields };
+module.exports = { TODAY, TOMORROW, MONDAY, NOW, MIN, clock, plan, interruption, fullDay, slottedDay, schedule, conflicts, protectedFields };
