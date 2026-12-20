@@ -373,6 +373,7 @@
     const hadKey = isStoreKeyShape(CLOUD_KEY);
     try {
       localStorage.removeItem(PAIR_STORE_KEY);
+      localStorage.removeItem('theo_cmd_fit_receipt_v1'); // an apply receipt belongs to the signed-in owner only
     } catch {}
     CLOUD_KEY = '';
     updatePairBannerState();
@@ -1263,9 +1264,13 @@
       daySlot = rem.category === 'family' || rem.category === 'want_to_do' ? 'evening' : 'morning';
     }
     const rawEst = Number(rem.estMin || 0);
-    const estMin = Number.isFinite(rawEst) && rawEst > 0 ? Math.max(5, Math.min(240, Math.round(rawEst))) : 20;
+    const hasEst = Number.isFinite(rawEst) && rawEst > 0;
+    const estMin = hasEst ? Math.max(5, Math.min(240, Math.round(rawEst))) : 20;
+    // A defaulted 20 is marked unknown so planning asks for a length instead of relying on it.
+    const estSource = rem.estSource || (hasEst ? undefined : 'unknown');
     return {
       ...rem,
+      ...(estSource ? { estSource } : {}),
       completed,
       status: completed ? 'done' : 'open',
       priority,
@@ -2511,6 +2516,7 @@
     const estOv = overrides.estMinOverride ?? state.draft.estMinOverride;
     if (estOv && Number(estOv) > 0) {
       item.estMin = Number(estOv);
+      item.estSource = 'user';
     }
 
     const whenOv = overrides.whenOverride ?? state.draft.whenOverride ?? '';
@@ -5342,6 +5348,7 @@
       planDate,
       daySlot,
       estMin,
+      estSource: planned.estSource === 'user' ? 'user' : 'inferred', // parsed or default lengths are labelled estimates
       isFocusOutcome: priority === 'p1',
       hasAlarm: Boolean(planned.hasAlarm),
       notes,
@@ -7254,7 +7261,24 @@
     `;
   }
 
-  function plEarlierCardHtml(model, variant) {
+  // Repeated occurrences with an explicit seriesId show once, with their count. Equal titles alone never group.
+  function plGroupSeries(list) {
+    const groups = new Map();
+    const out = [];
+    for (const r of list) {
+      const key = String(r.seriesId || '').trim();
+      if (key && groups.has(key)) {
+        groups.get(key).items.push(r);
+        continue;
+      }
+      const g = { r, items: [r], key };
+      if (key) groups.set(key, g);
+      out.push(g);
+    }
+    return out;
+  }
+
+  function plEarlierCardHtml(model, variant, snap = null) {
     const list = model.buckets.earlier;
     const n = list.length;
     if (!n) return '';
@@ -7268,32 +7292,37 @@
         </div>
       `;
     }
+    // The allowance chooser draws from Earlier, so it lives here. One filled action: 30 min when it shows.
+    const chooser = plFitChooserHtml(model, snap);
+    const choosing = chooser.includes('data-act="fit-time"') || Boolean(state.plFit);
     if (variant === 'compact') {
       return `
         <div class="pl-earlier is-compact" id="pl-earlier">
           <div class="pl-earlier-copy"><strong class="tabular">${label}</strong><span>since ${esc(plDayMonth(oldest))}</span></div>
           <div class="pl-earlier-acts">
             <button type="button" class="pl-btn ghost sm" data-act="defer-earlier">Leave for later</button>
-            <button type="button" class="pl-btn primary sm" data-act="open-earlier-review" aria-label="Review ${label}">Review ${n}</button>
+            <button type="button" class="pl-btn ${choosing ? 'secondary' : 'primary'} sm" data-act="open-earlier-review" aria-label="Review ${label}">Review ${n}</button>
           </div>
+          ${chooser}
         </div>
       `;
     }
     const mins = list.reduce((s, r) => s + Number(r.estMin || 20), 0);
-    const peek = plEarlierSorted(list).slice(0, 3);
+    const peek = plGroupSeries(plEarlierSorted(list)).slice(0, 3);
     return `
       <section class="pl-earlier is-rich" id="pl-earlier" aria-labelledby="pl-earlier-h">
         <h2 class="pl-earlier-title tabular" id="pl-earlier-h">${label}</h2>
         <div class="pl-earlier-acts">
-          <button type="button" class="pl-btn primary" data-act="open-earlier-review">Review ${n} plan${n === 1 ? '' : 's'}</button>
+          <button type="button" class="pl-btn ${choosing ? 'secondary' : 'primary'}" data-act="open-earlier-review">Review ${n} plan${n === 1 ? '' : 's'}</button>
           <button type="button" class="pl-btn ghost" data-act="defer-earlier">Leave for later</button>
         </div>
+        ${chooser}
         <p class="pl-earlier-note">Choose what belongs today. Nothing moves until you confirm.</p>
         <ul class="pl-earlier-peek" aria-label="Most urgent earlier plans">
           ${peek
             .map(
-              (r) =>
-                `<li><span class="pl-peek-title">${esc(r.title)}</span><span class="pl-peek-meta tabular">${esc(plUnitLabel(r))} · ${esc(plShortDate(itemIsoDate(r)))}</span></li>`
+              ({ r, items }) =>
+                `<li><span class="pl-peek-title">${esc(r.title)}${items.length > 1 ? ` <span class="pl-peek-n tabular">· ${items.length} occurrences</span>` : ''}</span><span class="pl-peek-meta tabular">${esc(plUnitLabel(r))} · ${esc(plShortDate(itemIsoDate(r)))}</span></li>`
             )
             .join('')}
         </ul>
@@ -7549,6 +7578,491 @@
     `;
   }
 
+  /* ---------- Wave 3: fit earlier work into a chosen allowance (js/planning/proposal.js) ---------- */
+  // Deterministic and local: no model calls. Only flexible Earlier plans move, as one reviewed change set.
+  const FIT_RECEIPT_KEY = 'theo_cmd_fit_receipt_v1'; // this device only, tagged to the paired owner, never synced
+  const PLAN_PREFS_KEY = 'theo_cmd_plan_prefs_v1'; // working hours and prayer buffers, this device only
+  const FIT_DEFER_KEY = 'theo_cmd_fit_defer_v1'; // session only: urgent work deferred for this planning
+  const FIT_BUFFERS = [0, 5, 10, 15, 20, 30];
+  const FIT_LENGTHS = [10, 15, 20, 30, 45, 60];
+  let fitOwnerCache = { key: null, tag: '' };
+
+  function plFitOwnerTag() {
+    const key = String(CLOUD_KEY || '');
+    if (fitOwnerCache.key !== key) fitOwnerCache = { key, tag: key ? sha256HexSync(`planner-fit-owner:${key}`).slice(0, 16) : 'unpaired' };
+    return fitOwnerCache.tag;
+  }
+
+  function plFitReceipt() {
+    try {
+      const rec = JSON.parse(localStorage.getItem(FIT_RECEIPT_KEY) || 'null');
+      if (!rec || rec.v !== 1 || !Array.isArray(rec.receipt)) return null;
+      // A receipt from another owner or another day is never offered: it is removed on sight.
+      if (rec.owner !== plFitOwnerTag() || rec.tIso !== todayIso()) {
+        localStorage.removeItem(FIT_RECEIPT_KEY);
+        return null;
+      }
+      return rec;
+    } catch {
+      return null;
+    }
+  }
+
+  function plFitClearReceipt() {
+    try {
+      localStorage.removeItem(FIT_RECEIPT_KEY);
+    } catch {}
+  }
+
+  function plPlanPrefs() {
+    let raw = {};
+    try {
+      raw = JSON.parse(localStorage.getItem(PLAN_PREFS_KEY) || '{}') || {};
+    } catch {}
+    const hhmm = (v) => (/^([01]\d|2[0-3]):[0-5]\d$/.test(String(v || '')) ? String(v) : '');
+    const buf = (v) => (FIT_BUFFERS.includes(Number(v)) ? Number(v) : 0);
+    const workStart = hhmm(raw.workStart);
+    const workEnd = hhmm(raw.workEnd);
+    return { workStart: workStart && workEnd ? workStart : '', workEnd: workStart && workEnd ? workEnd : '', bufBefore: buf(raw.bufBefore), bufAfter: buf(raw.bufAfter) };
+  }
+
+  function plFitDeferValid(model, urgentIds) {
+    let d = state.plFitDefer;
+    if (d === undefined) {
+      try {
+        d = JSON.parse(sessionStorage.getItem(FIT_DEFER_KEY) || 'null');
+      } catch {
+        d = null;
+      }
+      state.plFitDefer = d;
+    }
+    // New urgent work or another owner cancels a deferral; deferring never edits a record.
+    return Boolean(d && d.owner === plFitOwnerTag() && d.tIso === model.tIso && urgentIds.every((id) => d.ids.includes(id)));
+  }
+
+  function plFitSetDefer(value) {
+    state.plFitDefer = value;
+    try {
+      if (value) sessionStorage.setItem(FIT_DEFER_KEY, JSON.stringify(value));
+      else sessionStorage.removeItem(FIT_DEFER_KEY);
+    } catch {}
+  }
+
+  // Urgent decisions that come before optional planning: ready verifications, overdue reminders, missed deadlines.
+  function plFitUrgentIds(model, snap) {
+    const ids = new Set();
+    if (snap) for (const r of [...snap.ready, ...snap.overdue]) ids.add(r.id);
+    else for (const r of plOverdueSet(model, null)) ids.add(r.id);
+    for (const r of model.active) if (Number(r.deadlineAt || 0) > 0 && Number(r.deadlineAt) <= model.now) ids.add(r.id);
+    return [...ids].sort();
+  }
+
+  function plFitOptions(allowance, fit = {}) {
+    const model = plModel();
+    const tIso = model.tIso;
+    const prefs = plPlanPrefs();
+    const at = (hhmm) => {
+      const [h, m] = hhmm.split(':').map(Number);
+      const d = plIsoDateObj(tIso);
+      d.setHours(h, m, 0, 0);
+      return d.getTime();
+    };
+    let workingHours;
+    if (prefs.workStart && prefs.workEnd) {
+      const s = at(prefs.workStart);
+      let e = at(prefs.workEnd);
+      if (e <= s) e = new Date(s).setHours(24, 0, 0, 0);
+      workingHours = [[s, e]];
+    }
+    const p = computeShiaPrayerTimesForDate(tIso);
+    const prayerBuffers =
+      prefs.bufBefore || prefs.bufAfter
+        ? [p.fajr, p.dhuhr, p.maghrib].map((x) => ({ epochMs: x.epochMs, beforeMin: prefs.bufBefore, afterMin: prefs.bufAfter }))
+        : [];
+    const earlier = new Set(model.buckets.earlier.map((r) => r.id));
+    const chosenId = state.plNextPick && earlier.has(state.plNextPick) ? state.plNextPick : undefined;
+    return {
+      model,
+      allowance,
+      budgetMin: PL_BUDGET_MIN,
+      workingHours,
+      prayerBuffers,
+      chosenId,
+      excludeIds: fit.excludeIds || [],
+      slotAt: (ms) => plCurrentSlot(ms, tIso)
+    };
+  }
+
+  function plFitPropose(allowance, extra = {}) {
+    if (!window.PlannerProposal) {
+      showToast('Planning tools are still loading. Try again in a moment.');
+      return;
+    }
+    const prev = state.plFit || {};
+    const fit = { allowance, owner: plFitOwnerTag(), excludeIds: extra.excludeIds || prev.excludeIds || [], note: extra.note || '', estFor: '', editTime: false };
+    fit.preview = window.PlannerProposal.propose(plFitOptions(allowance, fit));
+    state.plFit = fit;
+    state.plFitCustom = false;
+    state.planningMode = 'day';
+    state.selectedPlanDate = '';
+  }
+
+  function plFitConflictText(conflicts) {
+    const title = (id) => state.reminders.find((r) => r.id === id)?.title || 'A plan';
+    const words = {
+      changed: (id) => `${title(id)} changed`,
+      missing: (id) => `${title(id)} was removed`,
+      overdue: (id) => `${title(id)} now has an overdue reminder`,
+      verify: (id) => `${title(id)} is ready to verify`,
+      'day-changed': () => 'the day changed',
+      'windows-changed': () => 'the free time changed',
+      'capacity-changed': () => 'the time or budget changed',
+      'schedule-changed': (id) => `${title(id)} no longer fits the same gap`,
+      'choice-changed': () => 'your choice changed',
+      'no-fit': () => 'it no longer fits',
+      'not-earlier': (id) => `${title(id)} is no longer earlier`
+    };
+    const parts = [...new Set((conflicts || []).map((c) => (words[c.reason] ? words[c.reason](c.id) : `${c.id ? title(c.id) : 'The plan'} changed`)))];
+    return parts.slice(0, 3).join(', ');
+  }
+
+  function plFitWindowName(ms, tIso) {
+    return { morning: 'This morning', afternoon: 'This afternoon', evening: 'Tonight' }[plCurrentSlot(ms, tIso)];
+  }
+
+  function plFitChooserHtml(model, snap) {
+    if (!window.PlannerProposal || state.plFit) return '';
+    const urgent = plFitUrgentIds(model, snap);
+    if (urgent.length && !plFitDeferValid(model, urgent)) {
+      return `
+        <div class="pl-fit-choose is-held" id="pl-fit-choose">
+          <p class="pl-fit-q">Planning time comes after the urgent item${urgent.length === 1 ? '' : 's'} above.</p>
+          <button type="button" class="pl-btn ghost sm" data-act="fit-defer">Defer for this planning</button>
+        </div>
+      `;
+    }
+    const custom = state.plFitCustom
+      ? `
+        <div class="pl-fit-custom">
+          <label for="pl-fit-custom-min">Minutes</label>
+          <input type="number" id="pl-fit-custom-min" class="pl-input" inputmode="numeric" min="1" max="240" step="1" value="${esc(String(state.plFitCustomVal || 45))}">
+          <button type="button" class="pl-btn primary sm" data-act="fit-custom-go">Fit</button>
+        </div>
+      `
+      : '';
+    return `
+      <div class="pl-fit-choose" id="pl-fit-choose" role="group" aria-labelledby="pl-fit-q">
+        <p class="pl-fit-q" id="pl-fit-q">How much time do you want to use?</p>
+        <div class="pl-fit-pills">
+          <button type="button" class="pl-fit-pill" data-act="fit-time" data-min="15">15 min</button>
+          <button type="button" class="pl-fit-pill is-rec" data-act="fit-time" data-min="30">30 min</button>
+          <button type="button" class="pl-fit-pill" data-act="fit-choose" aria-expanded="${Boolean(state.plFitCustom)}">Choose</button>
+          <button type="button" class="pl-btn ghost sm" data-open-evening-close="1">I'm done</button>
+        </div>
+        ${custom}
+      </div>
+    `;
+  }
+
+  function plFitCardHtml(model, snap) {
+    const fit = state.plFit;
+    if (!fit || !fit.preview) return '';
+    const p = fit.preview;
+    // A proposal belongs to the owner and day it was made for; another owner or a new day drops it unapplied.
+    if ((p.tIso && p.tIso !== model.tIso) || fit.owner !== plFitOwnerTag()) {
+      state.plFit = null;
+      return '';
+    }
+    const byId = new Map(model.active.map((r) => [r.id, r]));
+    const urgent = plFitUrgentIds(model, snap);
+    const held = urgent.length > 0 && !plFitDeferValid(model, urgent);
+    const swappable = new Set((p.alternatives || []).flatMap((a) => a.replaces || []));
+    const estLabel = (row) => {
+      const rec = byId.get(row.id);
+      const set = rec && rec.estSource === 'user';
+      return `${plDur(row.estMin)}${set ? '' : ' est.'}`;
+    };
+    const rows = (p.items || [])
+      .map((row) => {
+        const id = esc(row.id);
+        const rec = byId.get(row.id);
+        const from = rec ? itemIsoDate(rec) : '';
+        const why = [row.reason, row.inferred ? 'length inferred' : '', from ? `from ${plDayMonth(from)}` : ''].filter(Boolean).join(' · ');
+        const editing = fit.estFor === row.id;
+        return `
+          <li class="pl-fit-row" data-fit-id="${id}">
+            <div class="pl-fit-copy">
+              <span class="pl-fit-title">${esc(row.title)}</span>
+              <span class="pl-fit-why tabular">${esc(why)} · <span dir="ltr">${esc(plClock(row.start))}</span></span>
+            </div>
+            <button type="button" class="pl-fit-est tabular" data-act="fit-est" data-id="${id}" aria-expanded="${editing}" aria-label="Length ${esc(estLabel(row))}. Change length of ${esc(row.title)}">${esc(estLabel(row))}</button>
+            ${swappable.has(row.id) ? `<button type="button" class="pl-btn ghost sm" data-act="fit-swap" data-id="${id}" aria-label="Swap ${esc(row.title)} for another plan">Swap</button>` : ''}
+            ${editing ? plFitLengthChipsHtml(row.id, row.estMin) : ''}
+          </li>
+        `;
+      })
+      .join('');
+    const needs = (p.exclusions || []).filter((e) => e.reason === 'needs-estimate' && byId.get(e.id));
+    const needsHtml = needs.length
+      ? `
+        <div class="pl-fit-needs">
+          <p class="pl-fit-q">${needs.length} plan${needs.length === 1 ? ' needs' : 's need'} a length before it can be suggested</p>
+          ${needs
+            .slice(0, 3)
+            .map((e) => `<div class="pl-fit-need" data-fit-need="${esc(e.id)}"><span class="pl-fit-title">${esc(byId.get(e.id).title)}</span>${plFitLengthChipsHtml(e.id, 0)}</div>`)
+            .join('')}
+        </div>
+      `
+      : '';
+    const earlierN = model.buckets.earlier.length;
+    const n = (p.items || []).length;
+    const stay = [`${Math.max(0, earlierN - n)} stay earlier`];
+    const nextUp = model.buckets.upcoming.map((r) => itemIsoDate(r)).filter(Boolean).sort()[0];
+    if (nextUp) stay.push(`${plShortDate(nextUp)} unchanged`);
+    const fixedCount = model.active.filter((r) => {
+      const t = Number(r.matureAt || r.dueAt || 0);
+      return t > model.now && epochToIsoLocal(t) === model.tIso;
+    }).length;
+    if (fixedCount) stay.push(`${fixedCount} timed plan${fixedCount === 1 ? '' : 's'} kept in place`);
+    const budgetLeft = Math.max(0, PL_BUDGET_MIN - model.plannedToday);
+    const empty = !n
+      ? `<p class="pl-fit-empty">${
+          p.capacity <= 0
+            ? budgetLeft <= 0
+              ? 'Today already uses the 4h budget. Nothing more is suggested.'
+              : 'No free time is left in this window.'
+            : `Nothing in Earlier fits ${esc(plDur(p.capacity))} whole. Plans are never split.`
+        }</p>`
+      : '';
+    const prefs = plPlanPrefs();
+    const basis = p.estimated
+      ? `Estimate until midnight · working hours not set`
+      : `Within working hours ${prefs.workStart} to ${prefs.workEnd}`;
+    const editTime = fit.editTime
+      ? `<div class="pl-fit-pills">${[15, 30, 45, 60]
+          .map((m) => `<button type="button" class="pl-fit-pill${m === fit.allowance ? ' is-on' : ''}" data-act="fit-time" data-min="${m}" aria-pressed="${m === fit.allowance}">${m} min</button>`)
+          .join('')}</div>`
+      : '';
+    return `
+      <section class="pl-fit" id="pl-fit" aria-labelledby="pl-fit-h" data-fit-allowance="${esc(String(fit.allowance))}">
+        <div class="pl-fit-top">
+          <h2 class="pl-fit-h" id="pl-fit-h">${esc(plFitWindowName(model.now, model.tIso))}</h2>
+          <span class="pl-fit-used tabular">${p.used} / ${fit.allowance} min</span>
+        </div>
+        <p class="pl-fit-basis">${esc(basis)}${prefs.bufBefore || prefs.bufAfter ? ` · prayer buffers ${prefs.bufBefore}/${prefs.bufAfter} min` : ''} · <button type="button" class="pl-link-btn" data-act="fit-prefs">Hours and buffers</button></p>
+        ${fit.note ? `<p class="pl-fit-note" role="status">${esc(fit.note)}</p>` : ''}
+        ${held ? `<div class="pl-fit-held" role="status"><span>Urgent items come first.</span><button type="button" class="pl-btn ghost sm" data-act="fit-defer">Defer for this planning</button></div>` : ''}
+        ${n ? `<ul class="pl-fit-list" aria-label="Proposed plans">${rows}</ul>` : empty}
+        <div class="pl-fit-slack">
+          <span class="tabular">${Math.max(0, p.slack)} min left</span>
+          <button type="button" class="pl-link-btn" data-act="fit-edit-time" aria-expanded="${Boolean(fit.editTime)}">Edit time</button>
+        </div>
+        ${editTime}
+        ${needsHtml}
+        <div class="pl-fit-acts">
+          ${n ? `<button type="button" class="pl-btn primary" data-act="fit-apply"${held ? ' disabled' : ''}>Use ${n === 1 ? 'this 1' : `these ${n}`}</button>` : ''}
+          <button type="button" class="pl-btn ${n ? 'ghost' : 'secondary'}" data-act="fit-cancel">Keep day clear</button>
+        </div>
+        <p class="pl-fit-stay tabular">${esc(stay.join(' · '))}</p>
+      </section>
+    `;
+  }
+
+  // Compact allowance pills for Week (today selected) and an empty Smart balance. They open the same proposal on Day.
+  function plFitPillsHtml(model, where) {
+    if (!window.PlannerProposal || !model.buckets.earlier.length) return '';
+    if (state.plFit) {
+      return where === 'week'
+        ? '<div class="pl-fit-mini"><span>A proposal for today is open.</span><button type="button" class="pl-btn ghost sm" data-act="fit-open">Open in Day</button></div>'
+        : '';
+    }
+    const urgent = plFitUrgentIds(model, plSnapshot(model));
+    if (urgent.length && !plFitDeferValid(model, urgent)) {
+      return `<div class="pl-fit-mini"><span>Planning time comes after urgent items on Today.</span><button type="button" class="pl-btn ghost sm" data-act="fit-defer">Defer for this planning</button></div>`;
+    }
+    return `
+      <div class="pl-fit-mini" role="group" aria-label="Fit earlier work into today">
+        <span>${where === 'week' ? 'Fit earlier work into today' : 'Build today from earlier work'}</span>
+        <div class="pl-fit-pills">
+          ${[15, 30, 45].map((m) => `<button type="button" class="pl-fit-pill${m === 30 ? ' is-rec' : ''}" data-act="fit-time" data-min="${m}">${m} min</button>`).join('')}
+        </div>
+      </div>
+    `;
+  }
+
+  function plFitLengthChipsHtml(id, current) {
+    return `<div class="pl-fit-lengths" role="group" aria-label="Choose a length">${FIT_LENGTHS.map(
+      (m) => `<button type="button" class="pl-fit-pill${m === current ? ' is-on' : ''}" data-act="fit-set-est" data-id="${esc(id)}" data-min="${m}" aria-pressed="${m === current}">${m} min</button>`
+    ).join('')}</div>`;
+  }
+
+  // The applied set stays undoable from Today, also after a reload, until it is undone or the day ends.
+  function plFitDoneHtml() {
+    const rec = plFitReceipt();
+    if (!rec) return '';
+    const n = rec.receipt.length;
+    return `
+      <div class="pl-fit-done" id="pl-fit-done" role="status">
+        <span class="pl-fit-done-copy tabular">Moved ${n} earlier plan${n === 1 ? '' : 's'} to today · ${esc(plDur(rec.used || 0))}</span>
+        <button type="button" class="pl-btn secondary sm" data-act="fit-undo" aria-label="Undo: move ${n} plan${n === 1 ? '' : 's'} back to their earlier dates">${plIcon('undo', 'sm')}<span>Undo</span></button>
+      </div>
+    `;
+  }
+
+  function plFitCommit(changes) {
+    for (const c of changes) {
+      const r = state.reminders.find((x) => x.id === c.id);
+      if (!r) continue;
+      for (const [k, v] of Object.entries(c.after)) {
+        if (v === null) delete r[k];
+        else r[k] = v;
+      }
+    }
+  }
+
+  function plFitApply() {
+    const fit = state.plFit;
+    if (!fit || !fit.preview || fit.applying || !window.PlannerProposal) return;
+    if (fit.owner !== plFitOwnerTag()) {
+      state.plFit = null;
+      renderPlanningView();
+      showToast('Not applied: the signed-in owner changed. Nothing moved.');
+      return;
+    }
+    const opts = plFitOptions(fit.allowance, fit);
+    const urgent = plFitUrgentIds(opts.model, plSnapshot(opts.model));
+    if (urgent.length && !plFitDeferValid(opts.model, urgent)) return;
+    fit.applying = true;
+    const res = window.PlannerProposal.apply(fit.preview, opts);
+    if (!res.ok) {
+      // Stale preview: refuse, show what changed and offer the refreshed proposal instead.
+      const why = plFitConflictText(res.conflicts);
+      plFitPropose(fit.allowance, { note: `Not applied: ${why || 'the plans changed'}. Here is an updated proposal.` });
+      renderPlanningView();
+      document.querySelector('#pl-fit [data-act="fit-apply"], #pl-fit [data-act="fit-cancel"]')?.focus({ preventScroll: true });
+      plAnnounce(`Not applied. ${why}.`);
+      return;
+    }
+    // Undo must exist before anything moves: write and read back the receipt first. If this device cannot
+    // keep it (storage full or blocked), apply nothing and promise no Undo.
+    const used = (fit.preview.items || []).reduce((s, r) => s + Number(r.estMin || 0), 0);
+    const receiptJson = JSON.stringify({ v: 1, owner: plFitOwnerTag(), tIso: opts.model.tIso, at: Date.now(), used, receipt: res.receipt });
+    let kept = false;
+    try {
+      localStorage.setItem(FIT_RECEIPT_KEY, receiptJson);
+      kept = localStorage.getItem(FIT_RECEIPT_KEY) === receiptJson;
+    } catch {
+      kept = false;
+    }
+    if (!kept) {
+      fit.applying = false;
+      fit.note = 'Not applied: this device could not save Undo for it. Free some space and try again. Nothing moved.';
+      renderPlanningView();
+      document.querySelector('#pl-fit [data-act="fit-apply"], #pl-fit [data-act="fit-cancel"]')?.focus({ preventScroll: true });
+      plAnnounce(fit.note);
+      return;
+    }
+    plFitCommit(res.changes);
+    state.plFit = null;
+    plFitSetDefer(null);
+    saveLocalState();
+    renderAll();
+    syncAll().catch(() => {});
+    const n = res.changes.length;
+    const msg = `Moved ${n} plan${n === 1 ? '' : 's'} to today. Undo is at the top of Today.`;
+    showToast(msg);
+    plAnnounce(msg);
+    plFlashRows(res.changes.map((c) => c.id));
+    const stage = document.getElementById('cmd-stage');
+    if (stage) stage.scrollTop = 0;
+    document.querySelector('#pl-next button, #pl-fit-done [data-act="fit-undo"]')?.focus({ preventScroll: true });
+  }
+
+  function plFitUndo() {
+    const rec = plFitReceipt();
+    if (!rec || !window.PlannerProposal) return;
+    const res = window.PlannerProposal.undo(rec.receipt, plModel());
+    plFitCommit(res.changes);
+    plFitClearReceipt();
+    if (res.changes.length) saveLocalState();
+    renderAll();
+    if (res.changes.length) syncAll().catch(() => {});
+    const kept = (res.conflicts || []).map((c) => state.reminders.find((r) => r.id === c.id)?.title).filter(Boolean);
+    const msg = !res.changes.length
+      ? 'Nothing moved back: those plans changed since'
+      : kept.length
+        ? `Moved ${res.changes.length} back. ${kept.join(', ')} changed since and stay${kept.length === 1 ? 's' : ''} as ${kept.length === 1 ? 'it is' : 'they are'}.`
+        : `Moved ${res.changes.length} plan${res.changes.length === 1 ? '' : 's'} back to ${res.changes.length === 1 ? 'its' : 'their'} earlier date${res.changes.length === 1 ? '' : 's'}`;
+    showToast(msg);
+    plAnnounce(msg);
+    document.querySelector('#pl-earlier [data-act="fit-time"], #pl-earlier [data-act="open-earlier-review"], #planning-head [data-act="open-date-picker"]')?.focus({ preventScroll: true });
+  }
+
+  // An explicit length from the owner. The plan's other fields, date and alarm stay as they are.
+  function plFitSetEstimate(id, minutes) {
+    const r = state.reminders.find((x) => x.id === id && !x.deleted);
+    const m = Number(minutes);
+    if (!r || !FIT_LENGTHS.includes(m)) return;
+    r.estMin = m;
+    r.estSource = 'user';
+    r.updatedAt = Math.max(Date.now(), Number(r.updatedAt || 0) + 1);
+    saveLocalState();
+    syncAll().catch(() => {});
+    if (state.plFit) plFitPropose(state.plFit.allowance, { note: `${r.title} set to ${m} min.` });
+    renderPlanningView();
+    document.querySelector(`#pl-fit [data-fit-id="${CSS.escape(id)}"] [data-act="fit-est"], #pl-fit [data-act="fit-apply"], #pl-fit [data-act="fit-cancel"]`)?.focus({ preventScroll: true });
+  }
+
+  function plOpenPlanPrefs() {
+    const p = plPlanPrefs();
+    const opt = (v) => FIT_BUFFERS.map((m) => `<option value="${m}"${m === v ? ' selected' : ''}>${m ? `${m} min` : 'None'}</option>`).join('');
+    plOpenSheet(
+      'plan_prefs',
+      'Planning hours and buffers',
+      `
+        <p class="pl-sheet-p">Used only to fit earlier work into a time you choose. Saved on this device. Prayer times are not changed.</p>
+        <div class="pl-foot-row">
+          <div class="pl-field"><label for="pl-pref-start">Working from</label><input type="time" id="pl-pref-start" class="pl-input" value="${esc(p.workStart)}"></div>
+          <div class="pl-field"><label for="pl-pref-end">Until</label><input type="time" id="pl-pref-end" class="pl-input" value="${esc(p.workEnd)}"></div>
+        </div>
+        <div class="pl-foot-row">
+          <div class="pl-field"><label for="pl-pref-before">Before each prayer</label><select id="pl-pref-before" class="pl-input">${opt(p.bufBefore)}</select></div>
+          <div class="pl-field"><label for="pl-pref-after">After each prayer</label><select id="pl-pref-after" class="pl-input">${opt(p.bufAfter)}</select></div>
+        </div>
+        <p class="pl-sheet-p">Without working hours, a proposal is an estimate until midnight.</p>
+        <div class="pl-sheet-foot">
+          <div class="pl-foot-row">
+            <button type="button" class="pl-btn secondary" data-act="fit-prefs-clear">Clear hours</button>
+            <button type="button" class="pl-btn primary" data-act="fit-prefs-save">Save</button>
+          </div>
+        </div>
+      `,
+      { focus: '#pl-pref-start' }
+    );
+  }
+
+  function plSavePlanPrefs(clearHours) {
+    const val = (id) => document.getElementById(id)?.value || '';
+    const next = {
+      workStart: clearHours ? '' : val('pl-pref-start'),
+      workEnd: clearHours ? '' : val('pl-pref-end'),
+      bufBefore: Number(val('pl-pref-before') || 0),
+      bufAfter: Number(val('pl-pref-after') || 0),
+      updatedAt: Date.now()
+    };
+    if (!clearHours && Boolean(next.workStart) !== Boolean(next.workEnd)) {
+      showToast('Set both a start and an end time, or clear hours.');
+      return;
+    }
+    try {
+      localStorage.setItem(PLAN_PREFS_KEY, JSON.stringify(next));
+    } catch {}
+    closeActiveSheet();
+    if (state.plFit) plFitPropose(state.plFit.allowance, { note: 'Updated for your hours and buffers.' });
+    renderPlanningView();
+    showToast(clearHours ? 'Working hours cleared. Proposals are estimates until midnight.' : 'Planning hours and buffers saved on this device');
+  }
+
   // Desktop context only. Phone keeps one column in the established order.
   function plWideLayout() {
     return Boolean(window.matchMedia && window.matchMedia('(min-width: 1024px)').matches);
@@ -7575,13 +8089,15 @@
     const ready = plReadySectionHtml(model);
     const overdue = plOverdueCardHtml(model, snap, { asRow: Boolean(overdueLead && skipIds.has(overdueLead.id)) });
     // Whichever urgent set holds the snapshot's next decision leads; the other follows directly.
-    let main = kind === 'overdue' ? overdue + ready : ready + overdue;
+    // An applied fit stays undoable at the top; an open proposal is the decision right after urgent work.
+    let main = plFitDoneHtml() + (kind === 'overdue' ? overdue + ready : ready + overdue);
+    main += plFitCardHtml(model, snap);
     main += plNextCardHtml(model, snap, { asRow: Boolean(nextItem && skipIds.has(nextItem.id)) });
     const b = model.buckets;
     const earlierLeads = todayEmpty || kind === 'earlier';
     const contextUseful = (earlierN > 0 && !earlierLeads) || b.upcoming.length > 0 || b.waiting.length > 0 || b.someday.length > 0;
     const aside = plWideLayout() && contextUseful;
-    const earlierCard = plEarlierCardHtml(model, todayEmpty ? 'rich' : 'compact');
+    const earlierCard = plEarlierCardHtml(model, todayEmpty ? 'rich' : 'compact', snap);
     if (!aside || earlierLeads) main += earlierCard;
     main += plLiveNoticeHtml(model.now);
     main += plOverloadHtml(model);
@@ -7684,6 +8200,7 @@
       <div class="pl-week" role="tablist" aria-label="Days of the week">${cells}</div>
       <section class="pl-week-agenda" aria-labelledby="pl-week-sel-h">
         <div class="pl-sec-head"><h2 id="pl-week-sel-h">${esc(plTitleFor(sel))}</h2><span class="pl-sec-meta tabular">${selLoad ? `${esc(plDur(selLoad))} of 4h` : '4h free'}</span></div>
+        ${sel === model.tIso ? plFitPillsHtml(model, 'week') : ''}
         ${sel === model.tIso ? plReadySectionHtml(model) : ''}
         ${selItems.length ? '' : '<p class="pl-quiet">Nothing planned. Add to a prayer window below or move a plan here.</p>'}
         ${plPeriodsHtml(sel, model, { draggable: true })}
@@ -8305,6 +8822,7 @@
       '<div class="pl-menu-sep" role="separator"></div>',
       plMenuItem({ icon: 'calendar', label: 'All dates', hint: String(model.total), attrs: { 'data-plan-date': 'all' } }),
       plMenuItem({ icon: 'moon', label: 'Evening close', attrs: { 'data-open-evening-close': '1' } }),
+      plMenuItem({ icon: 'clock', label: 'Planning hours and buffers', attrs: { 'data-act': 'fit-prefs' } }),
       plMenuItem({ icon: 'people', label: 'Delegate a task', attrs: { id: 'btn-goto-delegation-studio' } }),
       plMenuItem({ icon: 'form', label: 'Full plan form', attrs: { 'data-open-new-plan': '1' } }),
       plMenuItem({ icon: 'mic', label: 'Voice, scan and shortcuts', attrs: { 'data-act': 'open-text-setup' } })
@@ -8434,15 +8952,28 @@
         <button type="button" class="pl-chip" data-act="preview-park-stale">${plIcon('park', 'sm')}Park older than 7 days</button>
       </div>
       <div class="pl-pick-list" role="group" aria-label="Earlier plans, most urgent first">
-        ${list
-          .map(
-            (r) => `
+        ${plGroupSeries(list)
+          .map((g) => {
+            const pick = (r) => `
           <label class="pl-pick" data-pick-id="${esc(r.id)}">
             <input type="checkbox" data-pick-input="${esc(r.id)}"${state.plReview.sel[r.id] ? ' checked' : ''}>
             <span class="pl-pick-body"><span class="pl-row-title">${esc(r.title)}</span>${plMetaHtml(r, model.now, { showDate: true })}</span>
           </label>
-        `
-          )
+        `;
+            if (g.items.length < 2) return pick(g.r);
+            // One current occurrence leads; every occurrence keeps its own ID, date and checkbox.
+            const latest = [...g.items].sort((a, b) => String(itemIsoDate(b) || '').localeCompare(String(itemIsoDate(a) || '')))[0];
+            const others = g.items.filter((x) => x !== latest);
+            const open = Boolean(state.plSeriesOpen && state.plSeriesOpen[g.key]);
+            const dates = g.items.map((x) => plDayMonth(itemIsoDate(x))).filter(Boolean).join(', ');
+            return `
+          <div class="pl-series" data-series="${esc(g.key)}">
+            <div class="pl-series-head"><span class="tabular">${g.items.length} occurrences · ${esc(dates)}</span><button type="button" class="pl-link-btn" data-act="series-toggle" data-series="${esc(g.key)}" aria-expanded="${open}">${open ? 'Show one' : `Show all ${g.items.length}`}</button></div>
+            ${pick(latest)}
+            <div class="pl-series-more"${open ? '' : ' hidden'}>${others.map(pick).join('')}</div>
+          </div>
+        `;
+          })
           .join('')}
       </div>
       <div class="pl-sheet-foot">
@@ -8635,9 +9166,9 @@
       plOpenSheet(
         'bulk_preview',
         'Smart balance',
-        `<p class="pl-sheet-p">Nothing is planned today, so there is nothing to balance.</p>${
+        `<p class="pl-sheet-p">Nothing is planned today, so there is nothing to balance.</p>${plFitPillsHtml(model, 'balance')}${
           model.buckets.earlier.length
-            ? '<div class="pl-sheet-foot"><button type="button" class="pl-btn primary block" data-act="open-earlier-review">Review earlier plans</button></div>'
+            ? '<div class="pl-sheet-foot"><button type="button" class="pl-btn secondary block" data-act="open-earlier-review">Review earlier plans</button></div>'
             : ''
         }`,
         { sub: 'Spreads today across the Fajr, Dohor and Maghrib windows and moves overflow to the next day with room.' }
@@ -9162,6 +9693,118 @@
       case 'open-alarm-review':
         plOpenAlarmReview();
         return true;
+      case 'fit-time':
+      case 'fit-custom-go': {
+        let min = Number(btn.getAttribute('data-min') || 0);
+        if (act === 'fit-custom-go') {
+          // Exactly the whole minutes typed (12 stays 12); nothing is rounded.
+          const raw = String(document.getElementById('pl-fit-custom-min')?.value || '').trim();
+          min = /^\d+$/.test(raw) ? Number(raw) : NaN;
+          if (!(Number.isInteger(min) && min >= 1 && min <= 240)) {
+            showToast('Enter whole minutes from 1 to 240');
+            document.getElementById('pl-fit-custom-min')?.focus({ preventScroll: true });
+            return true;
+          }
+          state.plFitCustomVal = min;
+        }
+        if (!(min > 0)) return true;
+        if (btn.closest('#sheet-dialog')) closeActiveSheet({ restoreFocus: false });
+        plFitPropose(min);
+        renderPlanningView();
+        const card = document.getElementById('pl-fit');
+        card?.scrollIntoView({ block: 'nearest', behavior: plReducedMotion() ? 'auto' : 'smooth' });
+        card?.querySelector('[data-act="fit-apply"], [data-act="fit-cancel"]')?.focus({ preventScroll: true });
+        const p = state.plFit?.preview;
+        plAnnounce(p && p.items.length ? `Proposal: ${p.items.length} plan${p.items.length === 1 ? '' : 's'}, ${p.used} of ${min} minutes. Nothing moves until you apply.` : `Nothing fits ${min} minutes.`);
+        return true;
+      }
+      case 'fit-choose':
+        state.plFitCustom = !state.plFitCustom;
+        renderPlanningView();
+        document.querySelector(state.plFitCustom ? '#pl-fit-custom-min' : '[data-act="fit-choose"]')?.focus({ preventScroll: true });
+        return true;
+      case 'fit-swap': {
+        const fit = state.plFit;
+        if (!fit || !window.PlannerProposal) return true;
+        const outTitle = state.reminders.find((r) => r.id === id)?.title || 'that plan';
+        const next = window.PlannerProposal.swap(fit.preview, id, plFitOptions(fit.allowance, fit));
+        if (!next.ok) {
+          if ((next.conflicts || []).some((c) => c.reason === 'no-replacement')) fit.note = `No other plan fits in place of ${outTitle}.`;
+          else plFitPropose(fit.allowance, { note: `Could not swap: ${plFitConflictText(next.conflicts) || 'the plans changed'}. Here is an updated proposal.` });
+        } else {
+          const kept = new Set(fit.preview.items.map((r) => r.id));
+          const added = next.items.find((r) => !kept.has(r.id));
+          fit.preview = next;
+          fit.note = added ? `Swapped ${outTitle} for ${added.title}.` : '';
+        }
+        renderPlanningView();
+        document.querySelector('#pl-fit [data-act="fit-apply"], #pl-fit [data-act="fit-cancel"]')?.focus({ preventScroll: true });
+        if (state.plFit?.note) plAnnounce(state.plFit.note);
+        return true;
+      }
+      case 'fit-apply':
+        plFitApply();
+        return true;
+      case 'fit-cancel':
+        state.plFit = null;
+        plFitSetDefer(null);
+        renderPlanningView();
+        document.querySelector('#pl-earlier [data-act="fit-time"][data-min="30"], #pl-earlier [data-act="open-earlier-review"]')?.focus({ preventScroll: true });
+        plAnnounce('Kept the day clear. Nothing changed.');
+        return true;
+      case 'fit-undo':
+        plFitUndo();
+        return true;
+      case 'fit-defer': {
+        const model = plModel();
+        plFitSetDefer({ owner: plFitOwnerTag(), tIso: model.tIso, ids: plFitUrgentIds(model, plSnapshot(model)), at: Date.now() });
+        renderPlanningView();
+        document.querySelector('#pl-fit [data-act="fit-apply"], [data-act="fit-time"][data-min="30"]')?.focus({ preventScroll: true });
+        plAnnounce('Urgent items are deferred for this planning only. Their dates and alerts are unchanged.');
+        return true;
+      }
+      case 'fit-est':
+        if (state.plFit) {
+          state.plFit.estFor = state.plFit.estFor === id ? '' : id;
+          renderPlanningView();
+          document.querySelector(`#pl-fit [data-fit-id="${CSS.escape(id)}"] ${state.plFit.estFor ? '[data-act="fit-set-est"]' : '[data-act="fit-est"]'}`)?.focus({ preventScroll: true });
+        }
+        return true;
+      case 'fit-set-est':
+        plFitSetEstimate(id, btn.getAttribute('data-min'));
+        return true;
+      case 'fit-edit-time':
+        if (state.plFit) {
+          state.plFit.editTime = !state.plFit.editTime;
+          renderPlanningView();
+          document.querySelector(state.plFit.editTime ? '#pl-fit .pl-fit-pill.is-on, #pl-fit [data-act="fit-time"]' : '#pl-fit [data-act="fit-edit-time"]')?.focus({ preventScroll: true });
+        }
+        return true;
+      case 'fit-prefs':
+        plOpenPlanPrefs();
+        return true;
+      case 'fit-prefs-save':
+      case 'fit-prefs-clear':
+        plSavePlanPrefs(act === 'fit-prefs-clear');
+        return true;
+      case 'fit-open':
+        state.planningMode = 'day';
+        state.selectedPlanDate = '';
+        renderPlanningView();
+        document.querySelector('#pl-fit [data-act="fit-apply"], #pl-fit [data-act="fit-cancel"]')?.focus({ preventScroll: true });
+        return true;
+      case 'series-toggle': {
+        const key = btn.getAttribute('data-series') || '';
+        const wrap = btn.closest('.pl-series');
+        const more = wrap?.querySelector('.pl-series-more');
+        if (!more) return true;
+        more.hidden = !more.hidden;
+        btn.setAttribute('aria-expanded', String(!more.hidden));
+        btn.textContent = more.hidden ? `Show all ${wrap.querySelectorAll('[data-pick-id]').length}` : 'Show one';
+        if (!state.plSeriesOpen) state.plSeriesOpen = {};
+        state.plSeriesOpen[key] = !more.hidden;
+        return true;
+      }
       case 'alarm-done':
       case 'alarm-snooze':
       case 'alarm-drop':
@@ -13719,7 +14362,8 @@
     'toggle-done', 'verify-complete', 'open-verify', 'share-confirm', 'share-sent', 'digest-confirm', 'digest-sent',
     'confirm-delete', 'delete', 'apply-earlier-review', 'apply-bulk-preview', 'apply-move', 'wb-complete', 'set-del-stage',
     'snooze-1d', 'snooze-3d', 'release-now', 'set-day-slot', 'set-horizon', 'toggle-focus-outcome', 'undo-bulk-triage',
-    'dl-share', 'dl-nudge', 'person-digest', 'whatsapp', 'alarm-done', 'alarm-snooze', 'alarm-drop'
+    'dl-share', 'dl-nudge', 'person-digest', 'whatsapp', 'alarm-done', 'alarm-snooze', 'alarm-drop',
+    'fit-time', 'fit-custom-go', 'fit-apply', 'fit-swap', 'fit-undo', 'fit-set-est', 'fit-cancel'
   ]);
   let lastGuardedTap = null;
   function installTapGuard() {
@@ -14664,6 +15308,7 @@
         item.title = newTitle;
         item.horizon = newHorizon;
         item.daySlot = newDaySlot;
+        if (Number(newEstMin) !== Number(item.estMin)) item.estSource = 'user';
         item.estMin = newEstMin;
         item.priority = newPriority;
         item.category = newCluster;
@@ -15389,6 +16034,12 @@
     // Crossing the desktop width adds or removes the context column, so Day re-renders (deferred while typing).
     window.matchMedia?.('(min-width: 1024px)')?.addEventListener?.('change', () => {
       if (state.activeTab === 'planning') requestBackgroundRender();
+    });
+    // Enter in the custom minutes box fits that allowance, like its Fit button.
+    document.addEventListener('keydown', (e) => {
+      if (e.key !== 'Enter' || e.isComposing || e.target?.id !== 'pl-fit-custom-min') return;
+      e.preventDefault();
+      document.querySelector('[data-act="fit-custom-go"]')?.click();
     });
     // Score choices are radio groups: arrow keys, Home and End move the choice like native radios.
     document.addEventListener('keydown', (e) => {
