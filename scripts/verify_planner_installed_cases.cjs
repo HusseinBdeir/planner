@@ -1,0 +1,55 @@
+'use strict';
+
+// Wave 6 acceptance examples fixed against the last accepted 45.7.0 install.
+// No values here are derived from the candidate, its queue or its rule engine.
+const previous = '82080089f4475cc2b827c045396f90e3cb94273d';
+const now = Date.parse('2026-12-19T10:00:00+02:00');
+const today = '2026-12-19';
+const task = (id, title, extra = {}) => ({
+  id, title, category: 'work', buId: 'manufacturing', planDate: today, daySlot: 'morning',
+  priority: 'p3', estMin: 15, createdAt: now - 7200000, updatedAt: now - 3600000, ...extra
+});
+const ledger = {
+  reminders: [
+    task('private-a', 'Cobalt lathe'),
+    task('target', 'Check second lathe'),
+    task('resolved', 'Collect slip', { completed: true, completedAt: now - 1800000 }),
+    task('earlier', 'Measure fixtures', { planDate: '2026-12-17' }),
+    task('promise', 'Packing list', { category: 'people', isDelegated: true, assigneeName: 'Jad', delegationStatus: 'assigned', planDate: '2026-12-18' })
+  ],
+  deletedIds: [], teamRoster: [], dailyScores: {}, updatedAt: now - 3600000
+};
+const share = {
+  share_title: 'Indigo intake',
+  ingest: 'check blanca cabana maintenance tomorrow morning',
+  share_url: 'https://example.invalid/card?ref=Q%2B6&note=blue#brief'
+};
+const manifest = {
+  shortcuts: { Today: './?tab=planning', Capture: './?tab=planning&capture=1' },
+  share_target: { action: './share-target', method: 'POST', params: { title: 'share_title', text: 'ingest', url: 'share_url' } }
+};
+const perf = { repeats: 30, rank: 29, todayMs: 1000, inputMs: 100 };
+const rules = {
+  morning: { before: '04:59', fajr: '05:00', after: '07:15', minutes: 45, quiet: ['22:00', '07:00'] },
+  close: { unresolved: ['promise'], excluded: ['resolved'] },
+  series: { id: 'series-a', deferrals: [0, 1, 2], prompts: [0, 0, 1] }
+};
+const cases = {
+  manifest: 'Today and Capture shortcuts, POST share fields, standalone launch',
+  upgrade: 'Activate the new shell over 45.7.0, preserve NAV and unsynced work, retire stale code, open offline',
+  cache: 'Only static shell files and designated NAV entries survive. No private query, API, shared text or staff token',
+  post: 'A controlled POST redirects locally to the encoded private fragment. Edit and explicitly save once',
+  legacy: 'Legacy query becomes a scrubbed editable draft. No upload or write before confirmation',
+  offline: 'Save here once, kill the renderer, cold open offline with freshness and draft, reconnect and converge',
+  lost: 'Relay stores the first patch but loses its reply. Explain failure, retry the same operation, one task',
+  delayed: 'A delayed first acknowledgement cannot clear a later capture. Remain pending until both are durable',
+  conflict: 'A second device edits the same plan while offline. Surface both versions and require explicit resolution',
+  auth: 'Revoke A with pending work. B sees and uploads none of A. Reauthenticate A and recover the pending work',
+  permission: 'Withdraw permission on resume. No automatic prompt or delivery, keep explicit alarms and preferences',
+  notification: 'Repeated delivery yields one alert. Open the exact item, give a useful fallback for resolved or missing items',
+  standalone: 'Standalone insets, keyboard, back navigation and browser fallback preserve the draft',
+  routines: 'Off by default, preview and test before enabling, show trigger, scope, example, quiet hours and last run, pause and delete',
+  rules: 'First open after Fajr prepares only a draft. Respect quiet hours, dismissal, unresolved promises, two deferrals and opt-in',
+  performance: '30 warm local Today renders and visible input paints. Nearest-rank p95 must be strictly below both limits'
+};
+module.exports = { previous, now, today, task, ledger, share, manifest, perf, rules, cases };
