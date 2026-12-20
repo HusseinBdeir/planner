@@ -6978,3 +6978,39 @@ html[data-theme="dark"] .tk-view.is-on { box-shadow: inset 0 0 0 2px var(--pl-br
 @media (prefers-reduced-motion: reduce) {
   .pl-focus { transition: none !important; }
 }
+/* ============================================================================
+   PLANNER INTELLIGENCE WAVE 5: DECISIONS FIRST, EVIDENCE, PRAYER SETUP, EVENING SUMMARY
+   ============================================================================ */
+/* Delegation: one card per stable person who needs a decision. */
+.dl-decide { margin: 0 0 12px; border-radius: 12px; background: var(--pl-paper); box-shadow: inset 0 0 0 1px var(--pl-rule); overflow: hidden; }
+.dl-decide .pl-rows { border-radius: 0; box-shadow: none; border-top: 1px solid var(--pl-rule); }
+.dl-person-head .pl-btn { flex: none; min-height: 44px; }
+.dl-person-detail { font-size: 13px; font-weight: 500; color: var(--pl-ink-2); }
+.dl-why { display: inline-flex; align-items: center; min-height: 22px; padding: 0 8px; border-radius: 6px; background: var(--pl-hold-bg); color: var(--pl-hold); font-size: 12.5px; font-weight: 600; }
+.dl-why.is-late { background: var(--pl-urgent-bg); color: var(--pl-urgent); }
+.dl-msg-edit.pl-input { width: 100%; min-height: 176px; padding: 12px 14px; font-size: 16px; line-height: 1.5; font-family: inherit; resize: vertical; }
+.dl-register-head { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; margin: 0 0 12px; }
+.dl-register-head .pl-btn, #btn-manage-roster { min-height: 44px; }
+/* Verification: the kind of evidence, and a warning when it is older than the owner's last update. */
+.pl-verify-kind { display: inline-block; margin-right: 6px; padding: 0 8px; border-radius: 6px; background: var(--pl-ready-bg); color: var(--pl-ready); font-size: 0.7em; font-weight: 700; vertical-align: middle; }
+.pl-verify-stale { margin: 0 0 12px; padding: 8px 12px; border-radius: 10px; background: var(--pl-urgent-bg); font-size: 14px; line-height: 1.45; }
+.pl-verify-changed { margin: 0 0 12px; }
+/* Prayers: a saved reminder this device cannot deliver yet opens its setup with one tap (44px target). */
+.pr-state.pr-state-btn { min-height: 44px; min-width: 44px; padding: 8px 12px; border: 0; cursor: pointer; text-align: left; box-shadow: inset 0 0 0 1px currentColor; }
+.pr-state.pr-state-btn:hover { filter: brightness(0.97); }
+.pr-state-btn .pl-i { flex: none; }
+/* Score: an untouched 50% is a starting value, not a result. */
+.sc-start { margin-left: 6px; font-size: 14px; font-weight: 600; letter-spacing: 0; color: var(--pl-ink-2); vertical-align: middle; }
+/* Evening close: a short summary first, detailed scoring on demand. */
+.ec-resumed, .ec-fixed, .ec-focus { display: flex; align-items: flex-start; gap: 8px; margin: 0 0 10px; font-size: 14px; line-height: 1.45; color: var(--pl-ink-2); }
+.ec-resumed { padding: 8px 12px; border-radius: 10px; background: var(--pl-primary-soft); color: var(--pl-ink); }
+.ec-focus { padding: 8px 12px; border-radius: 10px; background: var(--pl-tray); }
+.ec-resumed .pl-i, .ec-fixed .pl-i, .ec-focus .pl-i { flex: none; margin-top: 2px; }
+.ec-fixed { margin-top: 10px; }
+.ec-fixed strong { color: var(--pl-ink); }
+.ec-sum-who { display: block; font-size: 12.5px; font-weight: 500; color: var(--pl-ink-2); overflow-wrap: anywhere; }
+.ec-optional { margin-left: 6px; font-weight: 500; color: var(--pl-muted); }
+.ec-score .pl-sec-count .sc-start { font-size: 12.5px; }
+.ec-score-more > summary { list-style: none; display: flex; align-items: center; justify-content: space-between; gap: 8px; min-height: 44px; padding: 0 4px; cursor: pointer; font-size: 14.5px; font-weight: 600; color: var(--pl-ink); border-radius: 8px; }
+.ec-score-more > summary::-webkit-details-marker { display: none; }
+.pl-btn.is-resume { box-shadow: inset 0 0 0 2px var(--pl-brass); }
