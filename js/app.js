@@ -374,6 +374,7 @@
     try {
       localStorage.removeItem(PAIR_STORE_KEY);
       localStorage.removeItem('theo_cmd_fit_receipt_v1'); // an apply receipt belongs to the signed-in owner only
+      localStorage.removeItem('theo_cmd_focus_v1'); // so does task progress on this device
     } catch {}
     CLOUD_KEY = '';
     updatePairBannerState();
@@ -6843,7 +6844,9 @@
     'isFocusOutcome',
     'completed',
     'completedAt',
-    'delegationStatus'
+    'delegationStatus',
+    'estMin', // an overrun repair can lengthen the active plan; Undo restores it with the moves
+    'estSource'
   ];
   const PL_ICON_PATHS = {
     chevron: '<path d="M6 9l6 6 6-6"/>',
@@ -7169,6 +7172,8 @@
     if (opts.done) {
       bits.push(`<span class="tabular">Done ${esc(plClock(item.completedAt || item.updatedAt || now))}</span>`);
     }
+    const fr = plFocusRows.get(item.id);
+    if (fr && !item.completed) bits.push(`<span class="pl-meta-focus tabular">${fr.running ? 'In focus' : `Paused · ${esc(plFocusClock(fr.ms))}`}</span>`);
     // A length nobody set is labelled; budgets still count it as 20 min so free time is never overstated.
     bits.push(item.estSource === 'unknown' ? '<span class="pl-meta-noest">Length not set</span>' : `<span class="tabular">${esc(plDur(item.estMin || 20))}</span>`);
     return `<span class="pl-row-meta">${bits.join('')}</span>`;
@@ -7561,7 +7566,9 @@
     const heading = partial ? 'In progress' : 'Next';
     const action = partial
       ? `<button type="button" class="pl-btn primary sm" data-act="open-workbench" data-id="${id}" aria-label="Resume: ${title}">Resume</button>`
-      : `<button type="button" class="pl-btn primary sm" data-act="toggle-done" data-id="${id}" aria-label="Done: ${title}">${plIcon('check', 'sm')}<span>Done</span></button>`;
+      : window.PlannerFocus && plFocusEligible(it)
+        ? `<button type="button" class="pl-btn primary sm" data-act="focus-start" data-id="${id}" aria-label="Start: ${title}">Start</button><button type="button" class="pl-btn ghost sm" data-act="toggle-done" data-id="${id}" aria-label="Done: ${title}">Done</button>`
+        : `<button type="button" class="pl-btn primary sm" data-act="toggle-done" data-id="${id}" aria-label="Done: ${title}">${plIcon('check', 'sm')}<span>Done</span></button>`;
     const titleHtml = `<span class="pl-next-title">${it.isFocusOutcome ? `<span class="pl-star" role="img" aria-label="Pinned">${plIcon('pin')}</span>` : ''}${title}</span><span class="pl-next-meta tabular">${esc(meta.join(' · '))}</span>`;
     return `
       <section class="pl-next" id="pl-next" aria-labelledby="pl-next-h" data-next-kind="${esc(next.kind)}" data-next-id="${id}"${opts.asRow ? ` data-row-id="${id}"` : ''}>
@@ -8181,6 +8188,444 @@
     showToast(clearHours ? 'Working hours cleared. Proposals are estimates until midnight.' : 'Planning hours and buffers saved on this device');
   }
 
+  /* ---------- Wave 4: focus sessions, overrun repair and slot capacity (js/planning/focus.js) ---------- */
+  // Timers live on this device only, tied to the paired owner, never synced. Records keep the checklist and
+  // completion; no clock transition ever writes either. Only an explicit Done completes a plan.
+  const FOCUS_KEY = 'theo_cmd_focus_v1';
+  let plFocusRows = new Map();
+
+  function plFocusState() {
+    try {
+      const raw = JSON.parse(localStorage.getItem(FOCUS_KEY) || 'null');
+      if (!raw || raw.v !== 1 || !raw.state) return null;
+      if (raw.owner !== plFitOwnerTag()) {
+        localStorage.removeItem(FOCUS_KEY);
+        return null;
+      }
+      return raw.state;
+    } catch {
+      return null;
+    }
+  }
+
+  function plFocusSave(st) {
+    try {
+      if (!st) localStorage.removeItem(FOCUS_KEY);
+      else localStorage.setItem(FOCUS_KEY, JSON.stringify({ v: 1, owner: plFitOwnerTag(), state: st }));
+      return true;
+    } catch {
+      showToast('This device could not keep the timer. Your plan is unchanged.');
+      return false;
+    }
+  }
+
+  function plFocusEligible(item) {
+    return Boolean(item && !item.completed && !item.deleted && !isHoldOrTimerRecord(item) && !(isDelegatedItem(item) && item.assigneeName));
+  }
+
+  // The session shown on Today: the running timer, else the last paused one. Timers of plans that were
+  // completed or removed elsewhere are forgotten; the plans themselves are never touched.
+  function plFocusCurrent(model) {
+    if (!window.PlannerFocus) return null;
+    let st = plFocusState();
+    for (let guard = 0; st && guard < 20; guard++) {
+      const item = model.active.find((r) => r.id === st.id);
+      if (item && plFocusEligible(item)) {
+        return { st, item, running: st.startedAt != null, ms: window.PlannerFocus.elapsed(st, model.now, st.id) };
+      }
+      st = window.PlannerFocus.clear(window.PlannerFocus.pause(st, model.now), st.id);
+      plFocusSave(st);
+    }
+    return null;
+  }
+
+  function plFocusRefreshRows(model) {
+    plFocusRows = new Map();
+    const st = window.PlannerFocus ? plFocusState() : null;
+    if (!st) return;
+    for (const e of st.entries || []) {
+      const running = st.id === e.id && st.startedAt != null;
+      plFocusRows.set(e.id, { running, ms: window.PlannerFocus.elapsed(st, model.now, e.id) });
+    }
+  }
+
+  function plFocusClock(ms) {
+    const total = Math.max(0, Math.floor(ms / 1000));
+    const h = Math.floor(total / 3600);
+    const m = Math.floor((total % 3600) / 60);
+    const s = total % 60;
+    return h ? `${h}:${String(m).padStart(2, '0')}:${String(s).padStart(2, '0')}` : `${m}:${String(s).padStart(2, '0')}`;
+  }
+
+  function plFocusBoundary(model) {
+    const np = plNextPrayer(model.now);
+    const prayerAt = model.now + np.inMin * 60000;
+    const fixed = model.active
+      .filter((r) => Number(r.dueAt || 0) > model.now && epochToIsoLocal(r.dueAt) === model.tIso)
+      .sort((a, b) => a.dueAt - b.dueAt)[0];
+    if (fixed && fixed.dueAt < prayerAt) return `Next: ${plClock(fixed.dueAt)} ${fixed.title}`;
+    return `Next: ${np.label} ${np.time24}${np.tomorrow ? ' tomorrow' : ''}`;
+  }
+
+  // Constraints for one day, shared by overrun repair and slot capacity (same hours, buffers and 4h budget
+  // as the fit proposal; the budget left is the conservative number Day shows).
+  function plDayConstraints(iso, model) {
+    const prefs = plPlanPrefs();
+    const at = (hhmm) => {
+      const [h, m] = hhmm.split(':').map(Number);
+      const d = plIsoDateObj(iso);
+      d.setHours(h, m, 0, 0);
+      return d.getTime();
+    };
+    let workingHours;
+    if (prefs.workStart && prefs.workEnd) {
+      const s = at(prefs.workStart);
+      let e = at(prefs.workEnd);
+      if (e <= s) e = new Date(s).setHours(24, 0, 0, 0);
+      workingHours = [[s, e]];
+    }
+    const p = computeShiaPrayerTimesForDate(iso);
+    const prayerBuffers =
+      prefs.bufBefore || prefs.bufAfter
+        ? [p.fajr, p.dhuhr, p.maghrib].map((x) => ({ epochMs: x.epochMs, beforeMin: prefs.bufBefore, afterMin: prefs.bufAfter }))
+        : [];
+    return {
+      date: iso,
+      workingHours,
+      prayerBuffers,
+      budgetMin: PL_BUDGET_MIN,
+      remainingMin: Math.max(0, PL_BUDGET_MIN - plLoadOn(iso, model)),
+      slotAt: (ms) => plCurrentSlot(ms, iso)
+    };
+  }
+
+  function plWeekConstraints(model) {
+    return Array.from({ length: 7 }, (_, i) => plDayConstraints(shiftIsoDate(model.tIso, i), model));
+  }
+
+  // One feasibility source for the Move picker, keyboard and Week drag: feasible windows for the next 7 days.
+  function plMoveFit(item, model) {
+    if (!window.PlannerFocus || !item || isHoldOrTimerRecord(item)) return null;
+    try {
+      const days = plWeekConstraints(model);
+      return window.PlannerFocus.slots({ model, id: item.id, ...days[0], days });
+    } catch {
+      return null;
+    }
+  }
+
+  // Stable revision of a record (key order ignored), to notice any edit between a preview and its apply.
+  function plRecRev(r) {
+    return r ? JSON.stringify(r, (_, v) => (v && typeof v === 'object' && !Array.isArray(v) ? Object.fromEntries(Object.keys(v).sort().map((k) => [k, v[k]])) : v)) : '';
+  }
+
+  function plFocusRevs(item, res) {
+    const ids = [item.id, ...((res && res.moves) || []).map((m) => m.id)];
+    return Object.fromEntries(ids.map((id) => [id, plRecRev(state.reminders.find((r) => r.id === id))]));
+  }
+
+  function plFocusRevsSame(revs) {
+    return Boolean(revs) && Object.entries(revs).every(([id, rev]) => plRecRev(state.reminders.find((r) => r.id === id)) === rev);
+  }
+
+  let focusOverrunCache = { key: '', res: null };
+  function plFocusOverrun(model, cur, totalMin, fresh = false) {
+    const sig = state.reminders.reduce((n, r) => Math.max(n, Number(r.updatedAt || 0)), 0);
+    const key = `${cur.item.id}|${totalMin || ''}|${Math.floor(cur.ms / 60000)}|${sig}|${state.reminders.length}`;
+    if (!fresh && focusOverrunCache.key === key) return focusOverrunCache.res;
+    const days = plWeekConstraints(model);
+    const res = window.PlannerFocus.overrun({ model, id: cur.item.id, state: cur.st, ...(totalMin ? { totalMin } : {}), ...days[0], days: days.slice(1) });
+    focusOverrunCache = { key, res };
+    return res;
+  }
+
+  function plFocusMoveRowsHtml(model, res) {
+    return res.moves
+      .map((m) => {
+        const r = model.active.find((x) => x.id === m.id);
+        if (!r) return '';
+        const est = Number(r.estMin || 20);
+        const to = m.after.planDate;
+        const loadBefore = plLoadOn(to, model);
+        const loadAfter = loadBefore + (to === model.tIso ? 0 : est);
+        return `
+          <li class="pl-focus-move" data-focus-move-id="${esc(m.id)}">
+            <span class="pl-fit-title">${esc(r.title)}</span>
+            <span class="pl-fit-why tabular">${esc(plDur(est))} · ${esc(plDayLabel(m.before.planDate || model.tIso))} to ${esc(plDayLabel(to))}, ${esc((PL_SLOT_NAMES[m.after.daySlot] || '').toLowerCase())} · ${esc(plDayLabel(to))}: ${esc(plDur(loadBefore))} to ${esc(plDur(loadAfter))} of 4h · ${esc(plDur(Math.max(0, PL_BUDGET_MIN - loadAfter)))} free</span>
+          </li>
+        `;
+      })
+      .join('');
+  }
+
+  // Overrun summary and, once opened, the before/after review. Fixed work is never part of a repair.
+  function plFocusOverrunHtml(model, cur) {
+    const est = Number(cur.item.estMin || 20);
+    const rv = state.plFocusReview && state.plFocusReview.id === cur.item.id ? state.plFocusReview : null;
+    const entry = (cur.st.entries || []).find((e) => e.id === cur.item.id);
+    const overNow = cur.running && cur.ms > est * 60000;
+    if (!rv && !overNow) return '';
+    const extra = Math.max(0, Math.ceil(cur.ms / 60000) - est);
+    if (!rv && entry && entry.quiet) {
+      return `<p class="pl-focus-note tabular">Running ${extra} min over · kept as planned</p>`;
+    }
+    const res = rv ? rv.result : plFocusOverrun(model, cur);
+    if (!res) return '';
+    const fixedToday = model.buckets.today.filter((r) => r.id !== cur.item.id && (Number(r.dueAt || 0) > 0 || isHoldOrTimerRecord(r)));
+    const keep = `<button type="button" class="pl-btn ghost sm" data-act="focus-keep" data-id="${esc(cur.item.id)}">Keep as planned</button>`;
+    if (res.manual) {
+      const flex = model.buckets.today.filter((r) => r.id !== cur.item.id && !Number(r.dueAt || 0) && !isHoldOrTimerRecord(r) && plFocusEligible(r));
+      return `
+        <div class="pl-focus-review" role="group" aria-label="Choose what to move">
+          <p class="pl-focus-q">Too many combinations to check here. Choose what to move yourself.</p>
+          <ul class="pl-fit-list">${flex
+            .slice(0, 6)
+            .map((r) => `<li class="pl-fit-row"><span class="pl-fit-title">${esc(r.title)}</span><span class="pl-fit-why tabular">${esc(plDur(r.estMin || 20))}</span><button type="button" class="pl-btn ghost sm" data-act="open-move" data-id="${esc(r.id)}" aria-label="Move ${esc(r.title)}">Move</button></li>`)
+            .join('')}</ul>
+          <div class="pl-fit-acts">${keep}</div>
+        </div>
+      `;
+    }
+    if (!res.ok && res.reason !== 'unsolvable') {
+      return `<div class="pl-focus-review"><p class="pl-focus-q tabular">Running ${extra} min over. This plan keeps its fixed place; nothing else moves.</p><div class="pl-fit-acts">${keep}</div></div>`;
+    }
+    const affected = res.moves.length;
+    const summary = `${res.overMin ? `${res.overMin} min over` : `${res.extraMin} min longer`} · ${affected} task${affected === 1 ? '' : 's'} affected`;
+    if (!rv) {
+      if (!affected && !res.overMin) return `<p class="pl-focus-note tabular">Running ${extra} min over estimate · nothing else is affected</p>`;
+      return `
+        <div class="pl-focus-over" role="status">
+          <span class="tabular">${esc(summary)}</span>
+          <button type="button" class="pl-btn secondary sm" data-act="focus-review" data-id="${esc(cur.item.id)}">Review</button>
+        </div>
+      `;
+    }
+    const shorten =
+      res.shortenTo != null && res.shortenTo < res.totalMin
+        ? `<button type="button" class="pl-btn secondary sm" data-act="focus-shorten" data-id="${esc(cur.item.id)}">Shorten to <span class="tabular">${res.shortenTo}</span> min</button>`
+        : '';
+    return `
+      <div class="pl-focus-review" role="group" aria-labelledby="pl-focus-rv-h">
+        <p class="pl-focus-q tabular" id="pl-focus-rv-h">${esc(summary)} · ${esc(cur.item.title)} becomes ${res.totalMin} min</p>
+        ${rv.note ? `<p class="pl-fit-note">${esc(rv.note)}</p>` : ''}
+        ${affected ? `<ul class="pl-fit-list" aria-label="Plans that move">${plFocusMoveRowsHtml(model, res)}</ul>` : '<p class="pl-fit-empty">Nothing can move to make room.</p>'}
+        ${fixedToday.length ? `<p class="pl-fit-stay">Fixed · unchanged: ${esc(fixedToday.slice(0, 3).map((r) => r.title).join(', '))}</p>` : ''}
+        <div class="pl-fit-acts">
+          ${affected ? `<button type="button" class="pl-btn primary" data-act="focus-apply" data-id="${esc(cur.item.id)}">Move ${affected === 1 ? 'it' : `these ${affected}`}</button>` : ''}
+          ${shorten}
+          ${keep}
+        </div>
+      </div>
+    `;
+  }
+
+  function plFocusCardHtml(model) {
+    const cur = plFocusCurrent(model);
+    if (!cur) return '';
+    const { item, running, ms } = cur;
+    const id = esc(item.id);
+    const title = esc(item.title);
+    const est = Number(item.estMin || 20);
+    const steps = Array.isArray(item.checklist) ? item.checklist : [];
+    const sw = state.plFocusSwitch && state.plFocusSwitch.from === item.id ? model.active.find((r) => r.id === state.plFocusSwitch.to) : null;
+    const stepsHtml = steps.length
+      ? `<ul class="pl-focus-steps" aria-label="Checklist">${steps
+          .map(
+            (s) => `<li><button type="button" class="pl-focus-step" role="checkbox" aria-checked="${s.done ? 'true' : 'false'}" data-act="toggle-step" data-id="${id}" data-step-id="${esc(s.id)}"><span class="pl-check-ring">${plIcon('check')}</span><span class="pl-focus-step-t">${esc(s.text)}</span></button></li>`
+          )
+          .join('')}</ul>`
+      : '';
+    const guard = sw
+      ? `
+        <div class="pl-focus-guard" role="alertdialog" aria-labelledby="pl-focus-guard-q">
+          <p class="pl-focus-q" id="pl-focus-guard-q">Pause ${title} and start ${esc(sw.title)}?</p>
+          <div class="pl-fit-acts">
+            <button type="button" class="pl-btn primary sm" data-act="focus-switch" data-id="${esc(sw.id)}">Pause current and start</button>
+            <button type="button" class="pl-btn ghost sm" data-act="focus-switch-cancel">Cancel</button>
+          </div>
+        </div>
+      `
+      : '';
+    const acts = running
+      ? `
+        <button type="button" class="pl-btn pl-btn-done" data-act="focus-done" data-id="${id}">${plIcon('check', 'sm')}<span>Done</span></button>
+        <button type="button" class="pl-btn secondary sm" data-act="focus-pause" data-id="${id}">Pause</button>
+        ${[15, 25].map((m) => `<button type="button" class="pl-btn ghost sm" data-act="focus-extend" data-id="${id}" data-min="${m}" aria-label="Extend ${title} by ${m} minutes">+${m} min</button>`).join('')}
+      `
+      : `
+        <button type="button" class="pl-btn primary sm" data-act="focus-resume" data-id="${id}">Resume</button>
+        <button type="button" class="pl-btn pl-btn-done-quiet sm" data-act="focus-done" data-id="${id}">${plIcon('check', 'sm')}<span>Done</span></button>
+      `;
+    return `
+      <section class="pl-focus" id="pl-focus" aria-labelledby="pl-focus-h" data-focus-id="${id}" data-focus-state="${running ? 'running' : 'paused'}" data-elapsed-ms="${Math.round(ms)}" data-est-min="${est}" data-over="${running && ms > est * 60000}">
+        <div class="pl-focus-top">
+          <h2 class="pl-focus-h" id="pl-focus-h">${running ? 'In focus' : 'Paused'}</h2>
+          <span class="pl-focus-clock tabular" dir="ltr"><span class="pl-focus-clock-v">${plFocusClock(ms)}</span> / ${est} min</span>
+        </div>
+        <p class="pl-focus-title">${title}</p>
+        <p class="pl-focus-meta tabular">${esc(plFocusBoundary(model))} · ${esc(plUnitLabel(item))}</p>
+        ${stepsHtml}
+        ${plFocusOverrunHtml(model, cur)}
+        ${state.plFocusJump ? `<p class="pl-focus-note">Room made on ${esc(plDayWord(state.plFocusJump))}. <button type="button" class="pl-link-btn" data-act="focus-jump" data-date="${esc(state.plFocusJump)}">Show ${esc(plDayLabel(state.plFocusJump))}</button></p>` : ''}
+        ${guard}
+        <div class="pl-focus-acts">${acts}</div>
+      </section>
+    `;
+  }
+
+  // Signature of the detail sheet's fields and staged checklist, to notice unsaved edits.
+  function wbFormSig() {
+    const form = document.getElementById('workbench-save-form');
+    if (!form) return '';
+    const vals = [...form.querySelectorAll('input, select, textarea')].map((el) => `${el.id}=${el.type === 'checkbox' ? el.checked : el.value}`);
+    return JSON.stringify([vals, state.wbDraft ? state.wbDraft.checklist : null]);
+  }
+
+  function plFocusStartHtml(item) {
+    if (!window.PlannerFocus || !plFocusEligible(item)) return '';
+    const st = plFocusState();
+    const entry = st && (st.entries || []).find((e) => e.id === item.id);
+    const running = st && st.id === item.id && st.startedAt != null;
+    if (running) return `<p class="wb-status tone-ready" role="status">In focus now. Pause or finish it from Today.</p>`;
+    const ms = entry ? window.PlannerFocus.elapsed(st, Date.now(), item.id) : 0;
+    return `
+      <div class="wb-focus">
+        <span class="tabular">${entry ? `Paused at ${esc(plFocusClock(ms))}` : 'Work on it now with a timer and its checklist'}</span>
+        <button type="button" class="pl-btn primary sm" data-act="${entry ? 'focus-resume' : 'focus-start'}" data-id="${esc(item.id)}">${entry ? 'Resume' : 'Start'}</button>
+      </div>
+    `;
+  }
+
+  function plFocusStart(id) {
+    const item = state.reminders.find((r) => r.id === id);
+    if (!window.PlannerFocus || !plFocusEligible(item)) return;
+    // Starting from the detail sheet would drop unsaved edits; ask for Save or Cancel first.
+    if (state.openSheetKind === 'workbench' && state.wbOpenSig && wbFormSig() !== state.wbOpenSig) {
+      showToast('Save or cancel your changes first, then start.');
+      return;
+    }
+    const now = Date.now();
+    const st = plFocusState();
+    if (!document.getElementById('sheet-backdrop')?.hidden) closeActiveSheet({ restoreFocus: false });
+    state.planningMode = 'day';
+    state.selectedPlanDate = '';
+    if (st && st.startedAt != null && st.id !== id) {
+      // Another plan is running: a guard asks before anything changes.
+      state.plFocusSwitch = { from: st.id, to: id };
+      state.activeTab = 'planning';
+      renderAll();
+      document.querySelector('#pl-focus [data-act="focus-switch"]')?.focus({ preventScroll: true });
+      return;
+    }
+    if (!plFocusSave(window.PlannerFocus.start(st, id, now))) return;
+    state.plFocusSwitch = null;
+    state.plFocusReview = null;
+    state.activeTab = 'planning';
+    renderAll();
+    const stage = document.getElementById('cmd-stage');
+    document.getElementById('pl-focus')?.scrollIntoView({ block: 'nearest' });
+    if (stage && !document.getElementById('pl-focus')) stage.scrollTop = 0;
+    document.querySelector('#pl-focus [data-act="focus-pause"]')?.focus({ preventScroll: true });
+    plAnnounce(`Started ${item.title}. Timer running.`);
+  }
+
+  function plFocusDone(id) {
+    const item = state.reminders.find((r) => r.id === id);
+    if (!item || item.completed || !plFocusEligible(item)) return;
+    const now = Date.now();
+    const st = plFocusState();
+    if (st) plFocusSave(window.PlannerFocus.clear(window.PlannerFocus.pause(st, now), id));
+    state.plFocusReview = null;
+    state.plFocusSwitch = null;
+    plToggleDone(item); // explicit completion, toast with Undo
+    document.querySelector('#pl-next [data-act="focus-start"], #pl-next button, #planning-head [data-act="open-date-picker"]')?.focus({ preventScroll: true });
+  }
+
+  // Extend by a few minutes: with nothing affected the estimate updates quietly; otherwise review the effect.
+  function plFocusExtend(id, minutes) {
+    const model = plModel();
+    const cur = plFocusCurrent(model);
+    if (!cur || cur.item.id !== id) return;
+    const totalMin = Number(cur.item.estMin || 20) + Number(minutes || 0);
+    const res = plFocusOverrun(model, cur, totalMin, true);
+    const quiet = (res.ok && !res.moves.length && !res.overMin) || (!res.ok && !res.manual && res.reason !== 'unsolvable');
+    if (quiet) {
+      plRecordUndo([cur.item], 'Extend');
+      cur.item.estMin = totalMin;
+      cur.item.estSource = 'user';
+      cur.item.updatedAt = Date.now();
+      plStampUndo([cur.item]);
+      saveLocalState();
+      renderAll();
+      syncAll().catch(() => {});
+      showToast(`${cur.item.title} now ${totalMin} min. Nothing else is affected.`, { undo: true });
+      document.querySelector('#pl-focus [data-act="focus-pause"]')?.focus({ preventScroll: true });
+      return;
+    }
+    state.plFocusReview = { id, totalMin, result: res, revs: plFocusRevs(cur.item, res) };
+    renderPlanningView();
+    document.querySelector('#pl-focus [data-act="focus-apply"], #pl-focus [data-act="focus-keep"]')?.focus({ preventScroll: true });
+  }
+
+  // A preview applies only to the records it showed. Any edit to the focused plan or a plan it would move
+  // (title, length, date, steps, sync) asks for a fresh review instead.
+  function plFocusRefreshReview(model, cur, rv) {
+    const res = plFocusOverrun(model, cur, rv.totalMin, true);
+    state.plFocusReview = { ...rv, result: res, revs: plFocusRevs(cur.item, res), note: 'The plan changed since this preview. Review the update before applying.' };
+    renderPlanningView();
+    document.querySelector('#pl-focus [data-act="focus-apply"], #pl-focus [data-act="focus-shorten"], #pl-focus [data-act="focus-keep"]')?.focus({ preventScroll: true });
+  }
+
+  function plFocusApply(id) {
+    const model = plModel();
+    const cur = plFocusCurrent(model);
+    const rv = state.plFocusReview;
+    if (!cur || !rv || rv.id !== id || cur.item.id !== id) return;
+    // Recompute before committing; a changed plan or a changed set of moves is never applied from an old preview.
+    const fresh = plFocusOverrun(model, cur, rv.totalMin, true);
+    const sig = (r) => JSON.stringify((r.moves || []).map((m) => [m.id, m.after]));
+    if (!plFocusRevsSame(rv.revs) || !fresh.ok || !fresh.moves.length || sig(fresh) !== sig(rv.result)) {
+      plFocusRefreshReview(model, cur, rv);
+      return;
+    }
+    const moved = fresh.moves.map((m) => state.reminders.find((r) => r.id === m.id)).filter(Boolean);
+    plRecordUndo([cur.item, ...moved], 'Make room');
+    for (const m of fresh.moves) plMoveItem(state.reminders.find((r) => r.id === m.id), m.after.planDate, m.after.daySlot);
+    cur.item.estMin = fresh.totalMin;
+    cur.item.estSource = 'user';
+    cur.item.updatedAt = Date.now();
+    plFocusSave(window.PlannerFocus.acknowledge(cur.st, true)); // this overrun is decided; no repeat prompt
+    state.plFocusReview = null;
+    const dest = fresh.moves[0].after.planDate;
+    state.plFocusJump = dest;
+    const where = fresh.moves.map((m) => `${state.reminders.find((r) => r.id === m.id)?.title || 'a plan'} to ${plDayWord(m.after.planDate)}`);
+    plAfterMoves([cur.item, ...moved], `Moved ${where.join(', ')} to make room`, '');
+    document.querySelector('#pl-focus [data-act="focus-jump"], #pl-focus [data-act="focus-pause"]')?.focus({ preventScroll: true });
+  }
+
+  function plFocusShorten(id) {
+    const model = plModel();
+    const cur = plFocusCurrent(model);
+    const rv = state.plFocusReview;
+    const to = rv && rv.id === id ? rv.result.shortenTo : null;
+    if (!cur || cur.item.id !== id || !(to > 0)) return;
+    if (!plFocusRevsSame(rv.revs)) {
+      plFocusRefreshReview(model, cur, rv);
+      return;
+    }
+    plRecordUndo([cur.item], 'Shorten estimate');
+    cur.item.estMin = to;
+    cur.item.estSource = 'user';
+    cur.item.updatedAt = Date.now();
+    plStampUndo([cur.item]);
+    plFocusSave(window.PlannerFocus.acknowledge(cur.st, true));
+    state.plFocusReview = null;
+    saveLocalState();
+    renderAll();
+    syncAll().catch(() => {});
+    showToast(`${cur.item.title} set to ${to} min so today fits in place`, { undo: true });
+  }
+
   // Desktop context only. Phone keeps one column in the established order.
   function plWideLayout() {
     return Boolean(window.matchMedia && window.matchMedia('(min-width: 1024px)').matches);
@@ -8202,15 +8647,18 @@
     const overdueLead = plOverdueSet(model, snap)[0];
     const skipIds = new Set();
     if (overdueLead && todaySet.has(overdueLead) && !isReadyNowItem(overdueLead, model.now)) skipIds.add(overdueLead.id);
-    const nextItem = ['today', 'resume'].includes(kind) ? snap.next.item : null;
+    // A focus session (running or paused) is the lead decision; the next card waits until it is done.
+    const focusCard = plFocusCardHtml(model);
+    const nextItem = !focusCard && ['today', 'resume'].includes(kind) ? snap.next.item : null;
     if (nextItem && todaySet.has(nextItem)) skipIds.add(nextItem.id);
     const ready = plReadySectionHtml(model);
     const overdue = plOverdueCardHtml(model, snap, { asRow: Boolean(overdueLead && skipIds.has(overdueLead.id)) });
     // Whichever urgent set holds the snapshot's next decision leads; the other follows directly.
     // An applied fit stays undoable at the top; an open proposal is the decision right after urgent work.
     let main = plFitDoneHtml() + (kind === 'overdue' ? overdue + ready : ready + overdue) + plDeadlinesCardHtml(model, snap);
+    main += focusCard;
     main += plFitCardHtml(model, snap);
-    main += plNextCardHtml(model, snap, { asRow: Boolean(nextItem && skipIds.has(nextItem.id)) });
+    if (!focusCard) main += plNextCardHtml(model, snap, { asRow: Boolean(nextItem && skipIds.has(nextItem.id)) });
     const b = model.buckets;
     const earlierLeads = todayEmpty || kind === 'earlier';
     const contextUseful = (earlierN > 0 && !earlierLeads) || b.upcoming.length > 0 || b.waiting.length > 0 || b.someday.length > 0;
@@ -8373,11 +8821,22 @@
       return '<div class="pl-empty"><h2>No active plans</h2><p>Plans you add are grouped by business unit here.</p></div>';
     }
     const open = state.plOpenDomains || {};
+    // Per area: the next unblocked action in the shared snapshot order, and how many plans wait on someone or something.
+    const snap = plSnapshot(model);
+    const order = snap ? snap.active : model.active;
+    const waits = (r) =>
+      (isHoldOrTimerRecord(r) && Number(r.matureAt || r.dueAt || 0) > model.now) ||
+      Boolean(r.blocked) ||
+      r.delegationStatus === 'blocked' ||
+      (Boolean(r.assigneeName) && ['sent', 'seen', 'working'].includes(r.delegationStatus));
+    const actionable = (r) => !waits(r) && r.kind !== 'parked' && plBucket(r, model.now, model.tIso) !== 'someday';
     return entries
       .map(({ dom, items }) => {
         const mins = items.reduce((s, r) => s + Number(r.estMin || 20), 0);
         const earlierN = items.filter((r) => isCarriedOverItem(r, model.now)).length;
         const todayN = items.filter((r) => matchesPlanDateFilter(r, model.tIso, model.now)).length;
+        const waitingN = items.filter(waits).length;
+        const nextUp = order.find((r) => dom.match(r) && actionable(r));
         const sorted = [...items].sort(
           (a, b) =>
             ['today', 'earlier', 'upcoming', 'waiting', 'someday'].indexOf(plBucket(a, model.now, model.tIso)) -
@@ -8388,8 +8847,9 @@
           <details class="bu-plan-card pl-domain" data-domain="${dom.id}"${open[dom.id] ? ' open' : ''}>
             <summary>
               <span class="pl-domain-title">${esc(dom.title)}</span>
-              <span class="pl-domain-meta tabular">${items.length} plan${items.length === 1 ? '' : 's'} · ${esc(plDur(mins))}${todayN ? ` · ${todayN} today` : ''}${earlierN ? ` · ${earlierN} earlier` : ''}</span>
+              <span class="pl-domain-meta tabular">${items.length} plan${items.length === 1 ? '' : 's'} · ${esc(plDur(mins))}${todayN ? ` · ${todayN} today` : ''}${earlierN ? ` · ${earlierN} earlier` : ''}${waitingN ? ` · ${waitingN} waiting` : ''}</span>
               ${plIcon('chevron', 'pl-drawer-chev')}
+              <span class="pl-domain-next">${nextUp ? `Next: <span class="pl-domain-next-t">${esc(nextUp.title)}</span>` : 'Nothing to act on now'}</span>
             </summary>
             ${plRowsHtml(sorted, model.now, { showDate: true })}
             <form class="pl-inline-form" data-inline-bu-form="${dom.id}">
@@ -8543,6 +9003,7 @@
     const root = document.getElementById('view-planning');
     if (!root) return;
     const model = plModel();
+    plFocusRefreshRows(model);
     const mode = normalizePlanningMode(state.planningMode);
     state.planningMode = mode;
     if (
@@ -9379,16 +9840,32 @@
     const cur = itemIsoDate(item);
     state.plMove = { id, date: cur && cur >= model.tIso ? cur : model.tIso, slot: plSlotOf(item) };
     const est = Number(item.estMin || 20);
+    // Where can this go? Feasible prayer windows per day with the minutes left after it (js/planning/focus.js).
+    // When the search is too large the picker still works; it just says the check was not complete.
+    const fit = plMoveFit(item, model);
+    state.plMove.fit = fit && Array.isArray(fit.slots) ? fit.slots : [];
+    const fitNote = fit && fit.manual
+      ? '<p class="pl-sheet-p pl-move-manual" role="status">Free time could not be checked for every window here. Choose the day and window yourself; the 4h load below still applies.</p>'
+      : '';
     const opts = [];
     for (let i = 0; i < 7; i++) {
       const iso = shiftIsoDate(model.tIso, i);
       const onDay = plItemsOn(iso, model).some((r) => r.id === item.id);
       const after = plLoadOn(iso, model) + (onDay ? 0 : est);
       const over = after - PL_BUDGET_MIN;
+      const daySlots = state.plMove.fit.filter((s) => s.date === iso);
+      const best = daySlots.sort((a, b) => b.remainingMin - a.remainingMin)[0];
+      const room = !fit || fit.manual || !Array.isArray(fit.slots)
+        ? ''
+        : best
+          ? ` · <span class="pl-move-fits">${esc(PL_SLOT_NAMES[best.slot] || 'Free')} ${esc(plDur(best.remainingMin))} free</span>`
+          : fit.reason === 'no-fit' || fit.ok
+            ? ' · <span class="pl-warn">No window fits</span>'
+            : '';
       opts.push(`
-        <button type="button" class="pl-day-opt" data-act="move-pick-date" data-move-date="${iso}" aria-pressed="${state.plMove.date === iso}">
+        <button type="button" class="pl-day-opt${best ? ' is-fit' : ''}" data-act="move-pick-date" data-move-date="${iso}" aria-pressed="${state.plMove.date === iso}">
           <span class="pl-opt-l"><strong>${esc(plDayLabel(iso))}</strong>${i < 2 ? `<span>${esc(plShortDate(iso))}</span>` : ''}</span>
-          <span class="pl-opt-r tabular">${over > 0 ? `<span class="pl-warn">Over by ${esc(plDur(over))}</span>` : `${esc(plDur(after))} of 4h`}</span>
+          <span class="pl-opt-r tabular">${over > 0 ? `<span class="pl-warn">Over by ${esc(plDur(over))}</span>` : `${esc(plDur(after))} of 4h`}${room}</span>
         </button>
       `);
     }
@@ -9399,6 +9876,7 @@
       </button>
     `);
     const body = `
+      ${fitNote}
       <div class="pl-opt-list" role="group" aria-label="Date">${opts.join('')}</div>
       <div class="pl-field">
         <label for="pl-move-other">Another date</label>
@@ -9447,9 +9925,14 @@
     const onDay = plItemsOn(mv.date, model).some((r) => r.id === item.id);
     const after = plLoadOn(mv.date, model) + (onDay ? 0 : Number(item.estMin || 20));
     const over = after - PL_BUDGET_MIN;
+    const slotFree = (mv.fit || []).filter((s) => s.date === mv.date);
+    const here = slotFree.find((s) => s.slot === mv.slot);
+    const windows = slotFree.length
+      ? ` Free after it: ${slotFree.map((s) => `${PL_SLOT_NAMES[s.slot] || 'Day'} ${plDur(s.remainingMin)}`).join(', ')}.${here ? '' : ` ${PL_SLOT_NAMES[mv.slot]} has no room for it.`}`
+      : '';
     sumEl.innerHTML = `${esc(plDayLabel(mv.date))}, ${esc(PL_SLOT_NAMES[mv.slot].toLowerCase())}. ${esc(plDayLabel(mv.date))} becomes <span class="tabular">${esc(plDur(after))}</span> of 4h${
       over > 0 ? `, <span class="pl-warn tabular">over by ${esc(plDur(over))}</span>` : ''
-    }.${item.hasAlarm && Number(item.dueAt) > 0 ? ` Its ${esc(plClock(item.dueAt))} alert moves with it.` : ''}`;
+    }.${esc(windows)}${item.hasAlarm && Number(item.dueAt) > 0 ? ` Its ${esc(plClock(item.dueAt))} alert moves with it.` : ''}`;
     btn.textContent = over > 0 ? 'Move anyway' : 'Move';
   }
 
@@ -9814,6 +10297,112 @@
       case 'open-alarm-review':
         plOpenAlarmReview();
         return true;
+      case 'tk-save-view': {
+        const views = tkSavedViews();
+        const name = btn.getAttribute('data-name') || 'Saved view';
+        if (views.length >= 6) {
+          showToast('Six saved views is the limit. Remove one first.');
+          return true;
+        }
+        if (tkStoreViews([...views, { name, f: { ...tkFilters() }, q: String(state.tkQuery || '').trim() }])) showToast(`Saved view: ${name}`);
+        renderTasksView();
+        document.querySelector('#view-tasks [data-act="tk-apply-view"]:last-of-type, #tk-search')?.focus({ preventScroll: true });
+        return true;
+      }
+      case 'tk-apply-view': {
+        const v = tkSavedViews()[Number(btn.getAttribute('data-idx'))];
+        if (!v) return true;
+        state.tkFilters = { cat: '', unit: '', pri: '', recur: '', date: '', ...v.f };
+        state.taskFilter = 'all';
+        state.tkQuery = v.q || '';
+        renderTasksView();
+        document.querySelector(`#view-tasks [data-act="tk-apply-view"][data-idx="${CSS.escape(btn.getAttribute('data-idx') || '')}"]`)?.focus({ preventScroll: true });
+        plAnnounce(`Showing ${v.name}`);
+        return true;
+      }
+      case 'tk-del-view': {
+        const views = tkSavedViews();
+        const i = Number(btn.getAttribute('data-idx'));
+        if (!views[i]) return true;
+        const [gone] = views.splice(i, 1);
+        tkStoreViews(views);
+        renderTasksView();
+        document.getElementById('tk-search')?.focus({ preventScroll: true });
+        plAnnounce(`Removed saved view ${gone.name}`);
+        return true;
+      }
+      case 'focus-start':
+      case 'focus-resume':
+        plFocusStart(id);
+        return true;
+      case 'focus-pause': {
+        const st = plFocusState();
+        if (!st || st.startedAt == null || !window.PlannerFocus) return true;
+        plFocusSave(window.PlannerFocus.pause(st, Date.now()));
+        renderAll();
+        document.querySelector('#pl-focus [data-act="focus-resume"]')?.focus({ preventScroll: true });
+        plAnnounce('Paused. Progress is kept.');
+        return true;
+      }
+      case 'focus-switch': {
+        const st = plFocusState();
+        if (!window.PlannerFocus || !state.plFocusSwitch || state.plFocusSwitch.to !== id) return true;
+        plFocusSave(window.PlannerFocus.switchTo(st, id, Date.now()));
+        state.plFocusSwitch = null;
+        state.plFocusReview = null;
+        renderAll();
+        document.querySelector('#pl-focus [data-act="focus-pause"]')?.focus({ preventScroll: true });
+        plAnnounce(`Paused the previous plan and started ${state.reminders.find((r) => r.id === id)?.title || 'the new one'}.`);
+        return true;
+      }
+      case 'focus-switch-cancel':
+        state.plFocusSwitch = null;
+        renderPlanningView();
+        document.querySelector('#pl-focus [data-act="focus-pause"], #pl-focus [data-act="focus-resume"]')?.focus({ preventScroll: true });
+        return true;
+      case 'focus-done':
+        plFocusDone(id);
+        return true;
+      case 'focus-extend':
+        plFocusExtend(id, btn.getAttribute('data-min'));
+        return true;
+      case 'focus-review': {
+        const model = plModel();
+        const cur = plFocusCurrent(model);
+        if (!cur || cur.item.id !== id) return true;
+        const res = plFocusOverrun(model, cur, 0, true);
+        // The reviewed total is frozen so Apply checks the same request, not one that grew while reading.
+        state.plFocusReview = { id, totalMin: res.totalMin || 0, result: res, revs: plFocusRevs(cur.item, res) };
+        renderPlanningView();
+        document.querySelector('#pl-focus [data-act="focus-apply"], #pl-focus [data-act="focus-shorten"], #pl-focus [data-act="focus-keep"]')?.focus({ preventScroll: true });
+        return true;
+      }
+      case 'focus-apply':
+        plFocusApply(id);
+        return true;
+      case 'focus-shorten':
+        plFocusShorten(id);
+        return true;
+      case 'focus-keep': {
+        const st = plFocusState();
+        if (st && window.PlannerFocus) plFocusSave(window.PlannerFocus.acknowledge(st, true));
+        state.plFocusReview = null;
+        renderPlanningView();
+        document.querySelector('#pl-focus [data-act="focus-done"]')?.focus({ preventScroll: true });
+        plAnnounce('Kept as planned. Planner will not ask again for this overrun.');
+        return true;
+      }
+      case 'focus-jump': {
+        const date = btn.getAttribute('data-date') || '';
+        state.plFocusJump = '';
+        if (/^\d{4}-\d{2}-\d{2}$/.test(date)) {
+          state.planningMode = 'day';
+          state.selectedPlanDate = date;
+          renderPlanningView();
+          document.querySelector('#planning-head [data-act="open-date-picker"]')?.focus({ preventScroll: true });
+        }
+        return true;
+      }
       case 'fit-time':
       case 'fit-custom-go': {
         let min = Number(btn.getAttribute('data-min') || 0);
@@ -9954,11 +10543,15 @@
   function plBindWeekDrag(stage) {
     if (!stage) return;
     let dragId = '';
+    let dragFit = null; // the same feasibility result the Move picker and keyboard use
     const clearDrop = () => stage.querySelectorAll('.pl-week-day.is-drop').forEach((el) => el.classList.remove('is-drop', 'is-drop-over'));
+    // Feasible windows on a date for the dragged plan: null when unknown (manual), [] when nothing fits.
+    const fitOn = (iso) => (!dragFit || dragFit.manual || !Array.isArray(dragFit.slots) ? null : dragFit.slots.filter((s) => s.date === iso));
     stage.addEventListener('dragstart', (e) => {
       const row = e.target.closest?.('[data-drag-id]');
       if (!row) return;
       dragId = row.getAttribute('data-drag-id') || '';
+      dragFit = plMoveFit(state.reminders.find((r) => r.id === dragId), plModel());
       try {
         e.dataTransfer.effectAllowed = 'move';
         e.dataTransfer.setData('text/plain', dragId);
@@ -9969,6 +10562,7 @@
       e.target.closest?.('[data-drag-id]')?.classList.remove('is-dragging');
       clearDrop();
       dragId = '';
+      dragFit = null;
     });
     stage.addEventListener('dragover', (e) => {
       const day = e.target.closest?.('[data-drop-date]');
@@ -9980,10 +10574,12 @@
       const model = plModel();
       const onDay = plItemsOn(iso, model).some((r) => r.id === item.id);
       const after = plLoadOn(iso, model) + (onDay ? 0 : Number(item.estMin || 20));
+      const slots = fitOn(iso);
+      const best = slots && [...slots].sort((a, b) => b.remainingMin - a.remainingMin)[0];
       clearDrop();
       day.classList.add('is-drop');
-      day.classList.toggle('is-drop-over', after > PL_BUDGET_MIN);
-      day.setAttribute('data-drop-load', `${plDur(after)} of 4h`);
+      day.classList.toggle('is-drop-over', after > PL_BUDGET_MIN || (slots !== null && !best));
+      day.setAttribute('data-drop-load', `${plDur(after)} of 4h${best ? ` · ${PL_SLOT_NAMES[best.slot] || 'Free'} ${plDur(best.remainingMin)} free` : slots ? ' · no window fits' : ''}`);
     });
     stage.addEventListener('drop', (e) => {
       const day = e.target.closest?.('[data-drop-date]');
@@ -9995,20 +10591,29 @@
       dragId = '';
       if (!item) return;
       const model = plModel();
+      // Recheck at drop time with the same source as the picker; the plan may have changed during the drag.
+      dragFit = plMoveFit(item, model);
       const onDay = plItemsOn(iso, model).some((r) => r.id === item.id);
       const after = plLoadOn(iso, model) + (onDay ? 0 : Number(item.estMin || 20));
-      if (after > PL_BUDGET_MIN) {
+      const slots = fitOn(iso);
+      const keepSlot = slots && slots.find((s) => s.slot === plSlotOf(item));
+      const target = keepSlot || (slots && [...slots].sort((a, b) => b.remainingMin - a.remainingMin)[0]);
+      dragFit = null;
+      // Over budget, no feasible window, or an incomplete check: confirm in the Move picker, preselected,
+      // exactly as the keyboard path would. Otherwise move into a feasible window with Undo.
+      if (after > PL_BUDGET_MIN || !target) {
         plOpenMoveSheet(item.id);
         if (state.plMove) {
           state.plMove.date = iso;
+          if (target) state.plMove.slot = target.slot;
           plUpdateMoveSummary();
         }
         return;
       }
       plRecordUndo([item], 'Move');
-      plMoveItem(item, iso, '');
+      plMoveItem(item, iso, target.slot);
       state.selectedPlanDate = iso === todayIso() ? '' : iso;
-      plAfterMoves([item], `Moved to ${plDayWord(iso)}`, item.id);
+      plAfterMoves([item], `Moved to ${plDayWord(iso)}, ${(PL_SLOT_NAMES[target.slot] || '').toLowerCase()}`, item.id);
     });
   }
 
@@ -10233,6 +10838,7 @@
     const root = document.getElementById('view-tasks');
     if (!root) return;
     const model = plModel();
+    plFocusRefreshRows(model);
     const now = model.now;
     const f = tkFilters();
     const q = String(state.tkQuery || '').trim().toLowerCase();
@@ -10315,6 +10921,7 @@
             </div>`
           : ''
       }
+      ${tkSavedViewsHtml(applied.length > 0 || Boolean(q), applied.map(([k, v]) => valueLabel(k, v)))}
       <div class="tk-body" id="tk-body">${body || empty}</div>
     `;
     root.setAttribute('data-count-ready', String(ready.length));
@@ -10333,6 +10940,41 @@
         row.querySelector('.pl-row-main')?.focus({ preventScroll: true });
       }, 40);
     }
+  }
+
+  // Saved views: the current search and filters, kept on this device for the paired owner (up to 6).
+  const TK_VIEWS_KEY = 'theo_cmd_task_views_v1';
+  function tkSavedViews() {
+    try {
+      const raw = JSON.parse(localStorage.getItem(TK_VIEWS_KEY) || 'null');
+      return raw && raw.owner === plFitOwnerTag() && Array.isArray(raw.views) ? raw.views.slice(0, 6) : [];
+    } catch {
+      return [];
+    }
+  }
+  function tkStoreViews(views) {
+    try {
+      localStorage.setItem(TK_VIEWS_KEY, JSON.stringify({ owner: plFitOwnerTag(), views: views.slice(0, 6) }));
+      return true;
+    } catch {
+      return false;
+    }
+  }
+  function tkSavedViewsHtml(canSave, labels) {
+    const views = tkSavedViews();
+    if (!views.length && !canSave) return '';
+    const q = String(state.tkQuery || '').trim();
+    const cur = JSON.stringify([tkFilters(), q]);
+    return `
+      <div class="tk-views" role="group" aria-label="Saved views">
+        ${views
+          .map(
+            (v, i) => `<span class="tk-view${JSON.stringify([v.f, v.q]) === cur ? ' is-on' : ''}"><button type="button" class="pl-chip" data-act="tk-apply-view" data-idx="${i}" aria-label="Show saved view ${esc(v.name)}">${esc(v.name)}</button><button type="button" class="pl-icon-btn" data-act="tk-del-view" data-idx="${i}" aria-label="Remove saved view ${esc(v.name)}">${plIcon('x', 'sm')}</button></span>`
+          )
+          .join('')}
+        ${canSave && !views.some((v) => JSON.stringify([v.f, v.q]) === cur) ? `<button type="button" class="pl-link-btn" data-act="tk-save-view" data-name="${esc([...labels, q ? `"${q}"` : ''].filter(Boolean).join(' · ').slice(0, 40))}">Save this view</button>` : ''}
+      </div>
+    `;
   }
 
   function tkOpenFilterSheet() {
@@ -12900,6 +13542,7 @@
       <form id="workbench-save-form" class="np-form" autocomplete="off">
         <input type="hidden" id="wb-task-id" value="${esc(item.id)}">
         ${wbStatusHtml(item)}
+        ${plFocusStartHtml(item)}
 
         <div class="np-section">
           <label class="np-label" for="wb-title">Title</label>
@@ -13074,6 +13717,7 @@
     backdrop.hidden = false;
     body.scrollTop = 0;
     body.scrollLeft = 0;
+    state.wbOpenSig = wbFormSig();
   }
 
   async function refreshIngestTokensFromStore() {
@@ -14487,7 +15131,8 @@
     'confirm-delete', 'delete', 'apply-earlier-review', 'apply-bulk-preview', 'apply-move', 'wb-complete', 'set-del-stage',
     'snooze-1d', 'snooze-3d', 'release-now', 'set-day-slot', 'set-horizon', 'toggle-focus-outcome', 'undo-bulk-triage',
     'dl-share', 'dl-nudge', 'person-digest', 'whatsapp', 'alarm-done', 'alarm-snooze', 'alarm-drop',
-    'fit-time', 'fit-custom-go', 'fit-apply', 'fit-swap', 'fit-undo', 'fit-set-est', 'fit-cancel'
+    'fit-time', 'fit-custom-go', 'fit-apply', 'fit-swap', 'fit-undo', 'fit-set-est', 'fit-cancel',
+    'focus-start', 'focus-resume', 'focus-pause', 'focus-done', 'focus-apply', 'focus-shorten', 'focus-keep', 'focus-switch', 'focus-extend'
   ]);
   let lastGuardedTap = null;
   function installTapGuard() {
@@ -16158,6 +16803,57 @@
     // Crossing the desktop width adds or removes the context column, so Day re-renders (deferred while typing).
     window.matchMedia?.('(min-width: 1024px)')?.addEventListener?.('change', () => {
       if (state.activeTab === 'planning') requestBackgroundRender();
+    });
+    // Focus clock: one ticker updates the visible card without re-rendering; crossing the estimate re-renders
+    // once so the overrun decision appears. Elapsed time never writes a record.
+    setInterval(() => {
+      const card = document.getElementById('pl-focus');
+      if (!card || card.dataset.focusState !== 'running' || !window.PlannerFocus) return;
+      const st = plFocusState();
+      if (!st || st.startedAt == null) {
+        requestBackgroundRender();
+        return;
+      }
+      const ms = window.PlannerFocus.elapsed(st, Date.now(), st.id);
+      card.setAttribute('data-elapsed-ms', String(Math.round(ms)));
+      const v = card.querySelector('.pl-focus-clock-v');
+      if (v) v.textContent = plFocusClock(ms);
+      const over = ms > Number(card.dataset.estMin || 0) * 60000;
+      if (String(over) !== card.dataset.over) requestBackgroundRender();
+    }, 1000);
+    document.addEventListener('keydown', (e) => {
+      if (e.isComposing || e.ctrlKey || e.metaKey || e.altKey) return;
+      const sheetOpen = document.getElementById('sheet-backdrop')?.hidden === false;
+      // Escape cancels the "start another plan" guard and leaves the running plan untouched.
+      if (e.key === 'Escape' && state.plFocusSwitch && !sheetOpen) {
+        e.preventDefault();
+        state.plFocusSwitch = null;
+        renderPlanningView();
+        document.querySelector('#pl-focus [data-act="focus-pause"], #pl-focus [data-act="focus-resume"]')?.focus({ preventScroll: true });
+        return;
+      }
+      // m opens the Move picker for the focused plan row, the same picker as its Move button.
+      if ((e.key === 'm' || e.key === 'M') && !sheetOpen && !isFormControlFocused()) {
+        const holder = document.activeElement?.closest?.('[data-row-id]');
+        const id = holder?.getAttribute('data-row-id') || '';
+        const item = id && state.reminders.find((r) => r.id === id && !r.completed && !r.deleted);
+        if (item && !(isHoldOrTimerRecord(item) && Number(item.matureAt || item.dueAt || 0) > Date.now())) {
+          e.preventDefault();
+          plOpenMoveSheet(id);
+        }
+        return;
+      }
+      // Arrow keys walk the Move picker's dates; the summary (aria-live) speaks the resulting load.
+      if (['ArrowDown', 'ArrowUp'].includes(e.key) && sheetOpen && e.target?.matches?.('#sheet-dialog[data-sheet-kind="move"] [data-move-date]')) {
+        const opts = [...document.querySelectorAll('#sheet-body [data-move-date]')];
+        const i = opts.indexOf(e.target);
+        const next = opts[(i + (e.key === 'ArrowDown' ? 1 : -1) + opts.length) % opts.length];
+        if (next) {
+          e.preventDefault();
+          next.focus({ preventScroll: false });
+          next.click();
+        }
+      }
     });
     // Enter in the custom minutes box fits that allowance, like its Fit button.
     document.addEventListener('keydown', (e) => {
