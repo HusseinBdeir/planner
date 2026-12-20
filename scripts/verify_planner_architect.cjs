@@ -805,7 +805,7 @@ async function runCdpUiSuite() {
 
     // Scenario 2: Mobile 390x844 + ?ingest= URL share capture
     await scenario(
-      'Mobile 390x844: ?ingest= URL auto-plan & responsive geometry',
+      'Mobile 390x844: ?ingest= private draft, explicit save & responsive geometry',
       {
         width: 390,
         height: 844,
@@ -814,7 +814,28 @@ async function runCdpUiSuite() {
         seedScript: seedLedger
       },
       async (t) => {
-        await t.waitFor(`window.location.search === ''`, 'query string stripped via replaceState');
+        await t.waitFor(`window.location.search === '' && window.location.hash === ''`, 'private share removed from URL');
+        const original = 'check blanca cabana maintenance tomorrow morning';
+        const edited = original.replace('maintenance', 'roof maintenance');
+        const savedIds = () => t.ev(`JSON.parse(localStorage.theo_command_state_v1).reminders.map(r => r.id).sort()`);
+        const initialIds = ['old_1', 'old_2', 'old_ready_1', 't_1', 't_2'];
+        assert.deepStrictEqual(await savedIds(), initialIds, 'opening an ingest link must not create a plan');
+        const draft = await t.ev(`(() => {
+          const inp = document.getElementById('capture-input');
+          const text = inp.value;
+          if (inp.disabled || inp.readOnly || !inp.getClientRects().length) throw Error('shared draft is not editable');
+          inp.focus();
+          inp.value = ${JSON.stringify(edited)};
+          inp.dispatchEvent(new Event('input', { bubbles: true }));
+          return text;
+        })()`);
+        assert.strictEqual(draft, original, 'exact shared text must open in the capture input');
+        assert.deepStrictEqual(await savedIds(), initialIds, 'editing the draft must not save it');
+        assert.ok(!t.relayCalls.some(c => /cabana/i.test(JSON.stringify(c.body))), 'private draft leaked to relay');
+        await t.ev(`document.getElementById('capture-submit-btn').click()`);
+        await t.waitFor(`JSON.parse(localStorage.theo_command_state_v1).reminders.length === 6`, 'explicit Add creates one plan');
+        const ids = await savedIds();
+        assert.deepStrictEqual(ids.filter(id => initialIds.includes(id)), initialIds, 'save preserved original plans');
         const mob = await t.ev(`(() => {
           const inp = document.getElementById('capture-input');
           const st = JSON.parse(localStorage.getItem('theo_command_state_v1'));
@@ -823,10 +844,10 @@ async function runCdpUiSuite() {
             vw: window.innerWidth,
             capFont: parseFloat(getComputedStyle(inp).fontSize),
             titlesInPlan: document.querySelectorAll('#view-planning [title], #capture-bar-wrap [title]').length,
-            hasCabana: st.reminders.some(r => /cabana/i.test(r.title) && r.buId === 'hospitality' && r.daySlot === 'morning')
+            hasCabana: st.reminders.some(r => /cabana/i.test(r.title) && /roof/i.test(r.title) && r.buId === 'hospitality' && r.daySlot === 'morning')
           };
         })()`);
-        assert.ok(mob.hasCabana, '?ingest= URL item planned automatically with hospitality + morning');
+        assert.ok(mob.hasCabana, 'explicit save uses the edited share with hospitality + morning');
         assert.ok(mob.scrollW <= mob.vw, `mobile scrollWidth ${mob.scrollW} > ${mob.vw}`);
         assert.ok(mob.capFont >= 16, `mobile capture textarea font must be >= 16px (got ${mob.capFont})`);
         assert.strictEqual(mob.titlesInPlan, 0, 'zero native [title] tooltips on mobile');

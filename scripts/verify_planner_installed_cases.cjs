@@ -36,6 +36,8 @@ const rules = {
 };
 const cases = {
   manifest: 'Today and Capture shortcuts, POST share fields, standalone launch',
+  worker: 'Duplicate local and remote alerts across a worker restart, exact safe click route, private POST redirect',
+  recovery: 'Durable operation IDs, lost and delayed acknowledgements, owner scope, same-plan conflict and remote deletion',
   upgrade: 'Activate the new shell over 45.7.0, preserve NAV and unsynced work, retire stale code, open offline',
   cache: 'Only static shell files and designated NAV entries survive. No private query, API, shared text or staff token',
   post: 'A controlled POST redirects locally to the encoded private fragment. Edit and explicitly save once',
@@ -46,8 +48,13 @@ const cases = {
   conflict: 'A second device edits the same plan while offline. Surface both versions and require explicit resolution',
   auth: 'Revoke A with pending work. B sees and uploads none of A. Reauthenticate A and recover the pending work',
   permission: 'Withdraw permission on resume. No automatic prompt or delivery, keep explicit alarms and preferences',
+  delivery: 'One explicit alarm, one mocked alert across repeated resumes and a restart',
+  muted: 'No delivery without alert opt-in, even with permission granted',
   notification: 'Repeated delivery yields one alert. Open the exact item, give a useful fallback for resolved or missing items',
-  standalone: 'Standalone insets, keyboard, back navigation and browser fallback preserve the draft',
+  fallback: 'Resolved and missing notification routes explain why and provide a usable task list',
+  insets: 'Standalone controls clear the simulated top and bottom safe areas',
+  standalone: 'Standalone Capture shortcut, keyboard and back navigation preserve the draft',
+  browser: 'Browser fallback supports keyboard capture and persists one record',
   routines: 'Off by default, preview and test before enabling, show trigger, scope, example, quiet hours and last run, pause and delete',
   rules: 'First open after Fajr prepares only a draft. Respect quiet hours, dismissal, unresolved promises, two deferrals and opt-in',
   performance: '30 warm local Today renders and visible input paints. Nearest-rank p95 must be strictly below both limits'

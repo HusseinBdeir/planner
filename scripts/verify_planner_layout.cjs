@@ -720,7 +720,7 @@ async function acquireSharedLightSeat(label) {
 
 // Static server for the app under test plus one headless browser with a throwaway profile.
 // Returns the CDP connection, the base URL and a close() that removes everything again.
-async function launch(label) {
+async function launch(label, { serve = startStatic, localOnly = false } = {}) {
   const seat = await acquireSharedLightSeat(label);
   const userDataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'planner-layout-verify-'));
   let srv = null;
@@ -737,8 +737,14 @@ async function launch(label) {
   try {
     const cdpPort = await freePort();
     let port;
-    ({ srv, port } = await startStatic(APP_ROOT));
-    proc = spawn(findBrowser(), ['--headless=new', `--remote-debugging-port=${cdpPort}`, `--user-data-dir=${userDataDir}`, '--no-first-run', '--no-default-browser-check', '--disable-gpu', '--mute-audio', '--hide-scrollbars', 'about:blank'], { stdio: 'ignore', windowsHide: true });
+    ({ srv, port } = await serve(APP_ROOT));
+    // Installed tests run a real worker. Fence worker traffic too, including
+    // loopback probes outside the mock origin. Its server rejects proxy requests.
+    const fence = localOnly ? [
+      `--proxy-server=http://127.0.0.1:${port}`, `--proxy-bypass-list=<-loopback>;127.0.0.1:${port}`,
+      '--host-resolver-rules=MAP * ~NOTFOUND, EXCLUDE 127.0.0.1', '--disable-background-networking', '--disable-quic'
+    ] : [];
+    proc = spawn(findBrowser(), ['--headless=new', `--remote-debugging-port=${cdpPort}`, `--user-data-dir=${userDataDir}`, ...fence, '--no-first-run', '--no-default-browser-check', '--disable-gpu', '--mute-audio', '--hide-scrollbars', 'about:blank'], { stdio: 'ignore', windowsHide: true });
     let version = null;
     for (let i = 0; i < 60 && !version; i++) {
       await sleep(250);
@@ -3075,5 +3081,5 @@ if (require.main === module) {
     process.exit(1);
   });
 } else {
-  module.exports = { APP_ROOT, STRICT, ONLY, wanted, flag, arg, NOW, TIMEZONE, HOUR, TODAY, TOMORROW, day, VIEWPORTS, SEL, q, ROSTER, plan, hold, launch, openPage, pageErrors, sleep, J, Pending };
+  module.exports = { APP_ROOT, STRICT, ONLY, wanted, flag, arg, NOW, TIMEZONE, HOUR, TODAY, TOMORROW, day, VIEWPORTS, SEL, q, ROSTER, plan, hold, launch, openPage, pageErrors, sleep, J, Pending, MIME };
 }
