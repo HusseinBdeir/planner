@@ -2,14 +2,18 @@
   "id": "./",
   "name": "Planner",
   "short_name": "Planner",
-  "description": "Standalone Executive & Personal Planner for 2x4 Bento Planning, Smart Tasks & Wait Timers, BHFIRMS Task Delegation, Daily 100-Point Discipline Score, and Shia Prayer Times.",
+  "description": "Plan your day, capture an idea, follow up with your team and check prayer times.",
   "start_url": "./",
   "scope": "./",
   "display": "standalone",
   "orientation": "any",
   "background_color": "#F4F2EE",
   "theme_color": "#F4F2EE",
-  "categories": ["productivity", "business", "lifestyle"],
+  "categories": [
+    "productivity",
+    "business",
+    "lifestyle"
+  ],
   "icons": [
     {
       "src": "icon.svg?v=45.7.0",
@@ -37,8 +41,9 @@
     }
   ],
   "share_target": {
-    "action": "./",
-    "method": "GET",
+    "action": "./share-target",
+    "method": "POST",
+    "enctype": "application/x-www-form-urlencoded",
     "params": {
       "title": "share_title",
       "text": "ingest",
@@ -47,9 +52,15 @@
   },
   "shortcuts": [
     {
-      "name": "Planning & 2x4 Radar",
-      "short_name": "Planning",
-      "description": "Open the 8-Cluster Bento Radar & Sub-Topic Planner",
+      "name": "Capture",
+      "short_name": "Capture",
+      "description": "Start a private draft",
+      "url": "./?tab=planning&capture=1"
+    },
+    {
+      "name": "Today",
+      "short_name": "Today",
+      "description": "See the next decision and your agenda",
       "url": "./?tab=planning"
     },
     {

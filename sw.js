@@ -1,6 +1,7 @@
 /* Planner: Standalone Executive & Personal PWA for Planning, Tasks, Delegation, 100% Score & Shia Prayer Times (Service Worker v45.7.0) */
 const CACHE_NAME = 'bhf-planner-v45.7.0';
 const NAV_CACHE = 'theo-cmd-nav-handoff-v1';
+const DELIVERIES_URL = './__planner_delivery_receipts.json';
 const PENDING_NAV_URL = './__theo_cmd_pending_nav.json';
 const UNREAD_NOTIFS_URL = './__theo_cmd_unread_notifs.json';
 const APP_SHELL = [
@@ -17,14 +18,15 @@ const APP_SHELL = [
   './icon.svg?v=45.7.0',
   './icon-180.png?v=45.7.0',
   './icon-192.png?v=45.7.0',
-  './icon-512.png?v=45.7.0'
+  './icon-512.png?v=45.7.0',
+  './icon-512-maskable.png?v=45.7.0'
 ];
 
 self.addEventListener('install', (event) => {
   event.waitUntil(
     caches
       .open(CACHE_NAME)
-      .then((cache) => Promise.all(APP_SHELL.map((u) => cache.add(new Request(u, { cache: 'reload' })))))
+      .then((cache) => cache.addAll(APP_SHELL.map((u) => new Request(u, { cache: 'reload' }))))
       .then(() => self.skipWaiting())
   );
 });
@@ -35,7 +37,7 @@ self.addEventListener('activate', (event) => {
       .keys()
       .then((keys) =>
         Promise.all(
-          keys.filter((k) => k !== CACHE_NAME && k !== NAV_CACHE).map((k) => caches.delete(k))
+          keys.filter((k) => /^bhf-planner-v\d+(?:\.\d+)*$/.test(k) && k !== CACHE_NAME).map((k) => caches.delete(k))
         )
       )
       .then(() => self.clients.claim())
@@ -53,38 +55,26 @@ function normalizeCmdTab(rawTab) {
 }
 
 function buildCmdDeepLink(d) {
-  const openPrayer = Boolean(
-    d.openPrayer ||
-      d.tab === 'prayers' ||
-      d.tab === 'prayer' ||
-      (d.tag && String(d.tag).includes('prayer'))
-  );
-  const openEveningClose = Boolean(
-    d.openEveningClose ||
-      (d.url && String(d.url).includes('close=1')) ||
-      (d.tag && String(d.tag).startsWith('cmd-evening-'))
-  );
-  const taskId = String(d.taskId || d.reminderId || '').trim();
-  const normalizedTab = openPrayer
-    ? 'prayers'
-    : openEveningClose
-      ? 'score'
-      : normalizeCmdTab(d.tab) || (taskId ? 'tasks' : 'planning');
-
-  let url = d.url && d.url !== './' ? String(d.url) : '';
-  if (!url || url.includes('?prayer=1') || url.includes('tab=discipline')) {
-    if (openPrayer) {
-      url = './?tab=prayers';
-    } else if (openEveningClose) {
-      url = './?tab=score&close=1';
-    } else if (taskId) {
-      url = `./?tab=${encodeURIComponent(normalizedTab)}&taskId=${encodeURIComponent(taskId)}`;
-    } else {
-      url = `./?tab=${encodeURIComponent(normalizedTab)}`;
-    }
-  }
+  // Rebuild a local destination from the supported fields. A payload cannot open
+  // a third-party site, a staff session or an arbitrary share/auth URL.
+  let params = new URLSearchParams();
+  try {
+    const u = new URL(d.url || './', self.registration.scope);
+    if (u.origin === self.location.origin) params = u.searchParams;
+  } catch {}
+  const tab = normalizeCmdTab(d.tab || params.get('tab'));
+  const openPrayer = Boolean(d.openPrayer || tab === 'prayers' || params.get('prayer') === '1' ||
+    (d.tag && String(d.tag).includes('prayer')));
+  const openEveningClose = !openPrayer && Boolean(d.openEveningClose || params.get('close') === '1' ||
+    (d.tag && String(d.tag).startsWith('cmd-evening-')));
+  const taskId = openPrayer || openEveningClose ? '' :
+    String(d.taskId || d.reminderId || params.get('taskId') || params.get('rem') || '').trim().slice(0, 160);
+  const normalizedTab = openPrayer ? 'prayers' : openEveningClose ? 'score' : tab || (taskId ? 'tasks' : 'planning');
+  const dest = new URLSearchParams({ tab: normalizedTab });
+  if (openEveningClose) dest.set('close', '1');
+  if (taskId) dest.set('taskId', taskId);
   return {
-    url,
+    url: './?' + dest,
     tab: normalizedTab,
     taskId,
     openPrayer,
@@ -103,7 +93,7 @@ function buildNotifOptions(d, isRepeat = false) {
     renotify: !isRepeat,
     silent: Boolean(isRepeat),
     requireInteraction: Boolean(d.requireInteraction) && !isRepeat,
-    vibrate: isRepeat ? [] : [180, 80, 180, 80, 260],
+    ...(isRepeat ? {} : { vibrate: [180, 80, 180, 80, 260] }),
     data: nav
   };
 }
@@ -184,7 +174,7 @@ async function upsertSwUnreadNotif(d, nav) {
 function isCommandClientUrl(rawUrl) {
   try {
     const u = new URL(rawUrl);
-    if (u.origin !== self.location.origin) return false;
+    if (u.origin !== self.location.origin || (u.searchParams.has('task') && u.searchParams.has('token'))) return false;
     return (
       u.hostname === 'planner.husseinbdeir.workers.dev' ||
       u.pathname.includes('/planner') ||
@@ -197,57 +187,53 @@ function isCommandClientUrl(rawUrl) {
   }
 }
 
-const recentDeliveredByKey = new Map();
-const recentCanonicalTagByTitle = new Map();
+// Serialize local and remote delivery. Inbox entries can be written before
+// the banner arrives, so only a successful display counts as a receipt.
+// Distinct alarms with the same title must remain independent.
+const seen = new Map();
 let pushHandlingChain = Promise.resolve();
-
-function checkAndMarkInMemoryNotif(tag, title = '') {
-  const cleanTag = String(tag || '').trim();
-  const cleanTitle = String(title || '').trim();
-  const now = Date.now();
-  for (const [k, ts] of recentDeliveredByKey.entries()) {
-    if (now - ts > 15 * 60 * 1000) recentDeliveredByKey.delete(k);
-  }
-  let hit = false;
-  if (cleanTag) {
-    const prevTagTs = recentDeliveredByKey.get(`tag:${cleanTag}`) || 0;
-    if (prevTagTs && now - prevTagTs < 10 * 60 * 1000) hit = true;
-    recentDeliveredByKey.set(`tag:${cleanTag}`, now);
-  }
-  if (cleanTitle) {
-    const prevTitleTs = recentDeliveredByKey.get(`title:${cleanTitle}`) || 0;
-    if (prevTitleTs && now - prevTitleTs < 90 * 1000) hit = true;
-    recentDeliveredByKey.set(`title:${cleanTitle}`, now);
-    if (!hit && cleanTag) {
-      recentCanonicalTagByTitle.set(cleanTitle, cleanTag);
-    }
-  }
-  return hit;
+function serializeAlert(action) {
+  pushHandlingChain = pushHandlingChain.then(action, action);
+  return pushHandlingChain;
 }
 
-async function isTagRecentlyDelivered(tag, title = '') {
-  const cleanTag = String(tag || '').trim();
-  const cleanTitle = String(title || '').trim();
+async function deliver(d, remote, skipUnread) {
   const now = Date.now();
+  const title = d.title || 'Planner';
+  const tag = String(d.tag || d.id || (d.taskId ? 'cmd-timer-' + d.taskId : 'theo-cmd-notif-' + now));
+  const key = String(d.alertKey || d.operationId || tag).slice(0, 360);
+  const maxAge = d.alertKey || d.operationId ? 86400000 : 600000;
+  let cache;
   try {
-    if (self.registration && typeof self.registration.getNotifications === 'function') {
-      const active = await self.registration.getNotifications(cleanTag ? { tag: cleanTag } : undefined);
-      if (Array.isArray(active) && active.some((n) => (cleanTag && n.tag === cleanTag) || (cleanTitle && n.title === cleanTitle))) {
-        return true;
+    cache = await caches.open(NAV_CACHE);
+    const receipt = await cache.match(DELIVERIES_URL);
+    if (receipt) {
+      for (const [k, ts] of await receipt.json()) {
+        if (typeof k === 'string' && Number.isFinite(ts) && ts > (seen.get(k) || 0)) seen.set(k, ts);
       }
     }
   } catch {}
+  for (const [k, ts] of seen) if (now - ts >= 86400000) seen.delete(k);
+  const repeat = seen.has(key) && now - seen.get(key) < maxAge;
+  if (repeat && !remote) return;
+  const opts = buildNotifOptions({ ...d, tag }, repeat);
+  // WebKit requires a visible notification for each push. Reuse its tag
+  // silently on redelivery without reviving a checked inbox entry.
+  await self.registration.showNotification(title, opts);
+  if (repeat) return;
+  seen.delete(key);
+  seen.set(key, now);
+  while (seen.size > 160) seen.delete(seen.keys().next().value);
   try {
-    const existing = await readUnreadNotifsFromCache();
-    return existing.some(
-      (x) =>
-        x &&
-        now - Number(x.ts || 0) < 10 * 60 * 1000 &&
-        ((cleanTag && (x.tag === cleanTag || x.id === cleanTag)) ||
-          (cleanTitle && x.title === cleanTitle && now - Number(x.ts || 0) < 90 * 1000))
-    );
-  } catch {
-    return false;
+    if (cache) await cache.put(DELIVERIES_URL, new Response(JSON.stringify([...seen])));
+  } catch {}
+  if (skipUnread) return;
+  const { item, unreadCount } = await upsertSwUnreadNotif({ ...d, tag }, opts.data);
+  if (remote) {
+    const windows = await self.clients.matchAll({ type: 'window', includeUncontrolled: true });
+    for (const client of windows.filter((c) => isCommandClientUrl(c.url))) {
+      try { client.postMessage({ type: 'theo-command-push', payload: d, item, unreadCount }); } catch {}
+    }
   }
 }
 
@@ -262,34 +248,7 @@ self.addEventListener('push', (event) => {
       } catch {}
     }
   }
-  const title = d.title || 'Planner';
-  const syncRepeat = checkAndMarkInMemoryNotif(d.tag, title);
-  const runTask = async () => {
-    const cacheRepeat = syncRepeat || (await isTagRecentlyDelivered(d.tag, title));
-    const canonicalTag =
-      (cacheRepeat && recentCanonicalTagByTitle.get(String(title).trim())) ||
-      d.tag ||
-      'theo-cmd-notif';
-    const opts = buildNotifOptions({ ...d, tag: canonicalTag }, cacheRepeat);
-    const { item, unreadCount } = await upsertSwUnreadNotif({ ...d, tag: canonicalTag }, opts.data);
-    if (!cacheRepeat) {
-      const list = await self.clients.matchAll({ type: 'window', includeUncontrolled: true });
-      list.filter((c) => isCommandClientUrl(c.url)).forEach((c) => {
-        try {
-          c.postMessage({
-            type: 'theo-command-push',
-            payload: d,
-            item,
-            unreadCount
-          });
-        } catch {}
-      });
-    }
-    // Always call showNotification on push (never return early on iOS webpushd), coalescing silently onto canonicalTag if repeat
-    await self.registration.showNotification(title, opts);
-  };
-  pushHandlingChain = pushHandlingChain.then(runTask, runTask);
-  event.waitUntil(pushHandlingChain);
+  event.waitUntil(serializeAlert(() => deliver(d || {}, true, false)));
 });
 
 self.addEventListener('message', (event) => {
@@ -325,20 +284,7 @@ self.addEventListener('message', (event) => {
     return;
   }
   if (m.type === 'show-notification') {
-    const d = m.payload || {};
-    const title = d.title || 'Planner';
-    const syncRepeat = checkAndMarkInMemoryNotif(d.tag, title);
-    event.waitUntil(
-      (async () => {
-        const isRepeat = syncRepeat || (await isTagRecentlyDelivered(d.tag, title));
-        const opts = buildNotifOptions(d, isRepeat);
-        if (!m.skipUnread) {
-          await upsertSwUnreadNotif(d, opts.data);
-        }
-        if (isRepeat) return;
-        await self.registration.showNotification(title, opts);
-      })()
-    );
+    event.waitUntil(serializeAlert(() => deliver(m.payload || {}, false, m.skipUnread)));
   }
 });
 
@@ -375,35 +321,12 @@ self.addEventListener('notificationclick', (event) => {
         );
       } catch {}
       const clientList = await self.clients.matchAll({ type: 'window', includeUncontrolled: true });
-      const cmdClients = clientList.filter((c) => isCommandClientUrl(c.url));
-      for (const client of cmdClients) {
+      for (const client of clientList.filter((c) => isCommandClientUrl(c.url))) {
         try {
-          client.postMessage({ type: 'theo-command-nav', data, checkedTag: clickedTag, unreadCount });
+          const target = typeof client.focus === 'function' ? (await client.focus()) || client : client;
+          target.postMessage({ type: 'theo-command-nav', data, checkedTag: clickedTag, unreadCount });
+          return;
         } catch {}
-        if ('focus' in client) {
-          try {
-            const focused = await client.focus();
-            try {
-              (focused || client).postMessage({
-                type: 'theo-command-nav',
-                data,
-                checkedTag: clickedTag,
-                unreadCount
-              });
-            } catch {}
-            setTimeout(() => {
-              try {
-                (focused || client).postMessage({
-                  type: 'theo-command-nav',
-                  data,
-                  checkedTag: clickedTag,
-                  unreadCount
-                });
-              } catch {}
-            }, 250);
-            return focused;
-          } catch {}
-        }
       }
       if (self.clients.openWindow) {
         return self.clients.openWindow(data.url || './');
@@ -412,49 +335,40 @@ self.addEventListener('notificationclick', (event) => {
   );
 });
 
+// Cache only the release bundle. Never put a URL containing a private
+// draft, staff token or authentication code into the app shell.
+const shellByPath = new Map(APP_SHELL.map((file) => [new URL(file, self.registration.scope).pathname, file]));
+const sharePath = new URL('./share-target', self.registration.scope).pathname;
+async function openSharedDraft(request) {
+  const form = await request.formData();
+  const parts = ['share_title', 'ingest', 'share_url']
+    .map((k) => form.get(k)).filter((v) => typeof v === 'string' && v.trim()).map((v) => v.trim());
+  const draft = [...new Set(parts)].join(' ').slice(0, 1500);
+  const dest = new URL('./?tab=planning&capture=1', self.registration.scope);
+  // URLSearchParams normalizes any unpaired surrogate at the size limit.
+  if (draft) dest.hash = 'planner-share=' + encodeURIComponent(new URLSearchParams({ draft }).get('draft'));
+  return Response.redirect(dest.href, 303);
+}
+
 self.addEventListener('fetch', (event) => {
   const req = event.request;
-  if (req.method !== 'GET') return;
   const url = new URL(req.url);
   if (url.origin !== self.location.origin) return;
-  if (url.pathname.startsWith('/api/')) return;
-  if (url.pathname.endsWith('.shortcut')) return;
-
-  const isCodeOrHtml =
-    req.mode === 'navigate' ||
-    url.pathname.endsWith('/') ||
-    url.pathname.endsWith('.html') ||
-    url.pathname.endsWith('.js') ||
-    url.pathname.endsWith('.css');
-
-  if (isCodeOrHtml) {
-    event.respondWith(
-      fetch(req, { cache: 'no-cache' })
-        .then((res) => {
-          if (res && res.status === 200) {
-            const copy = res.clone();
-            caches.open(CACHE_NAME).then((c) => c.put(req, copy));
-          }
-          return res;
-        })
-        .catch(() =>
-          caches.match(req, { ignoreSearch: true }).then((r) => r || caches.match('./index.html'))
-        )
-    );
+  if (req.method === 'POST' && url.pathname === sharePath) {
+    event.respondWith(openSharedDraft(req));
     return;
   }
-
-  event.respondWith(
-    caches.match(req).then(
-      (cached) =>
-        cached ||
-        fetch(req).then((res) => {
-          if (res && res.status === 200) {
-            const copy = res.clone();
-            caches.open(CACHE_NAME).then((c) => c.put(req, copy));
-          }
-          return res;
-        })
-    )
-  );
+  if (req.method !== 'GET') return;
+  const file = shellByPath.get(url.pathname);
+  if (!file) return;
+  // A navigation uses the shell for this active worker, including offline
+  // shortcut launches. New builds install completely before taking control.
+  event.respondWith((async () => {
+    try {
+      const cache = await caches.open(CACHE_NAME);
+      const saved = await cache.match(file);
+      if (saved) return saved;
+    } catch {}
+    return fetch(new URL(file, self.registration.scope), { cache: 'no-store' });
+  })());
 });
