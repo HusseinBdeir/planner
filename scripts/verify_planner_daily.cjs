@@ -1,5 +1,5 @@
 'use strict';
-// Planner daily verifier (redesign Wave 4, worker C): Score, Evening Close and Prayers.
+// Planner daily verifier: Score, Evening Close, Prayers and staff report replay.
 //   Calculation: the app's own score and prayer-time functions are lifted out of js/app.js and run
 //                here against reference values recorded from the pre-redesign build (9109fe6), so
 //                any change to the arithmetic or the Ja'fari timings shows up to the minute.
@@ -12,7 +12,7 @@
 // and recorded stand-ins for notifications, push, location and window.open.
 //
 // Run:  node scripts/verify_planner_daily.cjs [options]
-//   --app <dir>    app to test (default: this checkout), e.g. --app ../planner-46d-A
+//   --app <dir>    app to test (default: this checkout), e.g. --app ../planner-c69-U
 //   --out <dir>    output folder outside the repo (default: %TEMP%/planner46d-daily)
 //   --strict       candidate gate: any FAIL or PENDING fails the run
 //   --only <text>  run only checks whose id contains one of these comma-separated texts
@@ -30,17 +30,23 @@ const { APP_ROOT, STRICT, wanted, flag, arg, NOW, HOUR, TODAY, TOMORROW, day, VI
 const OUT = path.resolve(arg('--out') || path.join(os.tmpdir(), 'planner46d-daily'));
 const at = (iso, hhmm) => Date.parse(`${iso}T${hhmm}:00+02:00`); // Beirut is UTC+2 in December
 
-// ---------------------------------------------------------------- selectors (45.2.0 markup; a missing
-// control is looked up by its visible label instead, see t.tap in the layout verifier). Wave 4
-// hooks are from A's work in progress in ../planner-46d-A on 20 Dec; the rest is unchanged 45.2.0.
+// ---------------------------------------------------------------- daily selectors
 Object.assign(SEL, {
   scoreDay: '[data-score-date="{date}"]',
+  scoreHero: '.sc-hero',
+  scoreTotal: '.sc-hero .sc-total',
   scoreDayOn: '[data-score-date].is-on, [data-score-date][aria-pressed="true"], [data-score-date].active, [data-score-date][aria-selected="true"]',
   habit: '[data-set-habit="{g}:{id}:{v}"]',
   scoreMenu: '[data-act="sc-menu"]',
   scoreReset: '[data-act="sc-reset-ask"], #btn-score-reset',
   resetConfirm: '[data-act="sc-reset-confirm"]',
   prayerRow: '[data-prayer-row="{id}"]',
+  prayerToggle: '[data-prayer-toggle="{id}"]',
+  prayerSetup: '[data-act="pr-device"]',
+  prayerDevice: '#pr-device',
+  closeOpen: '.sc-hero [data-open-evening-close]',
+  closeScoreSummary: '#sheet-dialog .ec-score',
+  closeScoreDetails: '#sheet-dialog [data-w4-drawer="ec-score"] > summary',
   closeHabit: '[data-ec-habit="{g}:{id}:{v}"]',
   closeTomorrow: '[data-ec-pin-tmrw="{id}"]',
   closeWeek: '[data-ec-defer-week="{id}"]',
@@ -268,6 +274,77 @@ check('calc-score', 'Score totals equal the pre-redesign build, including the ol
   }
 }, { node: true });
 
+// Headless sync is disabled. Exercise the real staff merge separately in a
+// VM with synthetic rows, an in-memory save counter and no network bindings.
+check('report-replay', 'Older staff notes, stale links and replays cannot replace evidence or reverse verification', async (t) => {
+  const src = fs.readFileSync(path.join(APP_ROOT, 'js', 'app.js'), 'utf8');
+  const row = plan('report', 'Inspect shipment', TODAY, {
+    taskToken: 'test-link', isDelegated: true, assigneeName: 'Karim', delegationStatus: 'sent',
+    ownerStatusAt: NOW - HOUR, staffNote: '', checklist: [{ id: 'inspect', text: 'Inspect', done: false }]
+  });
+  const state = { reminders: [row], notifPrefs: { enabled: false, delegations: false } };
+  let saves = 0;
+  const merge = vm.runInNewContext([
+    cut(src, 'normalizeChecklistArray'), cut(src, 'mergeDelegatedCloudStatus'), 'mergeDelegatedCloudStatus'
+  ].join('\n'), {
+    state, Date: class extends Date { static now() { return NOW; } },
+    getAlertedTasksSet: () => new Set(), saveLocalState: () => { saves++; }, requestBackgroundRender() {}
+  });
+  const report = (ageMin, changes = {}) => ({ report: {
+    token: 'test-link', assigneeName: 'Karim', delegationStatus: 'done', staffNote: 'Seal intact',
+    staffUpdatedAt: new Date(NOW - ageMin * 60000).toISOString(),
+    checklist: [{ id: 'inspect', text: 'Inspect', done: true }], ...changes
+  } });
+  const ignore = (payload, why) => {
+    const before = J(state.reminders), n = saves;
+    merge(payload);
+    t.check(J(state.reminders) === before && saves === n, why + ' changed the record or triggered a save');
+    // A failed negative case must not contaminate the positive control or the next replay.
+    state.reminders = JSON.parse(before);
+    saves = n;
+  };
+  ignore(report(70), 'a different note predating owner confirmation');
+  ignore(report(20, { staffUpdatedAt: '' }), 'undated evidence after owner confirmation');
+  ignore(report(20, { token: 'retired' }), 'a retired task link');
+  ignore(report(20, { assigneeName: 'Jad' }), 'a different owner');
+  merge(report(10));
+  const fresh = state.reminders[0];
+  t.check(saves === 1 && fresh.delegationStatus === 'done' && fresh.staffNote === 'Seal intact' &&
+    fresh.checklist[0].done && !fresh.completed, 'fresh evidence must be saved once for owner review');
+  ignore(report(10), 'replaying the same report');
+  ignore(report(10, { staffNote: 'Conflicting duplicate' }), 'conflicting evidence with the same timestamp');
+  ignore(report(30, { delegationStatus: 'working', staffNote: 'Checking seal', checklist: [] }), 'a report older than the staff evidence');
+  Object.assign(state.reminders[0], { completed: true, completedAt: NOW, ownerStatusAt: NOW, updatedAt: NOW, delegationStatus: 'verified' });
+  ignore(report(5, { staffNote: 'Old replacement' }), 'late delivery after verification');
+  ignore(report(-1, { delegationStatus: 'working', staffNote: 'Reopened by staff' }), 'a staff update written after verification');
+}, { node: true });
+
+check('score-baseline', 'An untouched 50% is a starting value, then a real recorded 50% survives reload', async (t) => {
+  const before = (await stored(t)).dailyScores;
+  await t.tab('score');
+  const initial = await t.text('scoreTotal');
+  const baseline = /starting (?:value|point|score)|starts? at|baseline/i;
+  t.check(/50\s*%/.test(initial) && baseline.test(initial), 'untouched score must label the 50% starting value: ' + initial);
+  const today = { date: TODAY };
+  const label = async () => (await t.attrs('scoreDay', ['aria-label'], today))[0] || '';
+  t.check(/no entr|unrecorded|not recorded|no score|nothing recorded/i.test(await label()), 'today must have no recorded trend value');
+  t.check(J((await stored(t)).dailyScores) === J(before), 'opening Score recorded an entry');
+  await t.click('habit', { g: 'do', id: 'wake', v: 'full' });
+  t.check(/60\s*%/.test(await t.text('scoreTotal')), 'first gain must show 60%');
+  await t.click('habit', { g: 'dont', id: 'series', v: 'slip' });
+  await t.reload();
+  await t.tab('score');
+  const days = (await stored(t)).dailyScores;
+  t.check(days[TODAY]?.dos.wake === 'full' && days[TODAY]?.donts.series === 'slip' && total(days[TODAY]) === 50,
+    'offsetting gain and slip must persist under the selected date');
+  t.check(/50\s*%/.test(await label()) && !/no entr|not recorded/i.test(await label()), 'the recorded 50% must appear in the trend');
+  const recorded = await t.text('scoreTotal');
+  t.check(/50\s*%/.test(recorded) && !baseline.test(recorded) && !/no choices yet|nothing recorded/i.test(await t.text('scoreHero')),
+    'a recorded 50% still looks untouched');
+  for (const iso of Object.keys(DAYS)) t.check(J(days[iso]) === J(before[iso]), 'first entry changed ' + iso);
+  await formatUnchanged(t);
+}, { fixture: 'daily' });
+
 check('score-totals', 'Score leads with today and a seven-day trend whose totals match the records; a day with no record is not shown as a score', async (t) => {
   await t.tab('score');
   const text = await viewText(t);
@@ -376,6 +453,13 @@ check('close-preview', 'Evening Close previews tomorrow and moves nothing until 
   const before = await t.proj();
   await decide(t, fx);
   const sheet = (await t.text('sheet')) || '';
+  const summary = await t.text('closeScoreSummary') || '';
+  t.check(/50\s*%.*starting value/i.test(summary) && /\b5\b/.test(summary) && !/all .*chosen/i.test(summary),
+    'an untouched close needs the baseline and the five outstanding choices: ' + summary);
+  t.check(await t.has('closeScoreDetails') && !(await t.has('closeHabit', { g: 'do', id: 'wake', v: 'full' })),
+    'the initial close should offer scoring details on demand');
+  t.check(/optional/i.test(sheet) && sheet.includes(refTimes([TOMORROW, 'jafari_leva', 'beirut', [0, 0, 0]]).fajr),
+    'the close needs optional priorities and the reference Fajr time for tomorrow');
   t.check(/tomorrow/i.test(sheet) && /\d+\s*(m|min|h)\b/i.test(sheet), 'the close must preview tomorrow\'s load');
   t.check((await t.proj()) === before, `choices moved plans before the close was confirmed: ${(await t.reminders()).filter((r) => ['e_1', 'e_2'].includes(r.id)).map((r) => `${r.id} ${r.planDate}`).join(', ')}`);
   t.check((await closedAt(t)) === 0, 'the day must not be marked closed before the close is confirmed');
@@ -412,30 +496,121 @@ check('close-repeat', 'Closing again, or tapping Complete twice, moves nothing a
   await formatUnchanged(t);
 }, { fixture: 'evening', now: EVENING });
 
-check('close-interrupted', 'A close that is left or reloaded half-way moves nothing and is not recorded; it can then be done once', async (t, fx) => {
+async function checkDraft(t) {
+  for (const [key, id] of [['closeTomorrow', 'e_1'], ['closeWeek', 'e_2']]) {
+    t.check((await t.attrs(key, ['aria-pressed'], { id }))[0] === 'true', id + ' lost its draft choice ' + key);
+  }
+}
+
+async function resumeClose(t) {
+  const resume = /resume.*(?:close|yesterday)|(?:close|yesterday).*resume/i;
+  if (!await t.sees('', resume)) await t.tab('score');
+  if (await t.sees('', resume)) await t.tap('', resume);
+  else await t.tap('closeOpen', /evening close/i);
+  await t.need('closeComplete');
+  await checkDraft(t);
+}
+
+async function closeScore(t, id, v) {
+  const choice = { g: 'do', id, v };
+  // Detailed scoring is optional. Reveal it via the same disclosure as the owner.
+  if (!await t.has('closeHabit', choice)) await t.tap('closeScoreDetails', /score details|scoring|detailed score|score choices/i);
+  await t.click('closeHabit', choice);
+}
+
+check('close-interrupted', 'A close that is left or reloaded half-way keeps its choices without moving anything until confirmation', async (t, fx) => {
   const before = await t.proj();
   await decide(t, fx);
   await t.key('Escape');
   t.check(await t.gone('sheet'), 'Escape must leave the close');
   t.check((await t.proj()) === before && (await closedAt(t)) === 0, `leaving the close half-way moved plans or closed the day: e_1 ${moved(await t.reminders(), 'e_1')}, e_2 ${moved(await t.reminders(), 'e_2')}, closed ${(await closedAt(t)) > 0}`);
-  await decide(t, fx);
+  await resumeClose(t);
   await t.reload();
   t.check((await t.proj()) === before && (await closedAt(t)) === 0, `reloading during the close moved plans or closed the day: e_1 ${moved(await t.reminders(), 'e_1')}, e_2 ${moved(await t.reminders(), 'e_2')}`);
-  await decide(t, fx);
+  await resumeClose(t);
   await t.tap('closeComplete', COMPLETE_CLOSE);
   t.check(await t.until(async () => (await closedAt(t)) > 0), 'after an interruption the close must still complete');
   const now = await t.reminders();
   t.check(now.find((r) => r.id === 'e_1').planDate === TOMORROW, `after an interrupted close was redone, the plan sent to tomorrow is on ${moved(now, 'e_1')}`);
+  t.check(now.find(r => r.id === 'e_2').horizon === 'week' || now.find(r => r.id === 'e_2').planDate > TOMORROW, 'the saved Week choice was lost');
+  await formatUnchanged(t);
+}, { fixture: 'evening', now: EVENING });
+
+check('close-midnight', 'Scores entered before and after midnight in a resumed December 19 close belong to December 19. Its priority belongs to December 20.', async (t, fx) => {
+  const before = await t.proj();
+  await decide(t, fx);
+  await closeScore(t, 'wake', 'full');
+  await t.closeSheet();
+  await t.ev(`__t.jumpTo(${at(TOMORROW, '00:02')})`);
+  await t.reload();
+  t.check(await t.proj() === before && !await closedAt(t) && !await closedAt(t, TOMORROW),
+    'an interrupted close moved plans or closed a day at rollover');
+  await resumeClose(t);
+  const sheet = await t.text('#sheet-title-wrap') || '';
+  t.check(/19 Dec|Dec(?:ember)? 19|yesterday/i.test(sheet), 'resuming must identify the original day: ' + sheet.slice(0, 120));
+  await closeScore(t, 'work', 'half');
+  await t.tap('closeComplete', COMPLETE_CLOSE);
+  t.check(await t.until(async () => await closedAt(t) > 0), 'resuming must close December 19');
+  t.check(!await closedAt(t, TOMORROW), 'resuming closed December 20 prematurely');
+  await t.reload();
+  const first = (await stored(t)).dailyScores[TODAY];
+  t.check(first?.dos?.wake === 'full' && first.dos.work === 'half' && total(first) === 65 && first.closedAt,
+    'both choices in the resumed December 19 close should belong to December 19 at 65%');
+  t.check(!(await stored(t)).dailyScores[TOMORROW]?.updatedAt, 'the resumed close leaked a score into December 20');
+  const firstPlans = await t.reminders();
+  const pin = firstPlans.find(r => r.id === 'e_1');
+  const week = firstPlans.find(r => r.id === 'e_2');
+  t.check(pin.planDate === TOMORROW && pin.isFocusOutcome, 'the resumed pin must belong to December 20');
+  t.check(week.planDate > TOMORROW || week.horizon === 'week', 'resumed Week choice was lost');
+  t.check(await t.has('row', { id: 'e_1' }), 'the chosen priority must appear in Day after reload');
+  await formatUnchanged(t);
+}, { fixture: 'evening', now: at(TODAY, '23:58') });
+
+check('close-two-days', 'Consecutive evening closes keep scores, receipts and priorities separate', async (t, fx) => {
+  await decide(t, fx);
+  await closeScore(t, 'wake', 'full');
+  await t.tap('closeComplete', COMPLETE_CLOSE);
+  t.check(await t.until(async () => await closedAt(t) > 0), 'December 19 must close before midnight');
+  const first = (await stored(t)).dailyScores[TODAY];
+  t.check(first?.closedAt < at(TOMORROW, '00:00') && first.dos.wake === 'full' && total(first) === 60,
+    'December 19 must be closed at 60%');
+  await t.ev(`__t.jumpTo(${at(TOMORROW, '18:30')})`);
+  await t.reload();
+  const firstPlans = await t.reminders();
+  const priority = firstPlans.find(r => r.id === 'e_1');
+  t.check(priority.planDate === TOMORROW && priority.isFocusOutcome && await t.count('row', { id: priority.id }) === 1,
+    'the first priority must be shown once on December 20');
+  await openClose(t);
+  const monday = refTimes([day(2), 'jafari_leva', 'beirut', [0, 0, 0]]).fajr;
+  t.check((await t.text('sheet') || '').includes(monday), 'second close should preview Monday Fajr at ' + monday);
+  await closeScore(t, 'skills', 'half');
+  await choose(t, 'closeTomorrow', TOMORROW_CHOICE, planOf(fx, 'e_next'));
+  await t.tap('closeComplete', COMPLETE_CLOSE);
+  t.check(await t.until(async () => await closedAt(t, TOMORROW) > 0), 'December 20 needs an independent close');
+  await t.reload();
+  const days = (await stored(t)).dailyScores;
+  t.check(J(days[TODAY]) === J(first), 'second close rewrote the first score or receipt');
+  const second = days[TOMORROW];
+  t.check(second?.closedAt >= at(TOMORROW, '18:30') && second.dos.skills === 'half' && total(second) === 55,
+    'December 20 must be closed at 55% without carrying over the first score');
+  const list = await t.reminders();
+  const next = list.find(r => r.id === 'e_next');
+  t.check(next.planDate === day(2) && next.isFocusOutcome, 'the second priority belongs to December 21');
+  t.check(list.length === fx.reminders.length && list.every(r => r.id === next.id || J(r) === J(firstPlans.find(p => p.id === r.id))),
+    'the second close must leave the first choices and all other records alone');
   await formatUnchanged(t);
 }, { fixture: 'evening', now: EVENING });
 
 check('close-top-three', 'The existing rule holds: at most three focus outcomes for tomorrow', async (t, fx) => {
   await openClose(t);
-  for (const id of ['e_1', 'e_2', 'e_3', 'e_4']) await choose(t, 'closeTomorrow', TOMORROW_CHOICE, planOf(fx, id)).catch((e) => { if (id === 'e_1') throw e; });
+  const ids = ['e_1', 'e_2', 'e_3'];
+  for (const id of ids) await choose(t, 'closeTomorrow', TOMORROW_CHOICE, planOf(fx, id));
+  if (await t.has('closeTomorrow', { id: 'e_4' })) await t.click('closeTomorrow', { id: 'e_4' });
   await t.tap('closeComplete', COMPLETE_CLOSE);
-  await t.until(async () => (await closedAt(t)) > 0);
+  t.check(await t.until(async () => (await closedAt(t)) > 0), 'the close must finish with three choices');
+  await t.reload();
   const pinned = (await t.reminders()).filter((r) => !r.completed && r.isFocusOutcome && (r.planDate === TOMORROW || r.horizon === 'tomorrow'));
-  t.check(pinned.length <= 3, `${pinned.length} plans are pinned as tomorrow's focus, limit 3`);
+  t.check(J(pinned.map(r => r.id).sort()) === J(ids), 'expected the three chosen priorities after reload, got ' + pinned.map(r => r.id));
 }, { fixture: 'evening', now: EVENING });
 
 // Text nodes that put Arabic letters and Latin digits together (the browser may reorder those).
@@ -474,6 +649,17 @@ check('prayers-next-fajr', 'After Maghrib the next prayer is tomorrow\'s Fajr, s
   const day1 = await viewText(t);
   const head = (await t.text('nextPrayer')) || day1;
   t.check(head.includes(fajr), `Planning names the next prayer as "${head.slice(0, 80)}", expected Fajr ${fajr}`);
+  // December 19 and 20 both have Fajr at 05:19. The following evening
+  // distinguishes a genuine next-day lookup from relabelling today's time.
+  const monday = refTimes([day(2), 'jafari_leva', 'beirut', [0, 0, 0]]).fajr;
+  assert.notStrictEqual(monday, fajr);
+  await t.ev(`__t.jumpTo(${at(TOMORROW, '18:05')})`);
+  await t.reload();
+  t.check((await t.text('nextPrayer') || '').includes(monday), 'Planning must advance Fajr to ' + monday + ' on Sunday evening');
+  await t.tab('prayers');
+  const next = await t.text('.pr-hero') || '';
+  t.check(/tomorrow/i.test(next) && /fajr/i.test(next) && next.includes(monday) && !next.includes(fajr),
+    'the next prayer must use Monday’s time: ' + next);
 }, { fixture: 'daily', now: at(TODAY, '18:05') });
 
 check('prayers-offsets', 'Offset edits move only that prayer, by the minute, within plus or minus 20, survive a reload and reach Planning', async (t) => {
@@ -505,6 +691,36 @@ check('prayers-offsets', 'Offset edits move only that prayer, by the minute, wit
   await formatUnchanged(t);
 }, { fixture: 'daily' });
 
+check('prayers-permission', 'Saved Fajr preference is distinct from device setup while permission remains unrequested', async (t) => {
+  const fajr = { id: 'fajr' };
+  const ref = TODAY_REF();
+  await t.tab('prayers');
+  await t.need('prayerToggle', fajr);
+  const selected = async () => (await t.attrs('prayerToggle', ['aria-pressed'], fajr))[0];
+  t.check(await selected() === 'true', 'the default Fajr preference should be on');
+  const line = await t.text('prayerSetup');
+  t.check(/fajr/i.test((await viewText(t)).slice(0, 260)) && /reminder saved.*enable on this device/i.test(line) &&
+    !/alert on|will ring|receiving alerts/i.test(await viewText(t)), 'next Fajr must describe the saved preference and setup action: ' + line);
+  await t.click('prayerSetup');
+  const status = await t.text('prayerDevice');
+  t.check(/this device/i.test(status) && /not set up|not enabled|not receiving|not allowed|permission/i.test(status) &&
+    /enable/i.test(await t.text('#btn-prayer-sub-device')), 'one tap must reveal device status and setup: ' + status);
+  await t.click('prayerToggle', fajr);
+  t.check(await selected() === 'false' && (await stored(t)).prayerConfig.notifyFajr === false &&
+    /fajr.*muted/i.test((await viewText(t)).slice(0, 300)), 'mute must persist and update the next Fajr status');
+  await t.click('prayerToggle', fajr);
+  t.check(await selected() === 'true' && (await stored(t)).prayerConfig.notifyFajr === true, 'save must restore the preference');
+  t.check(await t.ev('__t.perm.asks === 0 && Notification.permission === "default"'), 'preferences must not request permission');
+  t.check((await t.out()).length === 0, 'saving preferences initiated a device action');
+  await t.reload();
+  await t.tab('prayers');
+  const text = await viewText(t);
+  t.check(await selected() === 'true' && /reminder saved.*enable on this device/i.test(await t.text('prayerSetup')) &&
+    [ref.fajr, ref.dhuhr, ref.maghrib].every(v => text.includes(v)),
+    'device setup or reload changed the schedule or the saved choice');
+  await formatUnchanged(t);
+}, { fixture: 'daily', now: at(TODAY, '18:05'), page: { permission: 'default' } });
+
 check('prayers-settings', 'Method and place change the times exactly as before; alert preferences are told apart from what this device can receive', async (t) => {
   await t.tab('prayers');
   // Settings may sit in closed drawers: open every one in the view, then look again.
@@ -530,6 +746,8 @@ check('prayers-settings', 'Method and place change the times exactly as before; 
   t.check(text.includes(najaf.fajr) && text.includes(najaf.dhuhr) && text.includes(najaf.maghrib), `for Najaf the schedule must read ${najaf.fajr}, ${najaf.dhuhr}, ${najaf.maghrib}`);
   // Notifications are blocked on this device (stand-in): the preference stays on, and the view says the device cannot receive.
   t.check(cfg.enabled !== false, 'blocking notifications on the device must not switch the alert preference off');
+  t.check(/reminder saved.*blocked on this device/i.test(await t.text('prayerSetup')) && await t.ev('__t.perm.asks === 0'),
+    'denied permission must be labelled as blocked without another permission request');
   const all = `${text} ${(await t.text('sheet')) || ''}`;
   t.check(/this device|this browser|blocked|not receiving|cannot receive|no device/i.test(all), 'the view must say that this device cannot receive alerts, separately from the alert preference');
   t.check(!(await t.out()).some((o) => /^push-subscribe/.test(o)), 'viewing Prayers must not try to subscribe this device');
@@ -611,7 +829,11 @@ async function main() {
 
   const count = (s) => results.filter((r) => r.status === s).length;
   let commit = '';
-  try { commit = require('child_process').execFileSync('git', ['rev-parse', '--short', 'HEAD'], { cwd: APP_ROOT, encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] }).trim(); } catch {}
+  try {
+    const git = (...args) => require('child_process').execFileSync('git', args, { cwd: APP_ROOT, encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] }).trim();
+    commit = git('rev-parse', '--short', 'HEAD');
+    if (git('status', '--porcelain', '--', 'index.html', 'js', 'css', 'sw.js', 'manifest.json')) commit += '+uncommitted';
+  } catch {}
   const file = path.join(OUT, 'daily.json');
   fs.writeFileSync(file, JSON.stringify({ suite: 'daily', app: APP_ROOT, commit, generatedAt: new Date().toISOString(), reference: 'pre-redesign build 9109fe6', summary: { pass: count('PASS'), fail: count('FAIL'), pending: count('PENDING') }, results }, null, 1));
   console.log(`Daily checks: ${count('PASS')} pass, ${count('FAIL')} fail, ${count('PENDING')} pending\nApp:     ${APP_ROOT} (${commit})\nResults: ${file}`);

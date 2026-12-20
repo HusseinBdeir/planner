@@ -12,6 +12,7 @@
 //
 // Run:  node scripts/verify_planner_layout.cjs [options]
 //   Today and capture regressions: --strict --only flow:today-,flow:day-
+//   People and evidence: --strict --only flow:assignment-journey,flow:delegation-,flow:hold-elapsed,flow:day-order,flow:tasks-waiting,flow:repeated-taps
 //   Dock and notice stacking: --strict --only stress100-phone-light,flow:notice-stacking,flow:alerts-blocked
 //   --app <dir>     app to test (default: this checkout), e.g. --app ../planner-46d-A
 //   --out <dir>     output folder, outside the repo (default: %TEMP%/planner46d-wave2)
@@ -148,7 +149,7 @@ const SEL = {
   planTools: '[data-act="open-plan-tools"]',
   // Day body
   readyCard: '#pl-ready, .day-outcomes-card:has([data-goto-tasks-filter="ready"])',
-  verify: '.pl-verify-btn[data-id="{id}"]',
+  verify: '.pl-verify-btn[data-act="open-verify"][data-id="{id}"]',
   verifyConfirm: '[data-act="verify-complete"]',
   earlierCard: '#pl-earlier, .carried-triage-card',
   reviewEarlier: '#pl-earlier [data-act="open-earlier-review"], [data-act="open-earlier-review"], [data-act="toggle-carried-list"]',
@@ -199,10 +200,15 @@ const SEL = {
   delMenu: '[data-act="open-dl-menu"][data-id="{id}"]',
   delBu: '[data-del-bu="{bu}"]', // 45.1.0 pills; A uses the #dl-bu-filter select, chosen by option label
   delPeople: '[data-del-view-mode="people"]',
-  delRegister: '[data-del-view-mode="list"]',
+  delPipeline: '[data-del-view-mode="pipeline"]',
+  delTools: '#btn-manage-roster',
+  delRegister: '[data-act="dl-open-register"]',
+  delBack: '[data-act="dl-back-followups"]',
   delHistory: '[data-del-view-mode="completed"]',
-  digest: '[data-act="person-digest"]',
-  roster: '#btn-manage-roster',
+  digest: '[data-act="person-digest"][data-person-key="id:{member}"]',
+  digestText: '#dl-digest-edit',
+  digestEdit: '[data-act="digest-edit"]',
+  roster: '[data-act="dl-team-roster"]',
   assignOpen: '[data-act="dl-assign"]',
   assignPerson: '#del-studio-person',
   assignTitle: '#del-studio-title',
@@ -212,7 +218,7 @@ const SEL = {
   shareConfirm: '[data-act="share-confirm"], [data-act="digest-confirm"]',
   shareSent: '[data-act="share-sent"]', // "I sent it": the only thing that marks a share as sent
   digestSent: '[data-act="digest-sent"]',
-  delVerify: '.dl-next.is-verify[data-id="{id}"], .pl-verify-btn[data-id="{id}"]'
+  delVerify: '.dl-next[data-act="open-verify"][data-id="{id}"]'
 };
 // Also read when present: data-count-today, data-count-earlier, data-count-total and data-count-done
 // (A sets them on #view-planning), with the visible counts of 45.0.6 as the fallback.
@@ -296,7 +302,10 @@ function buildFixtures() {
     plan('p_today_1', 'Review WTC production sheet', TODAY, { buId: 'manufacturing', estMin: 30, priority: 'p1', isFocusOutcome: true, horizon: 'today' }),
     plan('p_today_2', 'Call auditor for VAT file', TODAY, { category: 'people', daySlot: 'afternoon', horizon: 'today' }),
     plan('p_ready_hold', 'Verify Whish transfer', day(-2), { category: 'verify', estMin: 15, amount: 250, ...hold(-1) }),
-    plan('p_del_done', 'Confirm cement delivery', day(-1), { buId: 'manufacturing', ...delegated('Karim', 'done') }),
+    plan('p_del_done', 'Confirm cement delivery', day(-1), {
+      buId: 'manufacturing', ...delegated('Karim', 'done'), staffNote: 'Received five pallets',
+      staffUpdatedAt: new Date(NOW - 4 * 24 * HOUR).toISOString(), ownerStatusAt: NOW - HOUR
+    }),
     plan('p_old_1', 'Renew 4235 lease annex', day(-9), { buId: 'realestate_ins' }),
     plan('p_old_2', 'مراجعة عقد المورد Supplier contract review with a long title that has to wrap on a phone', day(-19), { buId: 'trading', priority: 'p3' }),
     plan('p_del_working', 'Check mixer 4 bearings', TOMORROW, { buId: 'manufacturing', ...delegated('Karim', 'working') }),
@@ -335,18 +344,33 @@ function buildFixtures() {
   // Karim has a (made-up) phone number; Jad and the long-named colleague have none.
   const teamRoster = [{ ...ROSTER[0], phone: '+961 70 000 001' }, ROSTER[1], { id: 'tm_3', name: LONG_NAME, role: 'Regional Operations Coordinator', bu: 'hospitality', phone: '' }];
   const team = [
-    plan('d_done', 'Confirm cement delivery', day(-1), { buId: 'manufacturing', staffNote: 'Delivered, invoice attached', ...delegated('Karim', 'done') }),
+    plan('d_done', 'Confirm cement delivery', day(-1), { buId: 'manufacturing', staffNote: 'Delivered, invoice attached', staffUpdatedAt: new Date(NOW - HOUR).toISOString(), ...delegated('Karim', 'done') }),
     plan('d_blocked', 'Collect Korri customs papers', TODAY, { buId: 'trading', staffNote: 'Waiting for the broker', ...delegated('Jad', 'blocked') }),
-    plan('d_overdue', 'Send Shacman VIN list', day(-3), { buId: 'trading', hasAlarm: true, dueAt: NOW - 30 * HOUR, ...delegated('Jad', 'sent') }),
+    plan('d_overdue', 'Send Shacman VIN list', day(-3), { buId: 'trading', hasAlarm: true, dueAt: NOW - 30 * HOUR, ownerStatusAt: NOW - HOUR, ...delegated('Jad', 'sent') }),
     plan('d_assigned', 'Check mixer 4 bearings', TOMORROW, { buId: 'manufacturing', ...delegated('Karim', 'assigned') }),
-    plan('d_working', 'Prepare Blanca winter rota', day(2), { buId: 'hospitality', ...delegated('Karim', 'working') }),
-    plan('d_seen', 'Update Shacman price list', day(2), { buId: 'trading', ...delegated('Jad', 'seen') }),
+    plan('d_working', 'Prepare Blanca winter rota', day(2), { buId: 'hospitality', staffUpdatedAt: new Date(NOW - HOUR).toISOString(), ...delegated('Karim', 'working') }),
+    plan('d_seen', 'Update Shacman price list', day(2), { buId: 'trading', staffUpdatedAt: new Date(NOW - 48 * HOUR).toISOString(), ...delegated('Jad', 'seen') }),
     plan('d_unassigned', 'Call auditor for VAT file', TODAY, { category: 'people' }),
     plan('d_long', LONG_TITLE, day(4), { buId: 'hospitality', ...delegated(LONG_NAME, 'assigned') }),
     done('d_verified', 'Approve payroll run', 26, delegated('Karim', 'verified')),
     plan('t_own', 'Review WTC production sheet', TODAY, { buId: 'manufacturing', priority: 'p1', estMin: 30 }),
     plan('t_wait', 'Track filter press shipment', day(2), { category: 'shipping', buId: 'manufacturing', ...hold(50) }),
     plan('t_ready', 'Verify Whish transfer', day(-2), { category: 'verify', estMin: 15, amount: 250, ...hold(-1) })
+  ];
+  // Same display name, independent members. A legacy assignment without an ID belongs to neither digest.
+  const twins = [
+    { id: 'tm_a', name: 'Rana', role: 'Engineer', bu: 'manufacturing', phone: '+961 70 000 011' },
+    { id: 'tm_b', name: 'Rana', role: 'Buyer', bu: 'trading', phone: '+961 70 000 022' }
+  ];
+  const sameName = [
+    plan('a_1', 'Inspect press', TODAY, { ...delegated('Rana', 'assigned'), assigneeId: 'tm_a', buId: 'manufacturing' }),
+    plan('b_1', 'Order steel', TODAY, { ...delegated('Rana', 'assigned'), assigneeId: 'tm_b', buId: 'trading' }),
+    plan('b_2', 'Check quote', TODAY, { ...delegated('Rana', 'assigned'), assigneeId: 'tm_b', buId: 'trading' }),
+    plan('ambiguous', 'Audit payroll', TODAY, delegated('Rana', 'assigned'))
+  ];
+  const expiring = [
+    plan('transfer', 'Whish receipt', TODAY, { category: 'verify', amount: 250, ...hold(5 / 60) }),
+    plan('waiting', 'Second receipt', TODAY, { category: 'verify', amount: 350, ...hold(2) })
   ];
   // E. One hundred active plans: long and mixed-script titles, ten expired holds, ten waiting holds,
   // ten assigned (some to a long name), ten follow-ups with nobody assigned, four ideas.
@@ -365,6 +389,8 @@ function buildFixtures() {
   const state = (reminders, dailyScores = {}, roster = ROSTER) => ({ reminders, deletedIds: [], dailyScores, teamRoster: roster, updatedAt: NOW });
   const fixtures = {
     ...TODAY_FIXTURES,
+    twins: { state: state(sameName, {}, twins), holds: [], expect: expectOf(sameName) },
+    expiring: { state: state(expiring), holds: ['transfer', 'waiting'], expect: expectOf(expiring) },
     team: { state: state(team, {}, teamRoster), holds: ['t_wait', 't_ready'], expect: { day: 5, earlier: 1, tuesday: 0, active: 11, done: 1 } },
     stress100: { state: state(stress, {}, teamRoster), holds: [], expect: expectOf(stress), expired: stress.filter((r) => r.category === 'verify').map((r) => r.id) },
     backlog22: { state: state(backlog), holds: [], expect: { day: 0, earlier: 20, tuesday: 2, active: 22, done: 0, delegated: 3 } },
@@ -1252,9 +1278,8 @@ flow('day-order', 'Ready leads the agenda. Earlier is contextual and separately 
   if (vp === 'phone') t.check(ready.y < earlier.y && earlier.y < period.y, 'phone keeps Ready first and compact Earlier before periods');
   else t.check(earlier.x >= ready.x + ready.w && earlier.x >= period.x + period.w, 'on desktop Earlier belongs to the right of Ready and the agenda');
   await checkEarlierAction(t, 2);
-  await t.need('verify', { id: 'p_ready_hold' });
-  const verify = await t.text('verify', { id: 'p_ready_hold' });
-  t.check(/verify/i.test(verify) && !/review/i.test(verify), `the ready action reads "${verify}", expected Verify`);
+  await checkEvidenceAction(t, 'p_ready_hold', /check transfer/i);
+  await checkEvidenceAction(t, 'p_del_done', /review report/i);
 });
 
 flow('day-once', 'Every plan due today appears exactly once in Day', 'populated', async (t, fx) => {
@@ -1940,6 +1965,32 @@ const above = (y, first, then) => Math.max(...first.map((id) => (y[id] === null 
 const shownIds = async (t) => [...new Set(await t.attrs('anyRow', ['data-row-id']))].sort();
 const sends = async (t) => (await t.out()).filter((o) => o.startsWith('open '));
 
+async function checkEvidenceAction(t, id, expected, key = 'verify') {
+  await t.need(key, { id });
+  const names = await t.attrs(key, ['aria-label'], { id });
+  const visible = await t.text(key, { id });
+  t.check(names.length === 1 && expected.test(visible) && expected.test(names[0] || visible),
+    id + ' needs one visible and accessible ' + expected + ' action, found ' + J([visible, names]));
+  t.check(!await t.count('rowToggle', { id }), id + ' must not offer ordinary completion');
+}
+
+// Model a staff report arriving via the local ledger while the owner has the app open.
+async function staffReport(t, id, note) {
+  await t.ev(`(() => {
+    const key = 'theo_command_state_v1';
+    const oldValue = localStorage.getItem(key);
+    const s = JSON.parse(oldValue);
+    const stamp = Date.now();
+    Object.assign(s.reminders.find(r => r.id === ${J(id)}), {
+      delegationStatus: 'done', staffNote: ${J(note)}, staffUpdatedAt: new Date(stamp).toISOString(), updatedAt: stamp
+    });
+    s.updatedAt = stamp;
+    const newValue = JSON.stringify(s);
+    localStorage.setItem(key, newValue);
+    window.dispatchEvent(new StorageEvent('storage', { key, oldValue, newValue }));
+  })()`);
+}
+
 // A control that belongs to one row: the contract selector on the row, else its label inside the
 // row, else the same control in the row's menu.
 async function rowAction(t, key, text, v, rowKey = 'delRow') {
@@ -1980,6 +2031,39 @@ flow('tasks-waiting', 'A waiting hold says why it waits and when it unlocks; an 
   await t.closeSheet();
   t.check((await t.proj()) === before, 'leaving the review must not complete the hold');
 });
+
+flow('hold-elapsed', 'An elapsed hold opens its own evidence in Day and Tasks and only explicit verification completes it', 'expiring', async (t) => {
+  const v = { id: 'transfer' };
+  const before = await t.proj();
+  t.check(!await t.has('verify', v), 'a pending timer opened verification in Day');
+  await t.tab('tasks');
+  await t.need('row', v);
+  t.check(!await t.has('verify', v) && !await t.has('rowToggle', v), 'a waiting transfer offered completion');
+  await t.ev(`__t.jumpTo(${NOW + 6 * 60000})`);
+  await t.reload();
+  await checkEvidenceAction(t, v.id, /check transfer/i);
+  t.check(!await t.has('verify', { id: 'waiting' }), 'the second transfer matured early');
+  await t.click('verify', v);
+  await t.need('verifyConfirm');
+  const evidence = await t.text('sheet');
+  t.check(/check transfer/i.test(evidence) && /whish receipt/i.test(evidence) && /250/.test(evidence) && !/350|second receipt/i.test(evidence),
+    'wrong evidence for the elapsed transfer: ' + evidence);
+  t.check(/wait|defer/i.test(evidence) && (await t.attrs('verifyConfirm', ['data-id']))[0] === v.id,
+    'transfer evidence needs a wait option and confirmation for the same plan');
+  await t.closeSheet();
+  t.check(await t.proj() === before, 'elapsed time or dismissing evidence changed a transfer');
+  await t.tab('tasks');
+  await checkEvidenceAction(t, v.id, /check transfer/i);
+  await t.click('verify', v);
+  await t.doubleTap('verifyConfirm', VERIFY_CONFIRM);
+  const verified = byId(await t.reminders()).get(v.id);
+  t.check(verified.completed && verified.completedAt >= NOW + 6 * 60000, 'verification must complete the elapsed transfer');
+  await t.reload();
+  t.check(J(changed(before, await t.proj())) === J([v.id]) && !await t.has('verify', v),
+    'after reload only the verified transfer must leave Ready');
+  await t.lens('completed');
+  t.check(await t.count('row', v) === 1, 'the transfer should occur exactly once in Done');
+}, { vps: ['phone'] });
 
 flow('tasks-find', 'Tasks has search and one Filters sheet (category, unit, priority, recurrence, date) with applied filters and Clear all; nothing is clipped on a phone', 'populated', async (t, fx, vp) => {
   await t.tab('tasks');
@@ -2069,8 +2153,14 @@ flow('tasks-complete-reopen', 'A task completes in one tap and reopens from Task
 
 flow('delegation-first', 'Delegation opens on follow-ups due, then the pipeline; work with no owner is clearly separate', 'team', async (t, fx, vp) => {
   await t.tab('delegated');
-  const y = await tops(t, 'delRow', ['d_done', 'd_blocked', 'd_overdue', 'd_assigned', 'd_working']);
-  t.check(above(y, ['d_done', 'd_blocked', 'd_overdue'], ['d_assigned', 'd_working']), 'follow-ups due (staff done, blocked, overdue) must come before the rest of the pipeline');
+  const due = ['d_done', 'd_blocked', 'd_overdue', 'd_seen'];
+  const y = await tops(t, 'delRow', [...due, 'd_assigned', 'd_working']);
+  t.check(above(y, due, ['d_assigned', 'd_working']), 'reports, blockers, overdue and stale updates must come before routine work');
+  const decisions = await t.attrs('[data-dl-section="decide"] [data-row-id]', ['data-row-id']);
+  t.check(sameSet(decisions, due), 'the decision list should contain just the four items needing review: ' + decisions);
+  const jad = await t.text('section[data-person-key="id:tm_2"]') || '';
+  t.check(/last contact\s+1h ago/i.test(jad) && /staff update\s+(?:Thu )?17 dec/i.test(jad),
+    'Jad should show the recent contact and older staff response separately: ' + jad.slice(0, 90));
   const first = await t.rect('delRow', { id: 'd_done' });
   const dock = await t.rect('dock');
   t.check(first && first.y + first.h <= (dock ? dock.y : VIEWPORTS[vp].height), 'the first follow-up must be fully visible without scrolling');
@@ -2084,8 +2174,14 @@ flow('delegation-rows', 'Each row shows owner, promised date, last update and on
   await t.tab('delegated');
   await t.need('delRow', { id: 'd_overdue' });
   const late = await t.text('delRow', { id: 'd_overdue' });
+  const stale = await t.text('delRow', { id: 'd_seen' });
+  const passed = /promised date passed|past (?:the )?(?:promised )?date|overdue/i;
+  const quiet = /no recent update|no update|update overdue/i;
+  t.check(passed.test(late) && !quiet.test(late), 'recent contact with an expired promise needs a date warning: ' + late);
+  t.check(quiet.test(stale) && !passed.test(stale), 'a stale update with a future promise must be distinguished from late work: ' + stale);
   t.check(/jad/i.test(late) && /16 dec|wed|overdue|late|due/i.test(late), `the overdue follow-up reads "${late}", expected its owner and promised date`);
   const done = await t.text('delRow', { id: 'd_done' });
+  await checkEvidenceAction(t, 'd_done', /review report/i, 'delVerify');
   t.check(/karim/i.test(done) && /delivered, invoice attached/i.test(done), `the finished assignment reads "${done}", expected its owner and the staff note`);
   t.check(STAFF_DONE.test(done) && !/\bverified\b/i.test(done), `the finished assignment reads "${done}", expected "staff reported done", not "verified"`);
   for (const [id, stage] of [['d_assigned', /assigned|not sent/i], ['d_seen', /\bseen\b/i], ['d_working', /working/i], ['d_blocked', /blocked/i]]) {
@@ -2095,6 +2191,112 @@ flow('delegation-rows', 'Each row shows owner, promised date, last update and on
     t.check(n <= 3, `${id} shows ${n} controls; expected the row, one next action and a menu`);
   }
 });
+
+flow('delegation-stale-warning', 'A report predating the owner update needs dated evidence and a clarification preview without approval', 'populated', async (t) => {
+  const v = { id: 'p_del_done' };
+  const before = await t.proj();
+  await t.click('verify', v);
+  await t.need('verifyConfirm');
+  const report = await t.text('sheet');
+  t.check(/review report/i.test(report) && /karim/i.test(report) && /received five pallets/i.test(report) &&
+    /15 dec/i.test(report) && /before your last update|stale|out of date/i.test(report),
+    'the older report needs a warning with the date, person and evidence: ' + report);
+  t.check((await t.attrs('verifyConfirm', ['data-id']))[0] === v.id, 'approval must target the report under review');
+  await t.tap('', /clarif/i);
+  await t.need('shareConfirm');
+  const preview = await t.text('sheet');
+  t.check(/karim/i.test(preview) && /last contact.*1h ago/i.test(preview) && /task=p_del_done\b/.test(preview),
+    'clarification preview must identify the person, last contact and same task');
+  await t.closeSheet();
+  t.check(!(await sends(t)).length && await t.proj() === before, 'cancelling clarification sent or approved the report');
+}, { vps: ['phone'] });
+
+flow('delegation-stale', 'An open review cannot approve a replacement report the owner has not seen', 'team', async (t) => {
+  const v = { id: 'd_done' };
+  await t.tab('delegated');
+  await rowAction(t, 'delVerify', /review report/i, v);
+  await t.need('verifyConfirm');
+  t.check(/delivered, invoice attached/i.test(await t.text('sheet')), 'review must show the original staff evidence');
+  const note = 'Recount needed before release';
+  await staffReport(t, v.id, note);
+  await t.until(async () => !(await t.has('verifyConfirm')) || (await t.text('sheet') || '').includes(note), 900);
+  if (await t.has('verifyConfirm') && !(await t.text('sheet') || '').includes(note)) await t.click('verifyConfirm');
+  const current = byId(await t.reminders()).get(v.id);
+  t.check(!current.completed && current.delegationStatus === 'done' && current.staffNote === note,
+    'the stale confirmation approved unseen evidence or overwrote it');
+  const update = [await t.feedback(), await t.text('sheet'), await t.text('delRow', v)].join(' ');
+  t.check(update.includes(note) || /changed|updated|review again/i.test(update), 'the owner needs the new report or notice to review again');
+  await t.reload();
+  await t.tab('delegated');
+  t.check((await t.text('delRow', v) || '').includes(note), 'the replacement report must still await review after reload');
+}, { vps: ['phone'] });
+
+flow('delegation-duplicate-entry', 'Assigning from the second of two same-name People cards binds the chosen member ID', 'twins', async (t) => {
+  await t.tab('delegated');
+  await t.click('delPeople');
+  const before = await t.reminders();
+  const card = 'section[data-person-key="id:tm_b"]';
+  const name = (await t.attrs(card, ['aria-label']))[0];
+  t.check(/rana/i.test(name) && /buyer/i.test(name), 'the second person must be distinguishable by role');
+  await t.type(card + ' [data-inline-person-form] input', 'Confirm supplier rebate');
+  await t.key('Enter');
+  await t.until(async () => (await t.reminders()).length > before.length);
+  const added = newOnes(before, await t.reminders());
+  t.check(added.length === 1 && added[0].title === 'Confirm supplier rebate' && added[0].assigneeId === 'tm_b' &&
+    added[0].delegationStatus === 'assigned', 'second card assigned to ' + J(added.map(r => [r.assigneeId, r.delegationStatus])));
+  t.check(!(await sends(t)).length, 'an inline assignment must not send anything');
+}, { vps: ['phone'] });
+
+flow('delegation-duplicate', 'Identical names keep separate phone numbers, links and editable digests. A missing ID cannot pick a recipient.', 'twins', async (t) => {
+  await t.tab('delegated');
+  const before = await t.proj();
+  const v = { id: 'b_1' };
+  await rowAction(t, 'shareOpen', SHARE, v);
+  await t.need('shareConfirm');
+  const preview = await t.text('sheet');
+  t.check(preview.replace(/\D/g, '').includes('96170000022') && /Order steel/.test(preview) && /task=b_1\b/.test(preview),
+    'a share must resolve the second Rana by member ID and show her tracking link');
+  await t.closeSheet();
+  const unknown = { id: 'ambiguous' };
+  await t.need('delRow', unknown);
+  if (await t.has('shareOpen', unknown)) await t.click('shareOpen', unknown);
+  const hint = [await t.text('delRow', unknown), await t.text('sheet'), await t.feedback()].join(' ');
+  t.check(/choose|pick|same name|which|two team|ambiguous|confirm owner/i.test(hint) && !await t.has('shareConfirm'),
+    'an ambiguous name needs an owner choice before sharing: ' + hint);
+  if (await t.has('sheet')) await t.closeSheet();
+  t.check(!(await sends(t)).length && await t.proj() === before, 'cancelled or ambiguous shares modified a plan or opened a handoff');
+  await t.tap('delPeople', /people|by person/i);
+  for (const id of ['a_1', 'b_1', 'b_2']) t.check(await t.count('delRow', { id }) === 1, id + ' must belong to exactly one person');
+  await openDigest(t, 'tm_b');
+  const message = await t.text('sheet');
+  t.check(/buyer/i.test(message) && message.replace(/\D/g, '').includes('96170000022') && /last contact/i.test(message),
+    'digest preview needs the correct role, phone number and contact history');
+  await t.tap('digestEdit', /edit message/i);
+  const draft = await t.value('digestText');
+  t.check(draft && /Order steel/.test(draft) && /Check quote/.test(draft) && !/Inspect press|Audit payroll|task=a_1|task=ambiguous/.test(draft),
+    'the second digest must contain both and only her assignments');
+  const edited = 'Please confirm quantities.\n' + draft;
+  await t.type('digestText', edited);
+  await t.tap('shareConfirm', OPEN_WHATSAPP);
+  const opened = await sends(t);
+  t.check(opened.length === 1 && opened[0].startsWith('open https://wa.me/96170000022?') &&
+    new URL(opened[0].slice(5)).searchParams.get('text') === edited, 'the mocked handoff must use the edited digest for the second Rana only');
+  t.check((await t.reminders()).every(r => r.delegationStatus === 'assigned'), 'opening a digest implied delivery');
+  await t.tap('digestSent', /^i sent it/i);
+  await t.reload();
+  const rows = await t.reminders();
+  t.check(rows.length === 4 && sameSet(rows.filter(r => r.delegationStatus === 'sent').map(r => r.id), ['b_1', 'b_2']) &&
+    rows.filter(r => !r.id.startsWith('b_')).every(r => r.delegationStatus === 'assigned' && !r.taskToken),
+    'confirming the digest must only provision and mark sent the two assignments for the selected member');
+}, { vps: ['phone'], out: ['open https://wa.me/96170000022?'] });
+
+async function openDigest(t, member) {
+  const opened = (await sends(t)).length;
+  t.check(await t.count('digest', { member }) === 1, 'one digest action expected for ' + member);
+  await t.click('digest', { member });
+  t.check((await sends(t)).length === opened, 'the digest must show a preview before a handoff');
+  await t.need('shareConfirm');
+}
 
 flow('assignment-journey', 'An assignment from creation to verification: one record; a share that is previewed, cancelled or abandoned stays assigned; only "I sent it" marks it sent; staff done; owner review', 'team', async (t) => {
   await t.tab('delegated');
@@ -2135,6 +2337,9 @@ flow('assignment-journey', 'An assignment from creation to verification: one rec
   await t.until(async () => (await sends(t)).length > 0);
   await sleep(500);
   const first = await sends(t);
+  const handed = byId(await t.reminders()).get(v.id);
+  t.check(handed.taskToken && decodeURIComponent(first[0] || '').includes('task=' + encodeURIComponent(v.id) + '&token=' + handed.taskToken),
+    'the handoff must contain the tracking link for the one stored assignment');
   t.check(first.length === 1 && first[0].startsWith('open https://wa.me/96170000001') && decodeURIComponent(first[0]).includes('Revised price list for Korri'), `tapping Open WhatsApp twice opened it ${first.length} times (${(first[0] || '').slice(0, 50)}), expected once, to Karim`);
   t.check((await stage(v.id)) === 'assigned', `after tapping Open WhatsApp twice the assignment is "${await stage(v.id)}"; it must stay assigned until the owner confirms it was sent`);
   t.check(!/delivered|was seen|read by/i.test(`${(await t.text('sheet')) || ''} ${await t.feedback()}`), 'the app must not claim the message was delivered or read');
@@ -2144,40 +2349,73 @@ flow('assignment-journey', 'An assignment from creation to verification: one rec
   await t.reload();
   await t.tab('delegated');
   t.check((await stage(v.id)) === 'assigned', 'an abandoned handoff must still be assigned after a reload');
+  const abandoned = byId(await t.reminders()).get(v.id);
+  t.check((await count()) === 1 && !await t.has('shareSent') && (abandoned.ownerStatusAt || 0) === (made[0].ownerStatusAt || 0),
+    'abandoning the preview must not duplicate the assignment or record a contact');
   // 5. Retry, then the owner confirms "I sent it": now sent, still one assignment.
   await rowAction(t, 'shareOpen', SHARE, v);
   await t.tap('shareConfirm', OPEN_WHATSAPP);
   await t.until(async () => (await sends(t)).length > 0);
   await sleep(1800); // the owner comes back from WhatsApp before confirming
-  await t.tap('shareSent', /^i sent it|mark (as )?(sent|shared)/i);
+  t.check(/^i sent it\b/i.test(await t.text('shareSent')), 'the handoff needs explicit "I sent it" confirmation');
+  await t.doubleTap('shareSent', /^i sent it/i);
   t.check(await t.until(async () => (await stage(v.id)) === 'sent'), `after "I sent it" the assignment is "${await stage(v.id)}", expected sent`);
   t.check((await sends(t)).length === 1 && (await count()) === 1, `the retry opened WhatsApp ${(await sends(t)).length} times and left ${await count()} new records, expected 1 and 1`);
   if (await t.has('sheet')) await t.closeSheet();
+  const contact = byId(await t.reminders()).get(v.id).ownerStatusAt;
+  await t.reload();
+  await t.tab('delegated');
+  t.check(await stage(v.id) === 'sent' && contact >= NOW && byId(await t.reminders()).get(v.id).ownerStatusAt === contact && await count() === 1,
+    'one explicitly confirmed contact must survive reload on the original assignment');
   // 6. Staff reports done (what the staff link does): awaiting verification, not complete.
-  await t.ev(`(() => { const k = 'theo_command_state_v1'; const s = JSON.parse(localStorage.getItem(k)); const r = s.reminders.find((x) => x.id === ${J(v.id)}); Object.assign(r, { delegationStatus: 'done', staffNote: 'Sent to the client', updatedAt: Date.now() + 1 }); localStorage.setItem(k, JSON.stringify(s)); window.dispatchEvent(new StorageEvent('storage', { key: k })); })()`);
+  await staffReport(t, v.id, 'Sent to the client');
   t.check(await t.until(async () => STAFF_DONE.test((await t.text('delRow', v)) || '')), `after the staff update the row reads "${await t.text('delRow', v)}", expected staff reported done`);
   t.check(byId(await t.reminders()).get(v.id).completed !== true, 'a staff update must not complete the assignment');
   // 7. Owner review, then verified.
   await rowAction(t, 'delVerify', /verify|review/i, v);
   t.check(await t.until(() => t.sees('verifyConfirm', VERIFY_CONFIRM), 1500), 'verifying must open a review step first');
   t.check(byId(await t.reminders()).get(v.id).completed !== true, 'opening the review must not complete the assignment');
-  await t.tap('verifyConfirm', VERIFY_CONFIRM);
+  t.check(/Sent to the client/.test(await t.text('sheet')), 'verification must show the staff evidence before approval');
+  await t.doubleTap('verifyConfirm', VERIFY_CONFIRM);
   t.check(await t.until(async () => byId(await t.reminders()).get(v.id).completed === true), 'confirming the review must complete the assignment');
+  const verified = byId(await t.reminders()).get(v.id);
+  t.check(verified.delegationStatus === 'verified' && verified.completedAt >= contact &&
+    J(changed(saved, await t.proj())) === J([v.id]) && !(await sends(t)).length,
+    'only the reviewed assignment may be verified and this must not reopen a handoff');
+  await t.reload();
+  const kept = newOnes(start, await t.reminders());
+  t.check(kept.length === 1 && kept[0].id === v.id && kept[0].completed && kept[0].delegationStatus === 'verified' &&
+    kept[0].completedAt === verified.completedAt && kept[0].staffNote === 'Sent to the client', 'the verified ID and evidence must survive reload once');
+  await t.lens('completed');
+  t.check(await t.count('row', v) === 1, 'Done must contain the verified assignment exactly once');
+  await t.tab('delegated');
   // 8. Someone with no phone number: the preview says so and offers another way; cancelling opens nothing.
   const opened = (await sends(t)).length;
   await rowAction(t, 'shareOpen', SHARE, { id: 'd_seen' });
-  if (await t.until(() => t.sees('shareConfirm', OPEN_WHATSAPP), 1500)) {
+  if (t.check(await t.until(() => t.sees('shareConfirm', OPEN_WHATSAPP), 1500), 'a missing phone number still needs a preview')) {
     const none = (await t.text('sheet')) || '';
     t.check(/no (phone|number)|none saved|missing|add .{0,30}number/i.test(none) && /copy (the )?link/i.test(none), 'with no phone number the preview must say so and offer the link instead');
     await t.closeSheet();
   }
   t.check((await sends(t)).length === opened && (await stage('d_seen')) === 'seen', 'a cancelled share to someone with no number must open nothing and change nothing');
-}, { out: ['open https://wa.me/'] });
+}, { out: ['open https://wa.me/96170000001?'] });
 
 flow('delegation-kept', 'Person digests, register, roster, business filter and history stay reachable; a digest is previewed, and only "I sent it" marks its items sent', 'team', async (t) => {
   await t.tab('delegated');
   const stage = async (id) => byId(await t.reminders()).get(id).delegationStatus || 'assigned';
-  for (const [key, name, re] of [['delPeople', 'people and digests', /people|by person/i], ['delRegister', 'the register', /register/i], ['delHistory', 'history', /completed|history|verified/i], ['roster', 'the roster', /roster/i]]) t.check(await t.sees(key, re), `${name} cannot be reached from Delegation`);
+  for (const [key, re] of [['delPeople', /people/i], ['delPipeline', /pipeline/i], ['delHistory', /completed|history|verified/i], ['delTools', /roster.*register/i]]) {
+    t.check(re.test(await t.text(key)), key + ' must be labelled and one tap away');
+  }
+  await t.click('delPipeline');
+  await t.need('delRow', { id: 'd_working' });
+  await t.click('delHistory');
+  await t.need('delRow', { id: 'd_verified' });
+  t.check(!await t.has('delRow', { id: 'd_done' }), 'an unverified staff report must stay out of Verified');
+  await t.click('delTools');
+  t.check(/roster/i.test(await t.text('roster')) && /register/i.test(await t.text('delRegister')), 'menu must label both roster and register');
+  await t.click('delRegister');
+  await t.need('delRow', { id: 'd_assigned' });
+  await t.click('delBack');
   await t.tap('delBu', /^(trading|korri)/i, { bu: 'trading' });
   t.check(await t.until(async () => (await t.has('delRow', { id: 'd_blocked' })) && !(await t.has('delRow', { id: 'd_done' }))), 'the Trading filter must list Trading work only');
   await t.tap('delBuAll', /^all\b/i, { bu: 'all' });
@@ -2185,16 +2423,13 @@ flow('delegation-kept', 'Person digests, register, roster, business filter and h
   // Karim's digest: preview, cancel, open (not yet sent), then "I sent it".
   await t.tap('delPeople', /people|by person/i);
   const before = await t.proj();
-  await t.ev(`(() => { const b = __t.all(${J(SEL.digest)}).find((el) => (el.getAttribute('data-person') || __t.txt(el.closest('section, li, div') || el)).includes('Karim')); if (b) b.click(); return Boolean(b); })()`);
-  if (!(await t.until(() => t.sees('shareConfirm', OPEN_WHATSAPP), 1500))) {
-    if (!(await sends(t)).length) throw new Pending('digest preview (digest, shareConfirm)');
-    return t.check(false, 'the digest was sent at once, with no preview');
-  }
+  await openDigest(t, 'tm_1');
   const preview = (await t.text('sheet')) || '';
   t.check(/karim/i.test(preview) && /check mixer 4 bearings/i.test(preview), 'the digest preview must show the recipient and the assignments it lists');
+  t.check(!/confirm cement delivery|approve payroll run/i.test(preview), 'reports and verified work must stay out of nudges');
   await t.closeSheet();
   t.check((await sends(t)).length === 0 && (await t.proj()) === before, 'cancelling a digest must open nothing and change nothing');
-  await t.ev(`(() => { const b = __t.all(${J(SEL.digest)}).find((el) => (el.getAttribute('data-person') || __t.txt(el.closest('section, li, div') || el)).includes('Karim')); if (b) b.click(); })()`);
+  await openDigest(t, 'tm_1');
   await t.doubleTap('shareConfirm', OPEN_WHATSAPP);
   await t.until(async () => (await sends(t)).length > 0);
   await sleep(500);
@@ -2207,12 +2442,13 @@ flow('delegation-kept', 'Person digests, register, roster, business filter and h
   }
   t.check((await stage('d_working')) === 'working' && (await stage('d_done')) === 'done', 'a digest must not move items that are already further along');
   if (await t.has('sheet')) await t.closeSheet();
-  await t.tap('roster', /roster/i);
+  await t.click('delTools');
+  await t.click('roster');
   await t.need('sheet');
   const roster = (await t.text('sheet')) || '';
   t.check(/karim/i.test(roster) && /jad/i.test(roster), 'the roster must list the team');
   await t.closeSheet();
-}, { vps: ['phone'], out: ['open https://wa.me/'] });
+}, { vps: ['phone'], out: ['open https://wa.me/96170000001?'] });
 
 flow('repeated-taps', 'Tapping twice completes or verifies once and touches no other plan', 'populated', async (t) => {
   await t.tab('tasks');
