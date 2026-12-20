@@ -873,8 +873,18 @@ async function runCdpUiSuite() {
       }
     );
 
+    // Evening Close owns the previous date before Fajr. Set local evening
+    // before seeding dates. verify_planner_daily covers the midnight rollover.
+    const eveningClock = `(() => {
+      const evening = new Date(2026, 11, 19, 20, 0, 0, 0).getTime();
+      window.Date = class extends Date {
+        constructor(...args) { super(...(args.length ? args : [evening])); }
+        static now() { return evening; }
+      };
+    })();`;
+
     // Scenario 3: Landscape 844x390 geometry
-    await scenario('Landscape phone 844x390: zero overflow', { width: 844, height: 390, mobile: true, seedScript: seedLedger }, async (t) => {
+    await scenario('Landscape phone 844x390: zero overflow', { width: 844, height: 390, mobile: true, seedScript: eveningClock + seedLedger }, async (t) => {
       const land = await t.ev(`({ scrollW: document.documentElement.scrollWidth, vw: window.innerWidth })`);
       assert.ok(land.scrollW <= land.vw, `landscape scrollWidth ${land.scrollW} > ${land.vw}`);
       const action = await t.ev(`(() => {
@@ -956,7 +966,7 @@ async function runCdpUiSuite() {
       }
     );
 
-    const timedClose = seedLedger + `;(() => {
+    const timedClose = eveningClock + seedLedger + `;(() => {
       const key = 'theo_command_state_v1';
       const st = JSON.parse(localStorage.getItem(key));
       st.reminders.forEach((r, i) => {
@@ -1070,7 +1080,7 @@ async function runCdpUiSuite() {
       assert.ok(closedAt > 0, `${viewportLabel} dailyScores[today].closedAt not stamped`);
     };
 
-    const seedEveningLedger = `(() => {
+    const seedEveningLedger = eveningClock + `(() => {
       if (localStorage.getItem('theo_command_state_v1')) return;
       localStorage.setItem('theo_cmd_store_key_v1', '${STORE_KEY}');
       const d = new Date();
