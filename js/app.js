@@ -1048,7 +1048,8 @@
       scanMeta: null,
       excludedMultiIdx: {},
       decomposedItems: null,
-      decomposedForText: ''
+      decomposedForText: '',
+      personPick: null // { key, choice } for an uncertain owner: 'unassigned', a member id or '__new__'
     };
   }
 
@@ -1493,25 +1494,10 @@
           changed = true;
         }
       }
-      // Deduplicate active items with identical normalized title
-      const seenActiveTitle = new Map();
-      const deduped = [];
-      const sorted = Array.from(map.values()).sort(
-        (a, b) => Number(b.updatedAt || b.createdAt || 0) - Number(a.updatedAt || a.createdAt || 0)
-      );
-      for (const item of sorted) {
-        if (!item.completed) {
-          const normTitle = String(item.title || '').trim().toLowerCase();
-          if (seenActiveTitle.has(normTitle)) {
-            delSet.add(item.id);
-            changed = true;
-            continue;
-          }
-          seenActiveTitle.set(normTitle, item.id);
-        }
-        deduped.push(item);
-      }
-      state.reminders = deduped.sort(
+      // Records are identified by ID only. Separate IDs with the same title
+      // (a repeated series, two calls to the same person) must survive a merge;
+      // tombstones above and the capture double-submit guard prevent duplicates.
+      state.reminders = Array.from(map.values()).sort(
         (a, b) => Number(b.createdAt || 0) - Number(a.createdAt || 0)
       );
     }
@@ -2427,6 +2413,69 @@
       applySingleDraftOverrides(res.items[0], overrides);
     }
     return res;
+  }
+
+  // Owner certainty for a parsed plan. A person is assigned on Enter only when the name matches exactly one
+  // team member and no other member's name is close. Otherwise the plan saves unassigned with a note until
+  // the owner picks someone, so "Call Sam tomorrow after Dohor" never lands on Sami or Samer silently.
+  const DRAFT_PERSON_STOP = new Set([
+    'the', 'a', 'an', 'my', 'our', 'me', 'him', 'her', 'them', 'us', 'back', 'about', 'for', 'to', 'on', 'in', 'at',
+    'bank', 'team', 'supplier', 'client', 'office', 'home', 'family', 'everyone', 'all', 'it', 'this', 'that', 'someone'
+  ]);
+  function draftPersonCheck(p) {
+    if (!p || state.draft.assigneeName) return null; // a person picked explicitly is never second-guessed
+    const roster = (state.teamRoster || []).filter((m) => m && m.name);
+    const norm = (s) => String(s || '').trim().toLowerCase();
+    const first = (m) => norm(m.name).split(/\s+/)[0];
+    const match = (name) => {
+      const n = norm(name);
+      const exact = roster.filter((m) => norm(m.name) === n || first(m) === n);
+      const near =
+        n.length >= 3
+          ? roster.filter((m) => !exact.includes(m) && first(m).length >= 3 && (first(m).startsWith(n) || n.startsWith(first(m))))
+          : [];
+      return { exact, near };
+    };
+    let name = String(p.assigneeName || '').trim();
+    let assigned = Boolean(name);
+    if (!name) {
+      const m = /(?:^|\s)(?:call|ask|tell|remind|email|message|text|ping|meet|phone|whatsapp|with)\s+@?([A-Za-z][A-Za-z'-]{1,30})/i.exec(String(p.title || ''));
+      if (!m || DRAFT_PERSON_STOP.has(norm(m[1]))) return null;
+      name = m[1];
+    }
+    const { exact, near } = match(name);
+    if (exact.length === 1 && !near.length) return null;
+    if (!assigned && !exact.length && !near.length) return null; // just a name in the title, nobody to confuse it with
+    const options = [...exact, ...near];
+    return {
+      key: norm(name),
+      name: name.charAt(0).toUpperCase() + name.slice(1),
+      options,
+      assigned,
+      reason: options.length ? `could be ${options.map((o) => o.name).join(' or ')}` : 'is not in your team'
+    };
+  }
+
+  // Applies the owner's choice (default: keep unassigned) to a parsed plan. Returns the adjusted copy.
+  function draftPersonDecision(p) {
+    const check = draftPersonCheck(p);
+    if (!check) return { check: null, choice: '', p };
+    const pick = state.draft.personPick && state.draft.personPick.key === check.key ? state.draft.personPick.choice : 'unassigned';
+    const q = { ...p };
+    const member = check.options.find((o) => o.id === pick);
+    if (member) {
+      q.assigneeName = member.name;
+      q.assigneeId = member.id;
+      q.personNote = '';
+    } else if (pick === '__new__' && check.assigned) {
+      q.personNote = '';
+    } else {
+      q.assigneeName = '';
+      q.assigneeId = '';
+      q.isDelegated = false;
+      q.personNote = `Person to confirm: ${check.name}${check.options.length ? ` (${check.options.map((o) => o.name).join(' or ')})` : ''}`;
+    }
+    return { check, choice: member ? member.id : pick === '__new__' && check.assigned ? '__new__' : 'unassigned', p: q };
   }
 
   function applySingleDraftOverrides(item, overrides = {}) {
@@ -5433,8 +5482,11 @@
     const rawScanNotes = String(state.draft.scanNotes || '').trim();
     const extraSteps = parseChecklistStepsFromText(state.draft.checklistRaw || '');
     const createdItems = [];
+    const unconfirmed = [];
     for (let i = 0; i < itemsToCreate.length; i++) {
-      const p = itemsToCreate[i];
+      const dec = draftPersonDecision(itemsToCreate[i]);
+      const p = dec.p;
+      if (p.personNote && dec.check) unconfirmed.push(dec.check.name);
       const mergedChecklist =
         Array.isArray(p.checklist) && p.checklist.length > 0
           ? p.checklist
@@ -5449,7 +5501,7 @@
           String(p.title || '').trim().toLowerCase() !== rawVoiceTranscript.toLowerCase())
           ? `Voice: ${rawVoiceTranscript}`.slice(0, 1000)
           : '';
-      const effectiveNotes = [draftNotes, rawScanNotes, autoVoiceNote].filter(Boolean).join('\n').slice(0, 1000);
+      const effectiveNotes = [draftNotes, rawScanNotes, autoVoiceNote, p.personNote || ''].filter(Boolean).join('\n').slice(0, 1000);
       const item = materializePlannedItem(
         {
           ...p,
@@ -5510,7 +5562,9 @@
       showToast(
         first.isDelegated
           ? `Assigned to ${first.assigneeName} for ${where}. Not sent yet.`
-          : `Added to ${where}`
+          : unconfirmed.length
+            ? `Added to ${where}. ${unconfirmed[0]} not assigned until you choose.`
+            : `Added to ${where}`
       );
     }
   }
@@ -6223,9 +6277,15 @@
     }
 
     const capInput = document.getElementById('capture-input');
+    // An empty box keeps Add quiet: it opens the full form instead of saving, so it is never the filled action.
+    if (submitBtn) {
+      submitBtn.classList.toggle('is-muted', !text);
+      if (text) submitBtn.removeAttribute('aria-label');
+      else submitBtn.setAttribute('aria-label', 'Add: open the full plan form');
+    }
     if (!text) {
       capInput?.removeAttribute('aria-invalid');
-      if (submitBtn) submitBtn.textContent = 'Plan';
+      if (submitBtn) submitBtn.textContent = 'Add';
       if (drawer) {
         drawer.hidden = true;
         drawer.innerHTML = '';
@@ -6328,7 +6388,9 @@
           }
           <div class="adv-multi-list">
             ${visibleEntries
-              .map(({ it, idx }) => {
+              .map(({ it: rawIt, idx }) => {
+                const dec = draftPersonDecision(rawIt);
+                const it = dec.p;
                 const wStr = it.planDate ? plDayLabel(it.planDate) : 'Someday';
                 const sStr = it.horizon === 'backlog' ? '' : PL_SLOT_NAMES[plSlotOf(it)] || '';
                 const stepsLen = Array.isArray(it.checklist) ? it.checklist.length : 0;
@@ -6338,7 +6400,7 @@
                       <strong class="adv-multi-title">${esc(it.title)}</strong>
                       <span class="adv-multi-meta">
                         <span>${esc(plUnitLabel(it))}</span>
-                        ${it.assigneeName ? `<span>@${esc(it.assigneeName)}, not sent</span>` : ''}
+                        ${it.assigneeName ? `<span>@${esc(it.assigneeName)}, not sent</span>` : dec.check ? `<span class="adv-person-flag">${esc(dec.check.name)} ${esc(dec.check.reason)}, not assigned</span>` : ''}
                         ${it.amount > 0 ? `<span class="tabular">$${fmtInt(it.amount)}</span>` : ''}
                         <span class="tabular">${esc(wStr)}${sStr ? `, ${esc(sStr.toLowerCase())}` : ''}</span>
                         <span class="tabular">${esc(plDur(it.estMin || 20))}</span>
@@ -6356,7 +6418,26 @@
       return;
     }
 
-    const it = items[0];
+    const personDec = draftPersonDecision(items[0]);
+    const it = personDec.p;
+    const pc = personDec.check;
+    const personHtml = pc
+      ? `
+        <div class="adv-person-check" role="group" aria-labelledby="adv-person-q">
+          <span class="adv-person-q" id="adv-person-q">${plIcon('alert', 'sm')}<span><strong>${esc(pc.name)}</strong> ${esc(pc.reason)}. Choose before assigning.</span></span>
+          <div class="adv-chip-row">
+            <button type="button" class="adv-chip-btn" data-person-choice="unassigned" data-person-key="${esc(pc.key)}" aria-pressed="${personDec.choice === 'unassigned'}">Keep unassigned</button>
+            ${pc.options
+              .map(
+                (m) => `<button type="button" class="adv-chip-btn" data-person-choice="${esc(m.id)}" data-person-key="${esc(pc.key)}" aria-pressed="${personDec.choice === m.id}">@${esc(m.name)}${m.role ? `<span class="adv-note">${esc(m.role)}</span>` : ''}</button>`
+              )
+              .join('')}
+            ${pc.assigned && !pc.options.length ? `<button type="button" class="adv-chip-btn" data-person-choice="__new__" data-person-key="${esc(pc.key)}" aria-pressed="${personDec.choice === '__new__'}">Add ${esc(pc.name)} to the team</button>` : ''}
+            <button type="button" class="adv-chip-btn" data-pick-draft-person="1"><span class="adv-k">Person</span><span class="adv-v">Someone else</span></button>
+          </div>
+        </div>
+      `
+      : '';
     const clusterMeta = CLUSTERS.find((c) => c.id === it.category) || CLUSTERS[3];
     const buMeta = BHFIRMS_BUS.find((b) => b.id === it.buId);
     const pSched = computeShiaPrayerTimesForDate(it.planDate || todayIso());
@@ -6393,7 +6474,9 @@
           ${chip('data-cycle-draft-bu="1"', 'Unit', esc(buMeta ? buMeta.short : 'Personal'), Boolean(state.draft.buOverride), 'Business unit')}
           ${chip('data-cycle-draft-cluster="1"', 'Type', esc(clusterMeta.shortLabel), Boolean(state.draft.clusterOverride), 'Type')}
           ${
-            it.assigneeName
+            pc && !it.assigneeName
+              ? ''
+              : it.assigneeName
               ? `<button type="button" class="adv-chip-btn active" data-pick-draft-person="1" aria-label="Person: ${esc(it.assigneeName)}, not notified. Change"><span class="adv-k">Person</span><span class="adv-v">@${esc(it.assigneeName)}</span><span class="adv-note">not notified</span></button>`
               : `<button type="button" class="adv-chip-btn" data-pick-draft-person="1"><span class="adv-k">Person</span><span class="adv-v">Add</span></button>`
           }
@@ -6413,6 +6496,7 @@
               : ''
           }
         </div>
+        ${personHtml}
         ${
           it.assigneeName || it.isTheoCandidate
             ? `<div class="adv-chip-row adv-external-row">
@@ -6888,6 +6972,91 @@
     return { now, tIso, active, buckets, completed, ready, plannedToday, total: active.length };
   }
 
+  // Work in progress to resume: an open plan dated today or earlier with some, not all, checklist steps done.
+  // The most recently touched one wins. Holds and delegated work are excluded by the snapshot itself.
+  function plResumeId(model) {
+    let best = null;
+    for (const r of [...model.buckets.today, ...model.buckets.earlier]) {
+      const steps = Array.isArray(r.checklist) ? r.checklist : [];
+      const done = steps.filter((s) => s && s.done).length;
+      if (!steps.length || !done || done === steps.length) continue;
+      if (!best || Number(r.updatedAt || 0) > Number(best.updatedAt || 0)) best = r;
+    }
+    return best ? best.id : '';
+  }
+
+  // One ordered snapshot (js/planning/snapshot.js) feeds the badge, the named counts and the next action,
+  // so every number on screen is the size of a set that can be opened. Null only if the module is missing.
+  function plSnapshot(model = plModel()) {
+    if (!window.PlannerSnapshot || typeof window.PlannerSnapshot.build !== 'function') return null;
+    try {
+      const pick = state.plNextPick && model.active.some((r) => r.id === state.plNextPick) ? state.plNextPick : '';
+      if (!pick) state.plNextPick = '';
+      return window.PlannerSnapshot.build(model, {
+        isHold: isHoldOrTimerRecord,
+        isReady: isReadyNowItem,
+        focusId: plResumeId(model),
+        selectedId: pick
+      });
+    } catch {
+      return null;
+    }
+  }
+
+  // The overdue reminder set behind the Planning badge: timed reminders whose time has passed, holds excluded.
+  function plOverdueSet(model, snap) {
+    if (snap && Array.isArray(snap.overdue)) return snap.overdue;
+    return model.active.filter(
+      (r) => r.hasAlarm && Number(r.dueAt || 0) > 0 && model.now >= Number(r.dueAt) && !isHoldOrTimerRecord(r)
+    );
+  }
+
+  // Where each overdue reminder's plan lives, so the count explains itself: "9 earlier · 1 on Tue 22 Dec".
+  function plOverdueParts(list, model) {
+    const today = new Set(model.buckets.today);
+    const earlier = new Set(model.buckets.earlier);
+    let nEarlier = 0;
+    let nToday = 0;
+    const byDate = {};
+    let other = 0;
+    for (const r of list) {
+      if (earlier.has(r)) nEarlier += 1;
+      else if (today.has(r)) nToday += 1;
+      else {
+        const iso = itemIsoDate(r);
+        if (iso && iso > model.tIso) byDate[iso] = (byDate[iso] || 0) + 1;
+        else other += 1;
+      }
+    }
+    const parts = [];
+    if (nEarlier) parts.push(`${nEarlier} earlier`);
+    if (nToday) parts.push(`${nToday} today`);
+    for (const iso of Object.keys(byDate).sort()) parts.push(`${byDate[iso]} on ${plShortDate(iso)}`);
+    if (other) parts.push(`${other} undated`);
+    return parts;
+  }
+
+  function plOverdueLabel(n) {
+    return `${n} overdue reminder${n === 1 ? '' : 's'}`;
+  }
+
+  // Plain words for where a plan sits relative to today, used wherever a reminder and its plan date differ.
+  function plPlanWhere(item, model) {
+    const iso = itemIsoDate(item);
+    if (!iso) return 'No date';
+    if (iso === model.tIso) return 'Planned today';
+    if (iso < model.tIso) return `Earlier plan · ${plShortDate(iso)}`;
+    return `Plan stays ${plShortDate(iso)}`;
+  }
+
+  // The same clock time tomorrow (or the next future day at that time), for "remind me tomorrow".
+  function plTomorrowSameTime(dueAt, now = Date.now()) {
+    const d = new Date(Number(dueAt || now));
+    const t = new Date(now);
+    const next = new Date(t.getFullYear(), t.getMonth(), t.getDate() + 1, d.getHours(), d.getMinutes(), 0, 0);
+    return next.getTime() > now ? next.getTime() : next.getTime() + 86400000;
+  }
+
   function plItemsOn(iso, model) {
     if (iso === model.tIso) return model.buckets.today;
     // Future dates list only dated plans; holds stay in their own drawer so nothing shows twice.
@@ -6905,8 +7074,12 @@
   }
 
   function plEarlierSorted(list) {
+    // Overdue timed reminders lead Earlier, ahead of flexible work of any priority.
+    const now = Date.now();
+    const late = (r) => (r.hasAlarm && Number(r.dueAt || 0) > 0 && now >= Number(r.dueAt) && !isHoldOrTimerRecord(r) ? 0 : 1);
     return [...list].sort(
       (a, b) =>
+        late(a) - late(b) ||
         plPriRank(a) - plPriRank(b) ||
         String(itemIsoDate(a) || '9999').localeCompare(String(itemIsoDate(b) || '9999')) ||
         Number(a.createdAt || 0) - Number(b.createdAt || 0)
@@ -6997,7 +7170,7 @@
     const id = esc(item.id);
     const title = esc(item.title);
     const star = item.isFocusOutcome
-      ? `<span class="pl-star" role="img" aria-label="Focus">${plIcon('star')}</span>`
+      ? `<span class="pl-star" role="img" aria-label="Pinned">${plIcon('pin')}</span>`
       : '';
     if (!item.completed && isReadyNowItem(item, now)) {
       const why =
@@ -7228,7 +7401,7 @@
             ${list.length && !composerOpen ? `<button type="button" class="pl-period-add" data-toggle-slot-add="${s}" aria-label="Add a plan to ${name.toLowerCase()}">${plIcon('plus')}</button>` : ''}
           </div>
           ${s === cur ? `<div class="pl-now"><span class="tabular">Now ${esc(plClock(model.now))}</span></div>` : ''}
-          ${plRowsHtml(list, model.now, { draggable: opts.draggable })}
+          ${plRowsHtml(opts.skipIds ? list.filter((r) => !opts.skipIds.has(r.id)) : list, model.now, { draggable: opts.draggable })}
           ${
             composerOpen
               ? plSlotFormHtml(s, iso)
@@ -7285,12 +7458,103 @@
     return `
       <div class="pl-empty is-day" id="pl-empty">
         <h2>Nothing on ${esc(plShortDate(iso))}</h2>
-        <p class="tabular">4h available.</p>
+        <p class="tabular">4h budget.</p>
       </div>
     `;
   }
 
-  function plDayBodyHtml(model) {
+  // Overdue reminders lead as one card: the count names its set, Review opens exactly those IDs, and the
+  // first one in snapshot order shows its title, time and a safe action. Plans keep their dates.
+  function plOverdueCardHtml(model, snap, opts = {}) {
+    const list = plOverdueSet(model, snap);
+    const n = list.length;
+    if (!n) return '';
+    const parts = plOverdueParts(list, model);
+    const label = plOverdueLabel(n);
+    const first = list[0];
+    const fid = esc(first.id);
+    const ftitle = esc(first.title);
+    const due = Number(first.dueAt || 0);
+    const dueIso = epochToIsoLocal(due);
+    const when = `${dueIso === model.tIso ? 'today' : plShortDate(dueIso)} ${plClock(due)}`;
+    const future = (itemIsoDate(first) || '') > model.tIso;
+    const delegated = isDelegatedItem(first) && Boolean(first.assigneeName);
+    const tomorrow = plClock(plTomorrowSameTime(due, model.now));
+    const primary = delegated
+      ? ''
+      : future
+        ? `<button type="button" class="pl-btn primary sm" data-act="alarm-drop" data-id="${fid}" aria-label="Dismiss the reminder and keep ${ftitle} on ${esc(plShortDate(itemIsoDate(first)))}">Dismiss reminder</button>`
+        : `<button type="button" class="pl-btn primary sm" data-act="alarm-done" data-id="${fid}" aria-label="Done: ${ftitle}">Done</button>`;
+    return `
+      <section class="pl-urgent" id="pl-overdue" aria-labelledby="pl-overdue-h" data-overdue-count="${n}">
+        <div class="pl-urgent-head">
+          <div class="pl-urgent-copy">
+            <h2 class="pl-urgent-h" id="pl-overdue-h"><span class="tabular">${esc(label)}</span></h2>
+            <span class="pl-urgent-sub tabular">${esc(parts.join(' · '))}</span>
+          </div>
+          <button type="button" class="pl-btn secondary sm" data-act="open-alarm-review" aria-haspopup="dialog" aria-label="Review ${esc(label)}: ${esc(parts.join(', '))}">Review${plIcon('right', 'sm')}</button>
+        </div>
+        <div class="pl-urgent-item" data-next-id="${fid}"${opts.asRow ? ` data-row-id="${fid}"` : ''}>
+          <span class="pl-urgent-when tabular">${plIcon('bell', 'sm')}Reminder was due ${esc(when)}</span>
+          <span class="pl-urgent-name">${ftitle}</span>
+          <span class="pl-urgent-meta">${esc(plPlanWhere(first, model))}${delegated ? ` · with @${esc(first.assigneeName)}` : ''}</span>
+          <div class="pl-urgent-acts">
+            ${primary}
+            <button type="button" class="pl-btn ${primary ? 'secondary' : 'primary'} sm" data-act="alarm-snooze" data-id="${fid}" aria-label="Remind me tomorrow at ${esc(tomorrow)}: ${ftitle}">Tomorrow <span class="tabular">${esc(tomorrow)}</span></button>
+          </div>
+        </div>
+      </section>
+    `;
+  }
+
+  // The next decision for a scheduled or resumed plan. Ready holds and overdue reminders lead from their own
+  // cards and earlier plans from the review card, so each record leads from one place only.
+  function plNextCardHtml(model, snap, opts = {}) {
+    const next = snap && snap.next;
+    if (!next || !['today', 'resume'].includes(next.kind)) return '';
+    const it = next.item;
+    const id = esc(it.id);
+    const title = esc(it.title);
+    const steps = Array.isArray(it.checklist) ? it.checklist : [];
+    const doneSteps = steps.filter((s) => s && s.done).length;
+    // Partly done work resumes in its detail and checklist; only untouched or finished-step plans offer Done.
+    const partial = steps.length > 0 && doneSteps > 0 && doneSteps < steps.length;
+    const progress = steps.length ? `${doneSteps} of ${steps.length} steps done` : '';
+    const meta = [];
+    const iso = itemIsoDate(it);
+    if (iso && iso !== model.tIso) meta.push(plShortDate(iso));
+    meta.push(PL_SLOT_NAMES[plSlotOf(it)]);
+    if (steps.length && !partial) meta.push(progress);
+    meta.push(plUnitLabel(it));
+    const picked = next.reason.startsWith('Your selection');
+    const why = partial ? (picked ? `Your selection · ${progress}` : progress) : next.reason;
+    const heading = partial ? 'In progress' : 'Next';
+    const action = partial
+      ? `<button type="button" class="pl-btn primary sm" data-act="open-workbench" data-id="${id}" aria-label="Resume: ${title}">Resume</button>`
+      : `<button type="button" class="pl-btn primary sm" data-act="toggle-done" data-id="${id}" aria-label="Done: ${title}">${plIcon('check', 'sm')}<span>Done</span></button>`;
+    const titleHtml = `<span class="pl-next-title">${it.isFocusOutcome ? `<span class="pl-star" role="img" aria-label="Pinned">${plIcon('pin')}</span>` : ''}${title}</span><span class="pl-next-meta tabular">${esc(meta.join(' · '))}</span>`;
+    return `
+      <section class="pl-next" id="pl-next" aria-labelledby="pl-next-h" data-next-kind="${esc(next.kind)}" data-next-id="${id}"${opts.asRow ? ` data-row-id="${id}"` : ''}>
+        <div class="pl-next-top">
+          <h2 class="pl-next-h" id="pl-next-h">${heading}</h2>
+          <span class="pl-next-why tabular">${esc(why)}</span>
+        </div>
+        <div class="pl-next-body">
+          ${partial ? `<div class="pl-next-main">${titleHtml}</div>` : `<button type="button" class="pl-next-main" data-act="open-workbench" data-id="${id}">${titleHtml}</button>`}
+          <span class="pl-next-est tabular">${esc(plDur(it.estMin || 20))}</span>
+          ${action}
+          ${opts.asRow ? `<button type="button" class="pl-row-more" data-act="open-row-menu" data-id="${id}" aria-haspopup="menu" aria-label="More actions for ${title}">${plIcon('more')}</button>` : ''}
+        </div>
+      </section>
+    `;
+  }
+
+  // Desktop context only. Phone keeps one column in the established order.
+  function plWideLayout() {
+    return Boolean(window.matchMedia && window.matchMedia('(min-width: 1024px)').matches);
+  }
+
+  function plDayBodyHtml(model, snap = plSnapshot(model)) {
     const iso = plSelectedIso();
     if (iso !== model.tIso) {
       const items = plItemsOn(iso, model);
@@ -7299,15 +7563,40 @@
     const todayEmpty =
       model.buckets.today.length === 0 && !model.completed.some((r) => isRecentlyCompleted(r, model.now));
     const earlierN = model.buckets.earlier.length;
-    let html = plReadySectionHtml(model);
-    html += plEarlierCardHtml(model, todayEmpty ? 'rich' : 'compact');
-    html += plLiveNoticeHtml(model.now);
-    html += plOverloadHtml(model);
-    if (todayEmpty && earlierN === 0) html += plEmptyDayHtml(iso, model) + plPeriodsHtml(iso, model);
-    else if (!todayEmpty) html += plPeriodsHtml(iso, model);
-    html += plDoneTodayHtml(model);
-    html += plComingUpHtml(model);
-    return html;
+    const kind = snap && snap.next ? snap.next.kind : '';
+    // Each record renders once: a Today plan that leads from the overdue or next card leaves the agenda,
+    // and that card carries its row ID instead.
+    const todaySet = new Set(model.buckets.today);
+    const overdueLead = plOverdueSet(model, snap)[0];
+    const skipIds = new Set();
+    if (overdueLead && todaySet.has(overdueLead) && !isReadyNowItem(overdueLead, model.now)) skipIds.add(overdueLead.id);
+    const nextItem = ['today', 'resume'].includes(kind) ? snap.next.item : null;
+    if (nextItem && todaySet.has(nextItem)) skipIds.add(nextItem.id);
+    const ready = plReadySectionHtml(model);
+    const overdue = plOverdueCardHtml(model, snap, { asRow: Boolean(overdueLead && skipIds.has(overdueLead.id)) });
+    // Whichever urgent set holds the snapshot's next decision leads; the other follows directly.
+    let main = kind === 'overdue' ? overdue + ready : ready + overdue;
+    main += plNextCardHtml(model, snap, { asRow: Boolean(nextItem && skipIds.has(nextItem.id)) });
+    const b = model.buckets;
+    const earlierLeads = todayEmpty || kind === 'earlier';
+    const contextUseful = (earlierN > 0 && !earlierLeads) || b.upcoming.length > 0 || b.waiting.length > 0 || b.someday.length > 0;
+    const aside = plWideLayout() && contextUseful;
+    const earlierCard = plEarlierCardHtml(model, todayEmpty ? 'rich' : 'compact');
+    if (!aside || earlierLeads) main += earlierCard;
+    main += plLiveNoticeHtml(model.now);
+    main += plOverloadHtml(model);
+    if (todayEmpty && earlierN === 0) main += plEmptyDayHtml(iso, model) + plPeriodsHtml(iso, model, { skipIds });
+    else if (!todayEmpty) main += plPeriodsHtml(iso, model, { skipIds });
+    main += plDoneTodayHtml(model);
+    if (!aside) return main + plComingUpHtml(model);
+    return `
+      <div class="pl-day-main">${main}</div>
+      <aside class="pl-aside" id="pl-context" aria-labelledby="pl-context-h">
+        <h2 class="pl-aside-h" id="pl-context-h">Beyond today</h2>
+        ${earlierLeads ? '' : earlierCard}
+        ${plComingUpHtml(model)}
+      </aside>
+    `;
   }
 
   function plAllDatesHtml(model) {
@@ -7541,26 +7830,22 @@
       title = plTitleFor(iso);
       const planned = plLoadOn(iso, model);
       const over = planned - PL_BUDGET_MIN;
+      // 4h is a planning budget, not a claim about free time: Planner cannot see the rest of the day.
       if (!planned) {
-        load = '<span>Nothing scheduled · <span class="tabular">4h</span> available</span>';
+        load = '<span>Nothing scheduled · <span class="tabular">4h</span> budget</span>';
       } else {
         const pct = Math.min(100, Math.round((planned / PL_BUDGET_MIN) * 100));
         load = `
-          <span class="pl-load-bar${over > 0 ? ' is-over' : ''}" role="img" aria-label="${esc(plDur(planned))} of 4h"><i style="width:${pct}%"></i></span>
-          <span><strong class="tabular">${esc(plDur(planned))}</strong> planned of <span class="tabular">4h</span> · ${
-            over > 0
-              ? `<span class="pl-over-word tabular">Over by ${esc(plDur(over))}</span>`
-              : `<span class="tabular">${esc(plDur(PL_BUDGET_MIN - planned))}</span> free`
+          <span class="pl-load-bar${over > 0 ? ' is-over' : ''}" role="img" aria-label="${esc(plDur(planned))} of 4h budget"><i style="width:${pct}%"></i></span>
+          <span><strong class="tabular">${esc(plDur(planned))}</strong> of <span class="tabular">4h</span> budget${
+            over > 0 ? ` · <span class="pl-over-word tabular">Over by ${esc(plDur(over))}</span>` : ''
           }</span>
         `;
       }
       if (isToday) {
+        // Time context sits with the date. Pinned plans carry their pin on the agenda row instead of a header link.
         const np = plNextPrayer(model.now);
         load += `<button type="button" class="pl-prayer-link" data-open-prayer="1">${esc(np.label)} <span class="tabular">${esc(np.time24)}</span>${np.tomorrow ? ' tomorrow' : ''} · in <span class="tabular">${esc(np.cd)}</span></button>`;
-        const focus = model.buckets.today.filter((r) => r.isFocusOutcome);
-        if (focus.length) {
-          load += `<button type="button" class="pl-focus-link" data-act="jump-focus" data-id="${esc(focus[0].id)}">${plIcon('star')}<span>${esc(focus[0].title)}</span>${focus.length > 1 ? `<span class="tabular">+${focus.length - 1}</span>` : ''}</button>`;
-        }
       }
     }
     const undo = state.lastBulkTriageUndo
@@ -7635,6 +7920,7 @@
     plRenderHead(model);
 
     const b = model.buckets;
+    const snap = plSnapshot(model);
     const counts = {
       today: b.today.length,
       earlier: b.earlier.length,
@@ -7644,24 +7930,28 @@
       total: model.total,
       done: model.completed.length,
       ready: model.ready.length,
+      overdue: plOverdueSet(model, snap).length,
       planned: model.plannedToday
     };
     for (const [k, v] of Object.entries(counts)) root.setAttribute(`data-count-${k}`, String(v));
     root.setAttribute('data-plan-mode', mode);
     root.setAttribute('data-selected-date', state.selectedPlanDate === 'all' ? 'all' : plSelectedIso());
+    root.setAttribute('data-next-kind', snap && snap.next ? snap.next.kind : '');
+    root.setAttribute('data-next-id', snap && snap.next ? snap.next.item.id : '');
 
+    // Each lens count names its exact set for screen readers and on hover.
     const tabs = [
-      ['day', 'Day', counts.today],
-      ['week', 'Week', null],
-      ['domains', 'Domains', counts.total],
-      ['completed', 'Done', counts.done]
+      ['day', 'Day', counts.today, `${counts.today} plan${counts.today === 1 ? '' : 's'} today, ready checks included`],
+      ['week', 'Week', null, ''],
+      ['domains', 'Domains', counts.total, `${counts.total} open plan${counts.total === 1 ? '' : 's'} across all dates`],
+      ['completed', 'Done', counts.done, `${counts.done} completed plan${counts.done === 1 ? '' : 's'}`]
     ];
     const tabsHtml = `
       <div class="pl-tabs" role="tablist" aria-label="Planning views">
         ${tabs
           .map(
-            ([id, label, n]) => `
-          <button type="button" role="tab" class="planning-mode-btn${mode === id ? ' active' : ''}" id="pl-tab-${id}" data-planning-mode="${id}" aria-selected="${mode === id}" aria-controls="pl-body" tabindex="${mode === id ? 0 : -1}">${label}${n !== null ? `<span class="pl-tab-n tabular">${n}</span>` : ''}</button>
+            ([id, label, n, named]) => `
+          <button type="button" role="tab" class="planning-mode-btn${mode === id ? ' active' : ''}" id="pl-tab-${id}" data-planning-mode="${id}" aria-selected="${mode === id}" aria-controls="pl-body" tabindex="${mode === id ? 0 : -1}"${named ? ` aria-label="${esc(`${label}, ${named}`)}" data-tip="${esc(named)}"` : ''}>${label}${n !== null ? `<span class="pl-tab-n tabular">${n}</span>` : ''}</button>
         `
           )
           .join('')}
@@ -7672,8 +7962,10 @@
     else if (mode === 'domains') body = plDomainsHtml(model);
     else if (mode === 'completed') body = plDoneHtml(model);
     else if (state.selectedPlanDate === 'all') body = plAllDatesHtml(model);
-    else body = plDayBodyHtml(model);
-    root.innerHTML = `${tabsHtml}<div class="pl-body" id="pl-body" role="tabpanel" aria-labelledby="pl-tab-${mode}" data-mode="${mode}">${mode === 'day' && state.selectedPlanDate !== 'all' && plSelectedIso() === model.tIso ? '' : plLiveNoticeHtml(model.now)}${body}</div>`;
+    else body = plDayBodyHtml(model, snap);
+    const hasContext = body.includes('id="pl-context"');
+    document.documentElement.classList.toggle('pl-ctx', hasContext);
+    root.innerHTML = `${tabsHtml}<div class="pl-body${hasContext ? ' has-context' : ''}" id="pl-body" role="tabpanel" aria-labelledby="pl-tab-${mode}" data-mode="${mode}">${mode === 'day' && state.selectedPlanDate !== 'all' && plSelectedIso() === model.tIso ? '' : plLiveNoticeHtml(model.now)}${body}</div>`;
   }
 
   /* ---------- Undo, moves & toggles ---------- */
@@ -8057,6 +8349,12 @@
           attrs: { 'data-act': 'toggle-focus-outcome', 'data-id': id }
         })
       );
+      // An explicit choice of what comes next outranks the usual order until it is cleared or finished.
+      const iso = itemIsoDate(item);
+      if (!(isDelegatedItem(item) && item.assigneeName) && iso && iso <= todayIso()) {
+        const picked = state.plNextPick === id;
+        parts.push(plMenuItem({ icon: 'top', label: picked ? 'Stop showing as next' : 'Show as next', attrs: { 'data-act': picked ? 'clear-next' : 'pick-next', 'data-id': id } }));
+      }
     }
     if (!item.completed && !futureHold && item.hasAlarm && Number(item.dueAt) > 0) {
       parts.push(plMenuItem({ icon: 'clock', label: 'Remind me 24 hours later', attrs: { 'data-act': 'snooze-1d', 'data-id': id } }));
@@ -8556,6 +8854,157 @@
     });
   }
 
+  /* ---------- Overdue reminder review (the exact set behind the Planning badge) ---------- */
+  // Each reminder is resolved on its own: Done, remind tomorrow at the same time, dismiss the reminder and keep
+  // the plan, or Move. Nothing here clears the whole set, and no plan date changes unless Move is chosen.
+  function plAlarmReviewBodyHtml(model, snap) {
+    const list = plOverdueSet(model, snap);
+    const undo = state.lastBulkTriageUndo && state.lastBulkTriageUndo.alarmReview
+      ? `<div class="pl-alarm-status" role="status"><span>${esc(state.lastBulkTriageUndo.done || 'Changed')}</span><button type="button" class="pl-btn secondary sm" data-act="undo-bulk-triage">${plIcon('undo', 'sm')}<span>Undo</span></button></div>`
+      : '';
+    if (!list.length) {
+      return `
+        ${undo}
+        <p class="pl-sheet-p">No reminders are overdue. Plans kept their dates.</p>
+        <div class="pl-sheet-foot"><button type="button" class="pl-btn secondary block" data-act="sheet-cancel">Close</button></div>
+      `;
+    }
+    const rows = list
+      .map((r) => {
+        const id = esc(r.id);
+        const title = esc(r.title);
+        const due = Number(r.dueAt || 0);
+        const dueIso = epochToIsoLocal(due);
+        const delegated = isDelegatedItem(r) && Boolean(r.assigneeName);
+        const iso = itemIsoDate(r) || '';
+        const tomorrow = plClock(plTomorrowSameTime(due, model.now));
+        return `
+          <li class="pl-alarm" data-alarm-id="${id}">
+            <div class="pl-alarm-copy">
+              <span class="pl-alarm-title">${title}</span>
+              <span class="pl-alarm-meta tabular"><span class="pl-meta-time is-due">Due ${esc(dueIso === model.tIso ? 'today' : plShortDate(dueIso))} ${esc(plClock(due))}</span><span>${esc(plPlanWhere(r, model))}</span>${delegated ? `<span class="pl-meta-person">@${esc(r.assigneeName)}</span>` : ''}</span>
+            </div>
+            <div class="pl-alarm-acts">
+              ${delegated || iso > model.tIso ? '' : `<button type="button" class="pl-btn secondary sm" data-act="alarm-done" data-id="${id}" aria-label="Done: ${title}">Done</button>`}
+              <button type="button" class="pl-btn secondary sm" data-act="alarm-snooze" data-id="${id}" aria-label="Remind me tomorrow at ${esc(tomorrow)}: ${title}">Tomorrow <span class="tabular">${esc(tomorrow)}</span></button>
+              <button type="button" class="pl-btn ghost sm" data-act="alarm-drop" data-id="${id}" aria-label="Dismiss the reminder and keep the plan: ${title}">Dismiss reminder</button>
+              <button type="button" class="pl-btn ghost sm" data-act="open-move" data-id="${id}" aria-label="Move ${title} to another date">Move</button>
+            </div>
+          </li>
+        `;
+      })
+      .join('');
+    return `
+      ${undo}
+      <p class="pl-sheet-p">Each reminder's time has passed. Plans keep their dates unless you move one.</p>
+      <ul class="pl-alarm-list" aria-label="${esc(plOverdueLabel(list.length))}">${rows}</ul>
+      <div class="pl-sheet-foot"><button type="button" class="pl-btn secondary block" data-act="sheet-cancel">Close</button></div>
+    `;
+  }
+
+  function plRenderAlarmReview(focusAfterId = '') {
+    const model = plModel();
+    const snap = plSnapshot(model);
+    const list = plOverdueSet(model, snap);
+    const parts = plOverdueParts(list, model);
+    const heading = document.getElementById('sheet-heading');
+    if (heading) heading.textContent = list.length ? plOverdueLabel(list.length) : 'Overdue reminders';
+    const sub = document.querySelector('#sheet-title-wrap .pl-sheet-sub');
+    if (sub) sub.textContent = parts.join(' · ') || 'All resolved';
+    const body = document.getElementById('sheet-body');
+    if (!body) return;
+    body.innerHTML = plAlarmReviewBodyHtml(model, snap);
+    // Keep the keyboard on the list: the reminder after the one just handled, else Undo, else Close.
+    const ids = list.map((r) => r.id);
+    let target = null;
+    if (focusAfterId) {
+      const nextId = ids.find((x) => x === focusAfterId) || ids[0];
+      if (nextId) target = body.querySelector(`[data-alarm-id="${CSS.escape(nextId)}"] button`);
+    }
+    target = target || body.querySelector('.pl-alarm-status [data-act="undo-bulk-triage"]') || body.querySelector('[data-act="sheet-cancel"]');
+    target?.focus({ preventScroll: true });
+  }
+
+  function plOpenAlarmReview() {
+    const model = plModel();
+    const snap = plSnapshot(model);
+    const list = plOverdueSet(model, snap);
+    updateDockBadges(); // the badge always matches the set being opened
+    plOpenSheet('alarms', esc(list.length ? plOverdueLabel(list.length) : 'Overdue reminders'), plAlarmReviewBodyHtml(model, snap), {
+      sub: esc(plOverdueParts(list, model).join(' · ') || 'All resolved'),
+      focus: '.pl-alarm button, [data-act="sheet-cancel"]'
+    });
+  }
+
+  function plAlarmAct(act, id) {
+    const inSheet = state.openSheetKind === 'pl_alarms';
+    const now = Date.now();
+    const model = plModel(now);
+    const ids = plOverdueSet(model, plSnapshot(model)).map((r) => r.id);
+    const item = state.reminders.find((r) => r.id === id && !r.deleted);
+    // Stale guard: act only on a reminder that is still in the live overdue set (another device, an earlier
+    // tap or the clock may have resolved it). Otherwise refresh the list and change nothing.
+    if (!item || item.completed || !ids.includes(id)) {
+      if (inSheet) plRenderAlarmReview(ids[0] || '');
+      else renderPlanningView();
+      updateDockBadges();
+      plAnnounce('That reminder was already resolved. Nothing changed.');
+      return;
+    }
+    const after = ids[ids.indexOf(id) + 1] || ids[ids.indexOf(id) - 1] || '';
+    let label;
+    if (act === 'alarm-done') {
+      // Holds, staff reports and delegated work complete only through Verify, never from a reminder.
+      if (isHoldOrTimerRecord(item) || isReadyNowItem(item, now) || item.delegationStatus === 'done' || (isDelegatedItem(item) && item.assigneeName)) return;
+      plToggleDone(item);
+      label = `Done: ${item.title}`;
+    } else {
+      plRecordUndo([item], act === 'alarm-snooze' ? 'Remind tomorrow' : 'Dismiss reminder');
+      // Legacy alarm-only plans take their date from the reminder time. Pin that date first so changing or
+      // removing the reminder never moves the plan. Undo restores planDate, hasAlarm and dueAt together.
+      if (!/^\d{4}-\d{2}-\d{2}$/.test(String(item.planDate || ''))) {
+        const keep = itemIsoDate(item);
+        if (keep) item.planDate = keep;
+      }
+      if (act === 'alarm-snooze') {
+        item.dueAt = plTomorrowSameTime(item.dueAt, Date.now());
+        label = `Reminder moved to tomorrow ${plClock(item.dueAt)}. ${item.title} keeps its date.`;
+      } else {
+        item.hasAlarm = false;
+        item.dueAt = 0;
+        label = `Reminder dismissed. ${item.title} keeps its date.`;
+      }
+      item.updatedAt = Date.now();
+      plStampUndo([item]);
+      saveLocalState();
+      renderAll();
+      plRearmTimer(item);
+      syncAll().catch(() => {});
+      if (!inSheet) showToast(label, { undo: true });
+    }
+    if (state.lastBulkTriageUndo) {
+      state.lastBulkTriageUndo.alarmReview = true;
+      state.lastBulkTriageUndo.done = label;
+    }
+    if (inSheet) plRenderAlarmReview(after);
+    else document.querySelector('#view-planning [data-act="open-alarm-review"], #planning-head [data-act="open-date-picker"]')?.focus({ preventScroll: true });
+    plAnnounce(label);
+  }
+
+  // Spoken confirmation for changes whose visual feedback may be skipped (reduced motion, a sheet on top).
+  function plAnnounce(text) {
+    let live = document.getElementById('pl-live-announce');
+    if (!live) {
+      live = document.createElement('div');
+      live.id = 'pl-live-announce';
+      live.className = 'sr-only';
+      live.setAttribute('aria-live', 'polite');
+      document.body.appendChild(live);
+    }
+    live.textContent = '';
+    setTimeout(() => { live.textContent = String(text || ''); }, 30);
+  }
+
   // Planning-specific actions. Returns true when handled.
   function plHandleAct(act, btn) {
     const id = btn.getAttribute('data-id') || '';
@@ -8699,9 +9148,35 @@
         renderPlanningView();
         document.querySelector('#planning-head [data-act="open-date-picker"]')?.focus({ preventScroll: true });
         return true;
-      case 'undo-bulk-triage':
+      case 'undo-bulk-triage': {
+        const fromAlarms = state.openSheetKind === 'pl_alarms';
+        const undoneId = state.lastBulkTriageUndo?.items?.[0]?.id || '';
         plRestoreUndo();
+        if (fromAlarms) {
+          plRenderAlarmReview(undoneId);
+          return true;
+        }
         document.querySelector('#view-planning [data-act="open-earlier-review"], #planning-head [data-act="open-date-picker"]')?.focus({ preventScroll: true });
+        return true;
+      }
+      case 'open-alarm-review':
+        plOpenAlarmReview();
+        return true;
+      case 'alarm-done':
+      case 'alarm-snooze':
+      case 'alarm-drop':
+        plAlarmAct(act, id);
+        return true;
+      case 'pick-next':
+        state.plNextPick = id;
+        renderPlanningView();
+        document.querySelector('#pl-next button')?.focus({ preventScroll: true });
+        plAnnounce('Shown as your next plan');
+        return true;
+      case 'clear-next':
+        state.plNextPick = '';
+        renderPlanningView();
+        plAnnounce('Next plan follows the usual order again');
         return true;
       default:
         return w3HandleAct(act, btn);
@@ -12685,10 +13160,11 @@
       }
     };
     // Badges flag exceptions only: overdue timed plans on Planning, Ready to verify on Tasks.
+    // Planning's number is the snapshot's overdue set, the same IDs its Review opens.
     const now = Date.now();
-    const overdueCnt = active.filter(
-      (r) => r.hasAlarm && Number(r.dueAt || 0) > 0 && now >= Number(r.dueAt) && !isHoldOrTimerRecord(r)
-    ).length;
+    const model = plModel(now);
+    const overdueSet = plOverdueSet(model, plSnapshot(model));
+    const overdueCnt = overdueSet.length;
     const readyCnt = active.filter((r) => isReadyNowItem(r, now)).length;
     setBadge('dock-badge-planning', overdueCnt);
     setBadge('dock-badge-tasks', readyCnt);
@@ -12696,6 +13172,26 @@
     setBadge('top-badge-planning', overdueCnt);
     setBadge('top-badge-tasks', readyCnt);
     setBadge('top-badge-delegated', delCnt);
+    // Name each number's set for screen readers and hover. No native [title] tooltips.
+    const named = {
+      planning: overdueCnt ? `${plOverdueLabel(overdueCnt)}: ${plOverdueParts(overdueSet, model).join(', ')}` : '',
+      tasks: readyCnt ? `${readyCnt} ready to verify` : '',
+      delegated: delCnt ? `${delCnt} delegation${delCnt === 1 ? '' : 's'} need${delCnt === 1 ? 's' : ''} you` : ''
+    };
+    const labels = { planning: 'Planning', tasks: 'Tasks', delegated: 'Delegation' };
+    for (const [tab, text] of Object.entries(named)) {
+      for (const pre of ['dock', 'top']) {
+        const el = document.getElementById(`${pre}-badge-${tab}`);
+        if (!el) continue;
+        if (text) el.setAttribute('data-tip', tab === 'planning' ? `${text}. Select the number to review them` : text);
+        else el.removeAttribute('data-tip');
+        const btn = el.closest('[data-tab]');
+        if (btn) {
+          if (text) btn.setAttribute('aria-label', `${labels[tab]}, ${text}`);
+          else btn.removeAttribute('aria-label');
+        }
+      }
+    }
   }
 
   function normalizeCommandTab(rawTab) {
@@ -12832,7 +13328,10 @@
     }
     const planHead = document.getElementById('planning-head');
     if (planHead) planHead.hidden = state.activeTab !== 'planning';
-    if (state.activeTab !== 'planning') plCloseMenu(false);
+    if (state.activeTab !== 'planning') {
+      plCloseMenu(false);
+      document.documentElement.classList.remove('pl-ctx');
+    }
     renderHudRibbon();
     renderLiveAdvisorDrawer();
     updateDockBadges();
@@ -13220,7 +13719,7 @@
     'toggle-done', 'verify-complete', 'open-verify', 'share-confirm', 'share-sent', 'digest-confirm', 'digest-sent',
     'confirm-delete', 'delete', 'apply-earlier-review', 'apply-bulk-preview', 'apply-move', 'wb-complete', 'set-del-stage',
     'snooze-1d', 'snooze-3d', 'release-now', 'set-day-slot', 'set-horizon', 'toggle-focus-outcome', 'undo-bulk-triage',
-    'dl-share', 'dl-nudge', 'person-digest', 'whatsapp'
+    'dl-share', 'dl-nudge', 'person-digest', 'whatsapp', 'alarm-done', 'alarm-snooze', 'alarm-drop'
   ]);
   let lastGuardedTap = null;
   function installTapGuard() {
@@ -13679,6 +14178,7 @@
       }
       if (!capInp.value.trim()) {
         state.draft.excludedMultiIdx = {};
+        state.draft.personPick = null;
         state.draft.keepTodayOverride = false;
         state.draft.voiceTranscript = '';
         state.draft.scanNotes = '';
@@ -13767,6 +14267,13 @@
         renderLiveAdvisorDrawer();
         return;
       }
+      const personChoice = e.target.closest('[data-person-choice]');
+      if (personChoice) {
+        state.draft.personPick = { key: personChoice.getAttribute('data-person-key') || '', choice: personChoice.getAttribute('data-person-choice') || 'unassigned' };
+        renderLiveAdvisorDrawer();
+        advDrawer.querySelector(`[data-person-choice="${CSS.escape(state.draft.personPick.choice)}"]`)?.focus({ preventScroll: true });
+        return;
+      }
       if (e.target.closest('[data-pick-draft-person]')) {
         openTeamRosterSheet({ pickForDraft: true });
         return;
@@ -13811,6 +14318,16 @@
     const handleTabNavClick = (e) => {
       const btn = e.target.closest('[data-tab]');
       if (!btn) return;
+      // The Planning badge opens the exact overdue reminders it counts, on Today, without moving any plan.
+      const badge = e.target.closest('#dock-badge-planning, #top-badge-planning');
+      if (badge && !badge.hidden) {
+        state.activeTab = 'planning';
+        state.planningMode = 'day';
+        state.selectedPlanDate = '';
+        renderAll();
+        plOpenAlarmReview();
+        return;
+      }
       const nextTab = normalizeCommandTab(btn.getAttribute('data-tab'));
       if (nextTab === 'planning' && state.activeTab === 'planning' && state.selectedPlanDate) {
         state.selectedPlanDate = '';
@@ -14869,6 +15386,10 @@
       plCloseMenu(false);
     });
     window.addEventListener('resize', () => plCloseMenu(false));
+    // Crossing the desktop width adds or removes the context column, so Day re-renders (deferred while typing).
+    window.matchMedia?.('(min-width: 1024px)')?.addEventListener?.('change', () => {
+      if (state.activeTab === 'planning') requestBackgroundRender();
+    });
     // Score choices are radio groups: arrow keys, Home and End move the choice like native radios.
     document.addEventListener('keydown', (e) => {
       const radio = e.target?.closest?.('.sc-seg [role="radio"]');

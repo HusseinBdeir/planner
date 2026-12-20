@@ -6769,3 +6769,99 @@ html[data-theme="dark"] .sc-seg-btn.is-zero.is-on { background: var(--pl-sheet);
   .cmd-dock-btn { min-height: 44px; flex-direction: row; gap: 6px; }
   .cmd-dock-btn.active::before { top: -2px; }
 }
+/* ============================================================================
+   PLANNER WAVE 2: TODAY DECISION, NAMED COUNTS, CONTEXT COLUMN, ALARM REVIEW, CAPTURE
+   ============================================================================ */
+/* Overdue reminders: one urgent card, count first so its Review sits near the top on phones. */
+.pl-urgent { margin: 0 0 16px; padding: 10px 10px 12px 14px; border-radius: 12px; background: var(--pl-paper); box-shadow: inset 0 0 0 1px var(--pl-rule), inset 3px 0 0 var(--pl-urgent); }
+.pl-urgent-head { display: flex; align-items: center; gap: 10px; }
+.pl-urgent-copy { flex: 1; min-width: 0; display: grid; gap: 1px; }
+.pl-urgent-h { margin: 0; font-size: 16px; font-weight: 700; line-height: 1.3; color: var(--pl-urgent); }
+.pl-urgent-sub { font-size: 13px; color: var(--pl-ink-2); }
+.pl-urgent-head .pl-btn { flex: none; }
+.pl-urgent-item { display: grid; gap: 2px; margin-top: 8px; padding-top: 8px; border-top: 1px solid var(--pl-rule); }
+.pl-urgent-when { display: inline-flex; align-items: center; gap: 6px; font-size: 13px; font-weight: 600; color: var(--pl-urgent); }
+.pl-urgent-name { font-size: 16px; font-weight: 600; line-height: 1.32; color: var(--pl-ink); overflow-wrap: anywhere; unicode-bidi: plaintext; }
+.pl-urgent-meta { font-size: 13px; color: var(--pl-muted); }
+.pl-urgent-acts { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 6px; }
+
+/* Next decision for scheduled or resumed work. Brass marks it here and on its agenda row. */
+.pl-next { margin: 0 0 16px; padding: 8px 8px 8px 14px; border-radius: 12px; background: var(--pl-paper); box-shadow: inset 0 0 0 1px var(--pl-rule), inset 3px 0 0 var(--pl-brass); }
+.pl-next-top { display: flex; align-items: baseline; flex-wrap: wrap; gap: 0 10px; }
+.pl-next-h { margin: 0; font-size: 12px; font-weight: 700; letter-spacing: 0.02em; color: var(--pl-brass-text); }
+.pl-next-why { font-size: 13px; color: var(--pl-ink-2); }
+.pl-next-body { display: flex; align-items: center; gap: 8px; }
+.pl-next-main { flex: 1; min-width: 0; display: grid; gap: 2px; min-height: 44px; padding: 4px 0; border-radius: 8px; text-align: left; }
+.pl-next-title { display: flex; align-items: center; gap: 6px; font-size: 16px; font-weight: 700; line-height: 1.32; color: var(--pl-ink); overflow-wrap: anywhere; unicode-bidi: plaintext; }
+.pl-next-meta { font-size: 13px; color: var(--pl-muted); }
+.pl-next-est { flex: none; font-size: 13.5px; font-weight: 600; color: var(--pl-ink-2); direction: ltr; }
+.capture-input { min-height: 44px; }
+.pl-star .pl-i { fill: none; stroke-width: 2; }
+
+/* Desktop: a 720px agenda beside a 320px context column, only when there is context to show. */
+@media (min-width: 1024px) {
+  html.pl-ctx #view-planning { max-width: 1072px; }
+  html.pl-ctx .pl-head-in,
+  html.pl-ctx .capture-form,
+  html.pl-ctx .live-advisor-drawer { width: min(720px, calc(100% - 352px)); max-width: none; margin-left: max(0px, calc((100% - 1072px) / 2)); margin-right: auto; }
+  html.pl-ctx #view-planning .pl-tabs { width: min(720px, calc(100% - 352px)); }
+  .pl-body.has-context { display: grid; grid-template-columns: minmax(0, 720px) minmax(0, 320px); gap: 0 32px; justify-content: space-between; align-items: start; }
+  .pl-day-main { min-width: 0; }
+  .pl-aside { min-width: 0; display: grid; gap: 0; align-content: start; }
+  .pl-aside-h { margin: 0 2px 8px; font-size: 13px; font-weight: 600; letter-spacing: 0.01em; color: var(--pl-ink-2); }
+  .pl-aside .pl-earlier { margin-bottom: 16px; }
+  .pl-aside .pl-earlier.is-compact { flex-wrap: wrap; padding: 10px 10px 10px 14px; }
+  .pl-aside .pl-earlier.is-compact .pl-earlier-acts { margin-left: auto; }
+  .pl-aside .pl-coming { margin-bottom: 0; }
+}
+
+/* Overdue reminder review sheet: one row per reminder, actions per row, no clear-all. */
+.pl-alarm-list { list-style: none; margin: 0; padding: 0; display: grid; border-radius: 12px; background: var(--pl-paper); box-shadow: inset 0 0 0 1px var(--pl-rule); overflow: hidden; }
+.pl-alarm { display: grid; gap: 6px; padding: 10px 12px; border-top: 1px solid var(--pl-rule); }
+.pl-alarm:first-child { border-top: 0; }
+.pl-alarm-copy { display: grid; gap: 2px; min-width: 0; }
+.pl-alarm-title { font-size: 15.5px; font-weight: 600; line-height: 1.32; color: var(--pl-ink); overflow-wrap: anywhere; unicode-bidi: plaintext; }
+.pl-alarm-meta { display: flex; flex-wrap: wrap; gap: 0 10px; font-size: 13px; color: var(--pl-muted); }
+.pl-alarm-acts { display: flex; flex-wrap: wrap; gap: 6px; }
+.pl-alarm-status { display: flex; align-items: center; justify-content: space-between; gap: 10px; padding: 6px 6px 6px 14px; border-radius: 10px; background: var(--pl-ready-bg); font-size: 14px; color: var(--pl-ink); }
+.pl-alarm-status > span { flex: 1; min-width: 0; overflow-wrap: anywhere; }
+#sheet-dialog[data-sheet-kind="alarms"] .sheet-body { gap: 12px; }
+
+/* Capture: an empty box keeps Add quiet; the filled action appears once there is text. */
+.capture-submit-btn.is-muted,
+html[data-theme="dark"] .capture-submit-btn.is-muted { background: transparent; color: var(--pl-ink-2); box-shadow: inset 0 0 0 1px var(--pl-rule-strong); font-weight: 500; }
+.capture-submit-btn.is-muted:hover { color: var(--pl-ink); box-shadow: inset 0 0 0 1px var(--pl-ink-2); }
+.adv-person-check { display: grid; gap: 8px; padding: 10px 12px; border-radius: 10px; background: var(--pl-hold-bg); }
+.adv-person-q { display: flex; align-items: flex-start; gap: 8px; font-size: 14px; line-height: 1.4; color: var(--pl-ink); }
+.adv-person-q > .pl-i { margin-top: 2px; color: var(--pl-hold); }
+.adv-chip-btn[aria-pressed="true"] { background: var(--pl-paper); box-shadow: inset 0 0 0 2px var(--pl-ink); font-weight: 600; }
+html[data-theme="dark"] .adv-chip-btn[aria-pressed="true"] { box-shadow: inset 0 0 0 2px var(--pl-brass); }
+.adv-person-flag { color: var(--pl-hold); font-weight: 600; }
+
+/* The Planning badge is its own target: it opens the overdue review. A wider hit area keeps it tappable. */
+#dock-badge-planning { pointer-events: auto; cursor: pointer; }
+#dock-badge-planning::before, #top-badge-planning::before { content: ''; position: absolute; inset: -8px; }
+#top-badge-planning { position: relative; cursor: pointer; }
+/* Named sets on hover for pointer devices; screen readers get the same words from aria-label. */
+@media (hover: hover) {
+  #dock-badge-planning[data-tip]:hover::after,
+  #top-badge-planning[data-tip]:hover::after,
+  #view-planning .planning-mode-btn[data-tip]:hover::after {
+    content: attr(data-tip); position: absolute; z-index: 120; left: 50%; top: calc(100% + 8px); transform: translateX(-50%);
+    width: max-content; max-width: 280px; padding: 6px 10px; border-radius: 8px; background: var(--pl-masthead); color: var(--pl-on-masthead);
+    font-size: 12.5px; font-weight: 500; line-height: 1.35; text-align: left; white-space: normal; pointer-events: none; box-shadow: var(--pl-shadow);
+  }
+  #dock-badge-planning[data-tip]:hover::after { top: auto; bottom: calc(100% + 10px); }
+}
+
+/* Phone: Undo and toasts float above the dock; the list keeps room so they never cover row controls. */
+@media (max-width: 743px) {
+  #cmd-stage { padding-bottom: calc(24px + 68px + env(safe-area-inset-bottom, 0px)); }
+  .toast-item .toast-action { min-width: 44px; min-height: 44px; }
+  .pl-urgent { padding: 8px 8px 10px 12px; margin-bottom: 12px; }
+  .pl-next { margin-bottom: 12px; }
+  .pl-alarm-acts .pl-btn { flex: 1 1 auto; }
+}
+@media (prefers-reduced-motion: reduce) {
+  .pl-row.is-flash { transition: none !important; }
+}
