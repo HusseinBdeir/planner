@@ -378,6 +378,9 @@ function buildFixtures() {
     { ...teamRoster[0], role: 'Plant' },
     { ...teamRoster[1], name: 'Karim', role: 'Sales', phone: '+961 70 000 002' }
   ];
+  const singleShare = [plan('single', 'Inspect batch', TODAY, {
+    ...delegated('Karim', 'assigned'), assigneeId: 'tm_1', buId: 'manufacturing'
+  })];
   const ownerRows = [
     plan('linked', 'Inspect batch', TODAY, {
       ...delegated('Karim', 'working'), assigneeId: 'tm_1', buId: 'manufacturing', taskToken: 'old-plant-link',
@@ -407,6 +410,7 @@ function buildFixtures() {
     ...TODAY_FIXTURES,
     twins: { state: state(sameName, {}, twins), holds: [], expect: expectOf(sameName) },
     karims: { state: state(ownerRows, {}, karims), holds: [], expect: expectOf(ownerRows) },
+    singleShare: { state: state(singleShare, {}, karims.map(m => ({ ...m, phone: '' }))), holds: [], expect: expectOf(singleShare) },
     drift: { state: state(drift), holds: ['legacy'], expect: expectOf(drift) },
     expiring: { state: state(expiring), holds: ['transfer', 'waiting'], expect: expectOf(expiring) },
     team: { state: state(team, {}, teamRoster), holds: ['t_wait', 't_ready'], expect: { day: 5, earlier: 1, tuesday: 0, active: 11, done: 1 } },
@@ -2488,6 +2492,66 @@ flow('w5-ambiguous', 'People never offers a digest for an unbound shared name', 
   t.check(!await t.has('section:has([data-row-id="ambiguous"]) > .dl-person-head [data-act="person-digest"]'),
     'the unresolved assignment has a digest action');
 }, { vps: ['phone'] });
+
+// Both Karims hand off to the same numberless WhatsApp URL. Exercise the
+// real owner switch (which clears the link) and each identity field alone.
+for (const via of ['open', 'copy']) {
+  for (const [change, patch, phone = ''] of [
+    ['unchanged', {}],
+    ['namesake', { assigneeId: 'tm_2', taskToken: '' }],
+    ['member', { assigneeId: 'tm_2' }],
+    ['name', { assigneeName: 'Kamal' }],
+    ['phone', {}, '+961 70 000 011'],
+    ['rotated', { taskToken: 'rotated-token' }],
+    ['revoked', { taskToken: '' }]
+  ]) {
+    const stale = change !== 'unchanged';
+    flow('w5-share-' + via + '-' + change, 'Single share via ' + via + ' with ' + change + ' details requires the original recipient and link', 'singleShare', async t => {
+      assert.ok(await t.ev(`(() => {
+        __t.copies = [];
+        const mock = { async writeText(url) { __t.copies.push(url); } };
+        Object.defineProperty(navigator, 'clipboard', { value: mock });
+        return navigator.clipboard === mock;
+      })()`), 'mock clipboard unavailable');
+      await t.tab('delegated');
+      await rowAction(t, 'shareOpen', SHARE, { id: 'single' });
+      t.check(/Karim.*Plant/i.test(await t.text('sheet')), 'preview must identify Karim Plant');
+      await t.click(via === 'open' ? 'shareConfirm' : '[data-act="copy-link"][data-id="single"]');
+      await t.need('shareSent');
+      const [opened] = await t.reminders();
+      const handoff = await sends(t), copies = await t.ev('__t.copies');
+      const payload = via === 'open' ? decodeURIComponent(handoff[0] || '') : copies[0] || '';
+      t.check(via === 'open' ? handoff.length === 1 && handoff[0].startsWith('open https://wa.me/?') && !copies.length
+        : !handoff.length && copies.length === 1, 'expected exactly one mocked ' + via);
+      t.check(opened.taskToken && payload.includes('?task=single&token=' + opened.taskToken), 'handoff must include the saved staff link');
+      t.check(opened.delegationStatus === 'assigned' && !opened.ownerStatusAt, 'handoff alone marked the task sent');
+
+      if (stale) {
+        await t.ev(`(() => {
+          const key = 'theo_command_state_v1', oldValue = localStorage.getItem(key), s = JSON.parse(oldValue);
+          Object.assign(s.reminders.find(r => r.id === 'single'), ${J(patch)});
+          s.teamRoster.find(m => m.id === 'tm_1').phone = ${J(phone)};
+          s.updatedAt = Date.now();
+          const newValue = JSON.stringify(s);
+          localStorage.setItem(key, newValue);
+          window.dispatchEvent(new StorageEvent('storage', { key, oldValue, newValue }));
+        })()`);
+        await sleep(250);
+      }
+      if (!stale || await t.has('shareSent')) await t.click('shareSent');
+      if (stale) t.check(!await t.has('shareSent') && /changed|updated|check again|review/i.test([await t.feedback(), await t.text('sheet')].join(' ')),
+        'stale share needs a warning or a refreshed preview');
+      t.check(J(await sends(t)) === J(handoff) && J(await t.ev('__t.copies')) === J(copies), 'confirmation repeated the handoff');
+      await t.reload();
+      const stored = await t.ev("JSON.parse(localStorage.getItem('theo_command_state_v1'))");
+      const saved = byId(stored.reminders).get('single'), expected = { ...opened, ...patch };
+      t.check(stored.reminders.length === 1 && ['assigneeId', 'assigneeName', 'taskToken'].every(k => saved[k] === expected[k])
+        && byId(stored.teamRoster).get('tm_1').phone === phone, 'confirmation overwrote the recipient or link');
+      t.check(stale ? saved.delegationStatus === 'assigned' && !saved.ownerStatusAt : saved.delegationStatus === 'sent' && saved.ownerStatusAt > 0,
+        stale ? 'stale confirmation marked the task sent' : 'valid confirmation did not persist');
+    }, { vps: ['phone'], out: via === 'open' ? ['open https://wa.me/?'] : [] });
+  }
+}
 
 // A cleared token is distinct from a replacement. The preview's temporary
 // token must not stand in for a staff link revoked after the handoff.
