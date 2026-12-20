@@ -184,7 +184,15 @@ const addMin = (hhmm, n) => { const m = Number(hhmm.slice(0, 2)) * 60 + Number(h
 const DAYS = { [day(-1)]: 'oneDoOneSlip', [day(-2)]: 'halfDo', [day(-3)]: 'oldNames', [day(-4)]: 'everything', [day(-5)]: 'nothing' };
 const scores = (extra = {}) => ({ ...Object.fromEntries(Object.entries(DAYS).map(([iso, name]) => [iso, { date: iso, updatedAt: NOW - 20 * HOUR, ...SCORE_CASES[name][0] }])), ...extra });
 const ledger = (reminders, dailyScores) => ({ reminders, deletedIds: [], dailyScores, teamRoster: H.ROSTER, updatedAt: NOW });
+const reported = {
+  category: 'people', isDelegated: true, assigneeId: 'tm_1', assigneeName: 'Karim',
+  staffUpdatedAt: new Date(NOW - HOUR).toISOString(), staffNote: 'Old delivery slip', ownerStatusAt: NOW - 2 * HOUR
+};
 const FIXTURES = {
+  reports: ledger([
+    plan('verified', 'Confirm shipment', day(-1), { ...reported, taskToken: 'same-owner', delegationStatus: 'verified', completed: true, completedAt: NOW - 60000 }),
+    plan('repeat', 'Check pallets', TODAY, { ...reported, taskToken: 'repeat-owner', delegationStatus: 'done', recur: 'daily', hasAlarm: true, dueAt: NOW - HOUR })
+  ], {}),
   // Mid-morning: nothing recorded yet today.
   daily: ledger([plan('q_1', 'Review WTC production sheet', TODAY, { buId: 'manufacturing', estMin: 30 }), plan('q_2', 'Call auditor for VAT file', TOMORROW)], scores()),
   // Today already has entries (for reset and rollover).
@@ -274,34 +282,37 @@ check('calc-score', 'Score totals equal the pre-redesign build, including the ol
   }
 }, { node: true });
 
-// Headless sync is disabled. Exercise the real staff merge separately in a
-// VM with synthetic rows, an in-memory save counter and no network bindings.
-check('report-replay', 'Older staff notes, stale links and replays cannot replace evidence or reverse verification', async (t) => {
+// Replay reports against a copy of the stored row using the app's merge
+// function. Headless sync stays disabled and the VM has no network bindings.
+function reportMerge(row) {
   const src = fs.readFileSync(path.join(APP_ROOT, 'js', 'app.js'), 'utf8');
-  const row = plan('report', 'Inspect shipment', TODAY, {
-    taskToken: 'test-link', isDelegated: true, assigneeName: 'Karim', delegationStatus: 'sent',
-    ownerStatusAt: NOW - HOUR, staffNote: '', checklist: [{ id: 'inspect', text: 'Inspect', done: false }]
-  });
-  const state = { reminders: [row], notifPrefs: { enabled: false, delegations: false } };
-  let saves = 0;
+  const state = { reminders: [structuredClone(row)], notifPrefs: { enabled: false, delegations: false }, saves: 0 };
   const merge = vm.runInNewContext([
     cut(src, 'normalizeChecklistArray'), cut(src, 'mergeDelegatedCloudStatus'), 'mergeDelegatedCloudStatus'
   ].join('\n'), {
     state, Date: class extends Date { static now() { return NOW; } },
-    getAlertedTasksSet: () => new Set(), saveLocalState: () => { saves++; }, requestBackgroundRender() {}
+    getAlertedTasksSet: () => new Set(), saveLocalState: () => { state.saves++; }, requestBackgroundRender() {}
   });
+  return { state, merge };
+}
+
+check('report-replay', 'Older staff notes, stale links and replays cannot replace evidence or reverse verification', async (t) => {
+  const { state, merge } = reportMerge(plan('report', 'Inspect shipment', TODAY, {
+    taskToken: 'test-link', isDelegated: true, assigneeName: 'Karim', delegationStatus: 'sent',
+    ownerStatusAt: NOW - HOUR, staffNote: '', checklist: [{ id: 'inspect', text: 'Inspect', done: false }]
+  }));
   const report = (ageMin, changes = {}) => ({ report: {
     token: 'test-link', assigneeName: 'Karim', delegationStatus: 'done', staffNote: 'Seal intact',
     staffUpdatedAt: new Date(NOW - ageMin * 60000).toISOString(),
     checklist: [{ id: 'inspect', text: 'Inspect', done: true }], ...changes
   } });
   const ignore = (payload, why) => {
-    const before = J(state.reminders), n = saves;
+    const before = J(state.reminders), n = state.saves;
     merge(payload);
-    t.check(J(state.reminders) === before && saves === n, why + ' changed the record or triggered a save');
+    t.check(J(state.reminders) === before && state.saves === n, why + ' changed the record or triggered a save');
     // A failed negative case must not contaminate the positive control or the next replay.
     state.reminders = JSON.parse(before);
-    saves = n;
+    state.saves = n;
   };
   ignore(report(70), 'a different note predating owner confirmation');
   ignore(report(20, { staffUpdatedAt: '' }), 'undated evidence after owner confirmation');
@@ -309,7 +320,7 @@ check('report-replay', 'Older staff notes, stale links and replays cannot replac
   ignore(report(20, { assigneeName: 'Jad' }), 'a different owner');
   merge(report(10));
   const fresh = state.reminders[0];
-  t.check(saves === 1 && fresh.delegationStatus === 'done' && fresh.staffNote === 'Seal intact' &&
+  t.check(state.saves === 1 && fresh.delegationStatus === 'done' && fresh.staffNote === 'Seal intact' &&
     fresh.checklist[0].done && !fresh.completed, 'fresh evidence must be saved once for owner review');
   ignore(report(10), 'replaying the same report');
   ignore(report(10, { staffNote: 'Conflicting duplicate' }), 'conflicting evidence with the same timestamp');
@@ -318,6 +329,51 @@ check('report-replay', 'Older staff notes, stale links and replays cannot replac
   ignore(report(5, { staffNote: 'Old replacement' }), 'late delivery after verification');
   ignore(report(-1, { delegationStatus: 'working', staffNote: 'Reopened by staff' }), 'a staff update written after verification');
 }, { node: true });
+
+for (const id of ['verified', 'repeat']) {
+  check('report-' + id, 'Reopen or advance the same assignment, retire its old evidence and accept a fresh report', async (t, fx) => {
+    const v = { id };
+    const original = planOf(fx, id);
+    const start = await t.ev('Date.now()');
+    if (id === 'verified') {
+      await t.lens('completed');
+      await t.click('reopen', v);
+    } else {
+      await t.click('verify', v);
+      t.check(/Old delivery slip/.test(await t.text('sheet')), 'recurring verification did not show the report');
+      await t.click('verifyConfirm');
+    }
+    const end = await t.ev('Date.now()');
+    await t.reload();
+    const rows = await t.reminders();
+    const row = rows.find(r => r.id === id);
+    t.check(rows.length === fx.reminders.length && rows.filter(r => r.id === id).length === 1, 'expected one original assignment');
+    t.check(!row.completed && !row.completedAt && row.status === 'open' && row.delegationStatus === 'sent' &&
+      !row.staffNote && !row.staffUpdatedAt,
+      'old completion or evidence survived: ' + J([row.delegationStatus, row.staffNote, row.staffUpdatedAt]));
+    t.check(row.ownerStatusAt >= start && row.ownerStatusAt <= end, 'the owner action needs a new replay cutoff');
+    t.check(row.assigneeId === original.assigneeId && row.taskToken === original.taskToken, 'same-owner staff link changed');
+    t.check(!await t.has('verify', v), 'the old report is still in Ready after reload');
+    if (id === 'repeat') {
+      t.check(row.recur === 'daily' && row.dueAt >= start + 24 * HOUR && row.dueAt <= end + 24 * HOUR &&
+        row.planDate === TOMORROW && row.horizon === 'tomorrow', 'expected tomorrow: ' + J([row.planDate, row.horizon, row.dueAt]));
+    }
+    await t.tab('delegated');
+    t.check(await t.has('shareOpen', v) && !await t.has('delVerify', v), 'active delegation needs a share or follow-up action');
+    const incoming = (stamp, note) => ({ [id]: {
+      token: original.taskToken, assigneeName: original.assigneeName, delegationStatus: 'done',
+      staffUpdatedAt: new Date(stamp).toISOString(), staffNote: note
+    } });
+    const stale = reportMerge(row);
+    stale.merge(incoming(start - 1, 'Delayed report'));
+    t.check(!stale.state.saves && J(stale.state.reminders[0]) === J(row), 'a stale report restored the previous completion');
+    const fresh = reportMerge(row);
+    fresh.merge(incoming(end + 1, 'New slip'));
+    const current = fresh.state.reminders[0];
+    t.check(fresh.state.saves === 1 && current.staffNote === 'New slip' && current.delegationStatus === 'done' && !current.completed,
+      'the staff link must accept new evidence for owner review');
+  }, { fixture: 'reports' });
+}
 
 check('score-baseline', 'An untouched 50% is a starting value, then a real recorded 50% survives reload', async (t) => {
   const before = (await stored(t)).dailyScores;
@@ -560,7 +616,8 @@ check('close-midnight', 'Scores entered before and after midnight in a resumed D
   const firstPlans = await t.reminders();
   const pin = firstPlans.find(r => r.id === 'e_1');
   const week = firstPlans.find(r => r.id === 'e_2');
-  t.check(pin.planDate === TOMORROW && pin.isFocusOutcome, 'the resumed pin must belong to December 20');
+  t.check(pin.planDate === TOMORROW && pin.isFocusOutcome && pin.horizon === 'today',
+    'after midnight the December 20 pin must be Today, got ' + moved(firstPlans, 'e_1'));
   t.check(week.planDate > TOMORROW || week.horizon === 'week', 'resumed Week choice was lost');
   t.check(await t.has('row', { id: 'e_1' }), 'the chosen priority must appear in Day after reload');
   await formatUnchanged(t);

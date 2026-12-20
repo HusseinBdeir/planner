@@ -13,6 +13,7 @@
 // Run:  node scripts/verify_planner_layout.cjs [options]
 //   Today and capture regressions: --strict --only flow:today-,flow:day-
 //   People and evidence: --strict --only flow:assignment-journey,flow:delegation-,flow:hold-elapsed,flow:day-order,flow:tasks-waiting,flow:repeated-taps
+//   Wave 5 corrections: --strict --only flow:w5- (also run daily --strict --only report-,close-midnight)
 //   Dock and notice stacking: --strict --only stress100-phone-light,flow:notice-stacking,flow:alerts-blocked
 //   --app <dir>     app to test (default: this checkout), e.g. --app ../planner-46d-A
 //   --out <dir>     output folder, outside the repo (default: %TEMP%/planner46d-wave2)
@@ -177,6 +178,7 @@ const SEL = {
   moveWarning: '#sheet-backdrop .pl-warn',
   legacyTomorrow: '[data-act="set-horizon"][data-horizon="tomorrow"][data-id="{id}"]',
   detailTitle: '#wb-title',
+  detailSave: '[data-wb-submit="save"]',
   detailCancel: '[data-wb-cancel]',
   // other lenses
   reopen: '[data-act="toggle-done"][data-id="{id}"]',
@@ -372,6 +374,20 @@ function buildFixtures() {
     plan('transfer', 'Whish receipt', TODAY, { category: 'verify', amount: 250, ...hold(5 / 60) }),
     plan('waiting', 'Second receipt', TODAY, { category: 'verify', amount: 350, ...hold(2) })
   ];
+  const karims = [
+    { ...teamRoster[0], role: 'Plant' },
+    { ...teamRoster[1], name: 'Karim', role: 'Sales', phone: '+961 70 000 002' }
+  ];
+  const ownerRows = [
+    plan('linked', 'Inspect batch', TODAY, {
+      ...delegated('Karim', 'working'), assigneeId: 'tm_1', buId: 'manufacturing', taskToken: 'old-plant-link',
+      staffNote: 'Plant only', staffUpdatedAt: new Date(NOW - HOUR).toISOString(), ownerStatusAt: NOW - 2 * HOUR
+    })
+  ];
+  // Pre-fix Wait moved only matureAt. Details must not resurrect yesterday's alarm.
+  const drift = [plan('legacy', 'Receipt check', day(-1), {
+    category: 'verify', amount: 200, ...hold(26, { dueAt: NOW - 25 * HOUR })
+  })];
   // E. One hundred active plans: long and mixed-script titles, ten expired holds, ten waiting holds,
   // ten assigned (some to a long name), ten follow-ups with nobody assigned, four ideas.
   const stress = Array.from({ length: 100 }, (_, i) => {
@@ -390,6 +406,8 @@ function buildFixtures() {
   const fixtures = {
     ...TODAY_FIXTURES,
     twins: { state: state(sameName, {}, twins), holds: [], expect: expectOf(sameName) },
+    karims: { state: state(ownerRows, {}, karims), holds: [], expect: expectOf(ownerRows) },
+    drift: { state: state(drift), holds: ['legacy'], expect: expectOf(drift) },
     expiring: { state: state(expiring), holds: ['transfer', 'waiting'], expect: expectOf(expiring) },
     team: { state: state(team, {}, teamRoster), holds: ['t_wait', 't_ready'], expect: { day: 5, earlier: 1, tuesday: 0, active: 11, done: 1 } },
     stress100: { state: state(stress, {}, teamRoster), holds: [], expect: expectOf(stress), expired: stress.filter((r) => r.category === 'verify').map((r) => r.id) },
@@ -1842,6 +1860,61 @@ flow('alerts-blocked', 'With notifications already blocked, the bell explains it
   t.check((await t.ev('__t.perm.asks')) === 0, 'a blocked permission must not be requested again automatically');
 }, { vps: ['phone'], page: { permission: 'denied' } });
 
+flow('w5-revoked', 'A cached subscription cannot override revoked notification permission in the bell or Prayers', 'populated', async (t) => {
+  const sub = { endpoint: 'https://push.invalid/fixture', keys: { auth: 'fixture', p256dh: 'fixture' } };
+  await t.ev(`localStorage.setItem('theo_command_push_v1', ${J(J(sub))})`);
+  await t.reload();
+  await t.click('bell');
+  const bell = await t.text('#notif-device-status') || '';
+  t.check(/blocked|denied/i.test(bell) && /settings/i.test(bell) && !/receives Planner alerts|Refresh this device|devices receiving alerts:\s*1/i.test(bell),
+    'revoked permission must override cached delivery in the bell: ' + bell);
+  await t.closeSheet();
+  await t.tab('prayers');
+  const hero = await t.text('.pr-hero') || '';
+  t.check(/saved.*blocked/i.test(hero) && !/alert on/i.test(hero), 'revoked device still appears armed in Prayers: ' + hero);
+  if (await t.has('[data-act="pr-device"]')) await t.click('[data-act="pr-device"]');
+  else await t.click('[data-w4-drawer="pr-alerts"] > summary');
+  const device = await t.text('#pr-device') || '';
+  t.check(/blocked/i.test(device) && !/refresh this device|receives alerts|1 device set up/i.test(device), 'stale subscription shown in device details: ' + device);
+  t.check(!await t.ev('__t.perm.asks') && !(await t.out()).length, 'viewing revoked status must not request permission or subscribe');
+}, { vps: ['phone'], page: { permission: 'denied' } });
+
+for (const surface of ['bell', 'prayers']) {
+  flow('w5-subscribe-' + surface, 'Subscribe rejection leaves alerts off, explains the failure and allows a retry', 'blank', async (t) => {
+    // The browser never contacts a push service. Reject after permission succeeds.
+    await t.ev(`Object.defineProperty(navigator, 'serviceWorker', { configurable: true, value: { ready: Promise.resolve({
+      async showNotification() { __t.out.push('notification'); },
+      pushManager: {
+        async getSubscription() { return null; },
+        async subscribe() { __t.out.push('push-subscribe'); throw new DOMException('mock offline', 'AbortError'); }
+      }
+    }) } }); void 0`);
+    const bell = surface === 'bell';
+    if (bell) await t.click('bell');
+    else {
+      await t.tab('prayers');
+      await t.click('[data-act="pr-device"]');
+    }
+    const action = bell ? 'alertsEnable' : '#btn-prayer-sub-device';
+    const status = async () => await t.text(bell ? '#notif-device-status' : '#pr-device') || '';
+    const before = await t.feedback();
+    const previousStatus = await status();
+    await t.click(action);
+    const error = /could not|failed|unable|try again|couldn.t|offline|not enabled/i;
+    const explained = await t.until(async () => {
+      const feedback = await t.feedback();
+      const current = await status();
+      return (feedback !== before && error.test(feedback)) || (current !== previousStatus && error.test(current));
+    }, 1200);
+    t.check(explained, surface + ' silently swallowed a subscription error');
+    t.check(J(await t.out()) === J(['push-subscribe']) && !await t.ev("localStorage.getItem('theo_command_push_v1')"),
+      'expected exactly one rejected subscription and no saved registration');
+    t.check(/enable|retry|try again/i.test(await t.text(action)) && await t.ev(`__t.all(${J(q(action))}).some(b => !b.disabled && b.getAttribute('aria-disabled') !== 'true')`) &&
+      !/receives (?:Planner )?alerts|refresh this device/i.test(await status()),
+      'failed setup must leave a usable retry and no delivery claim');
+  }, { vps: ['phone'], page: { permission: 'default', permissionResult: 'granted' }, out: ['push-subscribe'] });
+}
+
 flow('verify-vs-complete', 'Verify opens a review and completes nothing by itself; a checkbox completes an ordinary plan and can be undone', 'populated', async (t) => {
   const before = await t.proj();
   const ready = { id: 'p_ready_hold' };
@@ -2064,6 +2137,52 @@ flow('hold-elapsed', 'An elapsed hold opens its own evidence in Day and Tasks an
   await t.lens('completed');
   t.check(await t.count('row', v) === 1, 'the transfer should occur exactly once in Done');
 }, { vps: ['phone'] });
+
+async function saveWaitingHold(t, v, date, time, target) {
+  await t.tab('tasks');
+  await t.click('rowOpen', v);
+  const shown = [await t.value('#wb-plan-date'), await t.value('#wb-plan-time')];
+  t.check(J(shown) === J([date, time]), 'Plan details must use the maturity date/time, got ' + shown);
+  await t.click('detailSave');
+  await t.reload();
+  const row = byId(await t.reminders()).get(v.id);
+  t.check(!row.completed && row.hasAlarm && row.planDate === date && row.dueAt === row.matureAt &&
+    Math.floor(row.matureAt / 60000) === Math.floor(target / 60000), 'Save changed the hold deadline: ' + timers(row));
+  t.check(!await t.has('verify', v), 'saving Plan details returned a waiting hold to Ready');
+  await t.tab('tasks');
+  t.check(await t.has('row', v) && !await t.has('verify', v) && !await t.has('rowToggle', v),
+    'after reload Tasks must still show the hold as waiting');
+}
+
+flow('w5-wait-legacy', 'A legacy mismatched hold uses matureAt on opening and saving Plan details', 'drift', async t => {
+  await saveWaitingHold(t, { id: 'legacy' }, TOMORROW, '12:00', NOW + 26 * HOUR);
+}, { vps: ['phone'] });
+
+for (const days of [1, 3]) {
+  flow('w5-wait-' + days, 'Wait updates both clocks and the plan date, survives Save and can be undone', 'populated', async t => {
+    const v = { id: 'p_ready_hold' };
+    const before = await t.proj();
+    const wait = async () => {
+      await t.click('verify', v);
+      await t.click(`#sheet-dialog [data-act="snooze-${days}d"][data-id="${v.id}"]`);
+    };
+    const start = await t.ev('Date.now()');
+    await wait();
+    const end = await t.ev('Date.now()');
+    const row = byId(await t.reminders()).get(v.id);
+    const delta = days * 24 * HOUR;
+    t.check(row.matureAt >= start + delta && row.matureAt <= end + delta && row.dueAt === row.matureAt &&
+      row.planDate === day(days) && row.horizon === (days === 1 ? 'tomorrow' : 'week') && row.hasAlarm && !row.completed,
+      'Wait must schedule one matching deadline: ' + J([row.planDate, row.horizon, row.dueAt, row.matureAt]));
+    t.check(J(changed(before, await t.proj())) === J([v.id]) && !await t.has('verify', v), 'only the chosen hold must leave Ready');
+    if (await undoRestores(t, before, 'Wait')) {
+      await t.need('verify', v);
+      await wait();
+    }
+    await t.reload();
+    await saveWaitingHold(t, v, day(days), '10:00', NOW + delta);
+  }, { vps: ['phone'] });
+}
 
 flow('tasks-find', 'Tasks has search and one Filters sheet (category, unit, priority, recurrence, date) with applied filters and Clear all; nothing is clipped on a phone', 'populated', async (t, fx, vp) => {
   await t.tab('tasks');
@@ -2296,6 +2415,117 @@ async function openDigest(t, member) {
   await t.click('digest', { member });
   t.check((await sends(t)).length === opened, 'the digest must show a preview before a handoff');
   await t.need('shareConfirm');
+}
+
+// Both forms expose the same two names. Choose Sales by its unit, then
+// independently check the visible label, selection and stored member ID.
+async function pickSales(t, form) {
+  const selector = `[data-${form}-pick-person]`;
+  const labels = await t.texts(selector);
+  t.check(labels.some(label => /karim/i.test(label) && /plant/i.test(label)) &&
+    labels.some(label => /karim/i.test(label) && /sales/i.test(label)), form + ' must distinguish both Karims: ' + J(labels));
+  await t.click(selector + `[data-${form}-pick-bu="trading"]`);
+  const pressed = await t.attrs(selector + '[aria-pressed="true"]', [`data-${form}-pick-id`]);
+  const active = await t.attrs(selector + '.active', [`data-${form}-pick-bu`]);
+  t.check(J(pressed) === J(['tm_2']) && J(active) === J(['trading']),
+    form + ' needs Sales alone selected and highlighted, got ' + J([pressed, active]));
+}
+
+flow('w5-assign', 'Assign binds the selected Karim, shows only that recipient and never sends on save', 'karims', async t => {
+  await t.tab('delegated');
+  await t.click('assignOpen');
+  await pickSales(t, 'studio');
+  await t.type('assignTitle', 'Send quote');
+  await t.click('assignSubmit');
+  t.check(!await t.has('sheet') && !(await sends(t)).length, 'Assign and track must save without sharing');
+  await t.reload();
+  const rows = (await t.reminders()).filter(r => r.id !== 'linked');
+  const added = rows[0];
+  t.check(rows.length === 1 && added.assigneeId === 'tm_2' && added.assigneeName === 'Karim' &&
+    added.delegationStatus === 'assigned' && !added.taskToken, 'wrong saved owner or link: ' + J(added?.assigneeId));
+  if (!added) return;
+  await t.tab('delegated');
+  await rowAction(t, 'shareOpen', SHARE, { id: added.id });
+  const preview = (await t.text('sheet') || '').replace(/\D/g, '');
+  t.check(preview.includes('96170000002') && !preview.includes('96170000001'), 'preview must target Sales alone');
+}, { vps: ['phone'] });
+
+flow('w5-owner', 'Plan details confirms a namesake change before retiring the previous staff link and evidence', 'karims', async t => {
+  const v = { id: 'linked' };
+  const current = async () => byId(await t.reminders()).get(v.id);
+  await t.tab('delegated');
+  const before = await current();
+  await t.click('rowOpen', v);
+  await pickSales(t, 'wb');
+  await t.click('detailSave'); // Native dialog dismissed by the harness.
+  const prompt = t.log.dialogs[0] || '';
+  t.check(/confirm:.*karim/i.test(prompt) && /sales/i.test(prompt) && /link/i.test(prompt) && /note|progress/i.test(prompt),
+    'missing owner, link or evidence warning: ' + prompt);
+  t.check(J(await current()) === J(before), 'cancelling a namesake change modified the record');
+  if (await t.has('detailSave')) {
+    t.acceptDialogs = true;
+    try { await t.click('detailSave'); } finally { t.acceptDialogs = false; }
+  }
+  t.check(t.log.dialogs.length === 2 && !await t.has('detailSave'), 'accept must confirm the same pending choice');
+  await t.reload();
+  const after = await current();
+  t.check(after.assigneeId === 'tm_2' && after.assigneeName === 'Karim' && after.delegationStatus === 'assigned' &&
+    !after.taskToken && !after.staffNote && !after.staffUpdatedAt, 'owner change kept the old link, owner or evidence');
+  await t.tab('delegated');
+  await rowAction(t, 'shareOpen', SHARE, v);
+  const preview = await t.text('sheet') || '';
+  t.check(preview.replace(/\D/g, '').includes('96170000002') && /task=linked&token=/.test(preview) && !/old-plant-link|Plant only/.test(preview),
+    'a new share must preview a different link and no previous evidence');
+  await t.closeSheet();
+  t.check(!(await current()).taskToken && !(await sends(t)).length, 'preview alone must not provision the new link or send');
+}, { vps: ['phone'] });
+
+flow('w5-ambiguous', 'People never offers a digest for an unbound shared name', 'twins', async t => {
+  await t.tab('delegated');
+  await t.click('delPeople');
+  const keys = await t.attrs('[data-act="person-digest"]', ['data-person-key']);
+  t.check(sameSet(keys, ['id:tm_a', 'id:tm_b']), 'only known recipients can have digests: ' + J(keys));
+  t.check(!await t.has('section:has([data-row-id="ambiguous"]) > .dl-person-head [data-act="person-digest"]'),
+    'the unresolved assignment has a digest action');
+}, { vps: ['phone'] });
+
+// A cleared token is distinct from a replacement. The preview's temporary
+// token must not stand in for a staff link revoked after the handoff.
+for (const [change, collection, id, field, value] of [
+  ['recipient', 'teamRoster', 'tm_b', 'phone', '+961 70 000 033'],
+  ['token', 'reminders', 'b_1', 'taskToken', 'rotated-token'],
+  ['revoked', 'reminders', 'b_1', 'taskToken', '']
+]) {
+  flow('w5-digest-' + change, 'A change to ' + field + ' invalidates the open digest even if its item IDs match', 'twins', async t => {
+    await t.tab('delegated');
+    await t.click('delPeople');
+    await openDigest(t, 'tm_b');
+    await t.click('shareConfirm');
+    await t.need('digestSent');
+    const handoff = await sends(t);
+    const opened = byId(await t.reminders()).get('b_1');
+    t.check(handoff.length === 1 && opened.taskToken && decodeURIComponent(handoff[0]).includes(opened.taskToken),
+      'missing mocked handoff or original token');
+    // A second owner tab changes one field while the first is away.
+    await t.ev(`(() => {
+      const key = 'theo_command_state_v1', oldValue = localStorage.getItem(key), s = JSON.parse(oldValue);
+      s[${J(collection)}].find(r => r.id === ${J(id)})[${J(field)}] = ${J(value)};
+      s.updatedAt = Date.now();
+      const newValue = JSON.stringify(s);
+      localStorage.setItem(key, newValue);
+      window.dispatchEvent(new StorageEvent('storage', { key, oldValue, newValue }));
+    })()`);
+    await sleep(250);
+    if (await t.has('digestSent')) await t.click('digestSent');
+    t.check(!await t.has('digestSent') && /changed|updated|check again|review/i.test([await t.feedback(), await t.text('sheet')].join(' ')),
+      'stale digest needs a warning or a refreshed preview');
+    t.check(J(await sends(t)) === J(handoff), 'confirmation opened another handoff');
+    await t.reload();
+    const stored = await t.ev("JSON.parse(localStorage.getItem('theo_command_state_v1'))");
+    t.check(stored.reminders.length === 4 && stored.reminders.every(r => r.delegationStatus === 'assigned' && !r.ownerStatusAt),
+      'a stale confirmation marked one or more tasks sent');
+    t.check(byId(stored[collection]).get(id)[field] === value, 'stale confirmation overwrote the new ' + field);
+  }, { vps: ['phone'], out: ['open https://wa.me/96170000022?'] });
 }
 
 flow('assignment-journey', 'An assignment from creation to verification: one record; a share that is previewed, cancelled or abandoned stays assigned; only "I sent it" marks it sent; staff done; owner review', 'team', async (t) => {
