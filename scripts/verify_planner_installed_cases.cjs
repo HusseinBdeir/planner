@@ -63,6 +63,10 @@ const cases = {
   standalone: 'Standalone Capture shortcut, keyboard and back navigation preserve the draft',
   browser: 'Browser fallback supports keyboard capture and persists one record',
   routines: 'Off by default, preview and test before enabling, show trigger, scope, example, quiet hours and last run, pause and delete',
+  'park-flow': 'Two UI deferrals of a recurring task trigger park routine, and Review parks the series and resets deferrals',
+  multitab: 'Concurrent same-origin tabs preserve needs-review conflicts and durable operation IDs across storage updates',
+  'cold-notif': 'Cold-start notification tap for a relay-only plan waits for initial sync without false missing notice or double navigation',
+  'migrate-isolation': 'Hash migration onto an unpaired device isolates unpaired live data in its vault and preserves any existing owner vault',
   rules: 'First open after Fajr prepares only a draft. Respect quiet hours, dismissal, unresolved promises, two deferrals and opt-in',
   performance: '30 warm local Today renders and visible input paints. Nearest-rank p95 must be strictly below both limits'
 };

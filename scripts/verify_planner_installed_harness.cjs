@@ -274,6 +274,34 @@ async function start() {
       assert.equal(added.length, 1);
       return added[0];
     };
+    const openTab = async (rel = '') => {
+      const t2 = (await cdp.send('Target.createTarget', { url: 'about:blank', browserContextId })).targetId;
+      const s2 = (await cdp.send('Target.attachToTarget', { targetId: t2, flatten: true })).sessionId;
+      const S2 = (m, params = {}) => cdp.send(m, params, s2);
+      for (const domain of ['Page', 'Runtime', 'Network']) await S2(domain + '.enable');
+      await S2('Network.setBlockedURLs', { urls: ['https://*', 'ws://*', 'wss://*'] });
+      await S2('Emulation.setTimezoneOverride', { timezoneId: TIMEZONE });
+      await S2('Emulation.setDeviceMetricsOverride', { width: 390, height: 844, deviceScaleFactor: 2, mobile: true });
+      await S2('Network.overrideNetworkState', { offline: env.offline, latency: 0, downloadThroughput: -1, uploadThroughput: -1 });
+      const o = { base, store: STORE, now, permission: options.permission || 'denied', standalone: !!options.standalone,
+        audit: !!options.audit, key: KEY, other: B };
+      await S2('Page.addScriptToEvaluateOnNewDocument', { source: '(' + device + ')(' + J(o) + ')' });
+      await S2('Page.navigate', { url: base + '/' + rel });
+      const ev2 = async expression => {
+        const r = await S2('Runtime.evaluate', { expression, awaitPromise: true, returnByValue: true });
+        if (r.exceptionDetails) throw Error(r.exceptionDetails.exception?.description || r.exceptionDetails.text);
+        return r.result.value;
+      };
+      await until(async () => {
+        try { return await ev2('document.readyState === "complete" && !!window.fixture && !!fixture.find(".cmd-view")?.children.length'); }
+        catch { return false; }
+      }, 'second tab booted', 8000);
+      return {
+        ev: ev2,
+        network: offline2 => S2('Network.overrideNetworkState', { offline: offline2, latency: 0, downloadThroughput: -1, uploadThroughput: -1 }),
+        close: () => cdp.send('Target.closeTarget', { targetId: t2 }).catch(() => {})
+      };
+    };
     try {
       await attach();
       // Exactly one seed. Even a complete storage wipe on sign-out must
@@ -282,7 +310,7 @@ async function start() {
       await ev(`localStorage.setItem('${KEY}', '${A}');
         localStorage.setItem('${STORE}', ${J(J(initial))});
         localStorage.setItem('theo_cmd_theme_v2', 'light')`);
-      await run({ env, relay, ev, S, base, boot, go, wait, check, click, rows, input, capture, network, viewport, restart });
+      await run({ env, relay, ev, S, base, boot, go, wait, check, click, rows, input, capture, network, viewport, restart, openTab });
       await check();
     } finally {
       while (relay.pending.length) relay.release();
