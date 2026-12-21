@@ -77,7 +77,10 @@ async function staticOnly(t) {
     const u = new URL(url);
     assert.equal(u.origin, t.base);
     if (name === nav) {
-      assert.match(u.pathname + u.search, /^\/(?:__theo_cmd_(?:pending_nav|unread_notifs)|__planner_delivery_receipts)\.json$/);
+      assert.match(u.pathname + u.search, /^\/(?:__theo_cmd_(?:pending_nav|unread_notifs)|__planner_delivery_(?:receipts|retired))\.json$/);
+      if (u.pathname === '/__planner_delivery_retired.json') {
+        assert.equal(hash, crypto.createHash('sha256').update('true').digest('hex'), 'retired marker must contain no private data');
+      }
       continue;
     }
     assert.equal(name, 'bhf-planner-v' + version);
@@ -237,17 +240,25 @@ ui.conflict = async t => {
   await t.input('Local lathe', '#wb-title');
   await t.click('[data-wb-submit="save"]');
   await t.wait('fixture.rows().some(r=>r.id==="private-a" && r.title==="Local lathe")', 'local edit saved');
+  // Re-open workbench before reconnect to verify an in-flight edit submitted after conflict detection is kept as this device's version.
+  await t.click('[data-act="open-workbench"][data-id="private-a"]');
+  await t.input('Updated local lathe', '#wb-title');
   const peer = t.relay.rows.find(r => r.id === 'private-a');
   Object.assign(peer, { title: 'Remote lathe', updatedAt: now + 60000 });
   t.relay.accounts.get(A).updatedAt = peer.updatedAt;
   await reconnect(t);
   await checkStatus(t, /needs review/i, 'conflicting versions flagged');
   assert.equal(t.relay.rows.find(r => r.id === peer.id).title, 'Remote lathe');
-  await t.click('#btn-sync-now');
-  await t.wait(`/Local lathe/.test(${body}) && /Remote lathe/.test(${body})`, 'both versions visible for review');
+  await t.click('[data-wb-submit="save"]');
+  await t.wait(`/Updated local lathe/.test(${body}) && /Remote lathe/.test(${body})`, 'in-flight edit kept as local version in comparison');
+  await t.click('[data-act="sheet-close"]');
+  await t.wait(`!fixture.find('#sheet-backdrop')`, 'closed comparison sheet');
+  assert.ok(await t.ev(`!!fixture.find('[data-row-id="private-a"].is-review') && !fixture.find('[data-act="toggle-done"][data-id="private-a"]') && !fixture.find('[data-act="open-move"][data-id="private-a"]')`), 'conflicted row locks direct mutations');
+  await t.click('[data-row-id="private-a"] [data-act="recovery-open"]');
+  await t.wait(`/Updated local lathe/.test(${body}) && /Remote lathe/.test(${body})`, 'Compare opens both versions');
   await t.click('[data-act="recovery-resolve"][data-choice="local"]');
-  await until(() => t.relay.rows.some(r => r.id === peer.id && r.title === 'Local lathe'), 'explicit resolution');
-  await syncedOnce(t, { id: peer.id, title: 'Local lathe' });
+  await until(() => t.relay.rows.some(r => r.id === peer.id && r.title === 'Updated local lathe'), 'explicit resolution');
+  await syncedOnce(t, { id: peer.id, title: 'Updated local lathe' });
 };
 
 const quota = require('./verify_planner_installed_quota.cjs')({ online, offline, reconnect, synced, syncedOnce });
@@ -284,6 +295,44 @@ ui.auth = async t => {
   await pair(A);
   await syncedOnce(t, item);
   assert.equal(await t.ev(draft), 'Private azure sketch');
+};
+
+ui.signout = async t => {
+  await online(t);
+  // Seed A-specific UI state: Tasks search, routine sample unlock, saved push record and unread cache item.
+  await t.click('#cmd-bottom-dock [data-tab="tasks"]');
+  await t.input('Cobalt', '#tk-search');
+  await t.click('#cmd-bottom-dock [data-tab="planning"]');
+  await t.click('[data-act="routines"]');
+  await t.click('[data-act="routine-test"][data-rule="fajr"]');
+  await t.wait(`/sample|preview/i.test(fixture.text('#sheet-backdrop'))`, 'A unlocked routine sample');
+  await t.ev(`(async () => {
+    localStorage.setItem('theo_command_push_v1', JSON.stringify({ endpoint: 'https://push.invalid/owner-a', keys: { auth: 'a', p256dh: 'a' } }));
+    const c = await caches.open('${nav}');
+    await c.put('./__planner_delivery_receipts.json', new Response('[["due-a",1]]'));
+    await c.put('./__theo_cmd_unread_notifs.json', new Response(JSON.stringify({ items: [{ id: 'n1', title: 'Cobalt private' }] })));
+  })()`);
+  t.relay.revoked = true;
+  await offline(t);
+  await reconnect(t);
+  await t.wait(`!localStorage.getItem('${KEY}') && !!fixture.find('#planner-auth-gate')`, 'revocation gated private views');
+  await t.wait(`caches.open('${nav}').then(async c => (await (await c.match('./__planner_delivery_retired.json'))?.text()) === 'true' && !(await c.match('./__planner_delivery_receipts.json')))`, 'sign-out retired delivery cache');
+  assert.ok(!await t.ev(`localStorage.getItem('theo_command_push_v1')`), 'sign-out cleared push registration');
+  // Shared text received while signed out must be explained visibly and never stored.
+  await t.S('Page.navigate', { url: t.base + '/?ingest=SignedOutSecretShare' });
+  await t.wait(`document.readyState === 'complete' && !!fixture.find('#planner-auth-gate') && /not kept|not signed in/i.test(fixture.text('#planner-auth-gate'))`, 'signed-out share explained visibly');
+  assert.doesNotMatch(await t.ev(`JSON.stringify(localStorage)`), /SignedOutSecretShare/i, 'signed-out share leaked to storage');
+  t.relay.pair = B;
+  t.relay.revoked = false;
+  await t.ev(`location.hash = 'auth_code=123456'`);
+  await t.wait(`localStorage.getItem('${KEY}') === '${B}' && !fixture.find('#planner-auth-gate')`, 'paired owner B');
+  await synced(t);
+  await t.click('#cmd-bottom-dock [data-tab="tasks"]');
+  assert.equal(await t.ev(`fixture.find('#tk-search')?.value || ''`), '', 'Tasks search cleared across sign-in');
+  await t.click('#cmd-bottom-dock [data-tab="planning"]');
+  await t.click('[data-act="routines"]');
+  assert.doesNotMatch(await t.ev(`fixture.text('#sheet-backdrop')`), /Cobalt|SignedOutSecretShare/i, 'routine sheet clean under B');
+  await staticOnly(t);
 };
 
 ui.permission = async t => {
@@ -487,6 +536,7 @@ async function main() {
   const options = {
     upgrade: { prior: true },
     auth: { audit: true },
+    signout: { audit: true },
     insets: { standalone: true },
     standalone: { standalone: true },
     permission: alarmFixture(true), delivery: alarmFixture(true), muted: alarmFixture(false)
