@@ -546,17 +546,34 @@
       showToast(msg);
       return false;
     }
-    // Live storage must belong to this owner before the sign-in is committed: another owner's data moves to its
-    // vault first. If that cannot happen safely, the sign-in is refused and nothing changes.
+    // One transaction: the sign-in key is saved first (full storage refuses before anything moves), then live
+    // storage moves to this owner (another owner's data goes to its vault). If that move is not safe, the key is
+    // taken back, so no owner's data is ever left live while signed out or under the wrong sign-in.
+    const fullMsg = 'Storage on this device is full or unavailable, so Planner cannot keep the previous sign-in separate. Free up space and try again.';
+    let prevKey = '';
+    try {
+      prevKey = localStorage.getItem(PAIR_STORE_KEY) || '';
+      localStorage.setItem(PAIR_STORE_KEY, derived);
+    } catch {
+      setPlannerGateError(fullMsg);
+      showToast(fullMsg);
+      return false;
+    }
     const switched = plEnsureLiveOwner(plOwnerTagFor(derived));
     if (!switched.ok) {
-      const msg = 'Storage on this device is full or unavailable, so Planner cannot keep the previous sign-in separate. Free up space and try again.';
-      setPlannerGateError(msg);
-      showToast(msg);
+      try {
+        if (isStoreKeyShape(prevKey)) localStorage.setItem(PAIR_STORE_KEY, prevKey);
+        else localStorage.removeItem(PAIR_STORE_KEY);
+      } catch {
+        try {
+          localStorage.removeItem(PAIR_STORE_KEY);
+        } catch {}
+      }
+      setPlannerGateError(fullMsg);
+      showToast(fullMsg);
       return false;
     }
     stopPlannerPushPair();
-    localStorage.setItem(PAIR_STORE_KEY, derived);
     CLOUD_KEY = derived;
     plReloadOwner();
     updatePairBannerState();
@@ -5020,8 +5037,11 @@
     updateScanControlsUi();
     let ctrl = null;
     let timer = null;
+    const ownerEp = plOwnerEpoch; // a result for an earlier sign-in never lands in the next owner's draft
+    const keyAt = CLOUD_KEY;
     try {
       const scaled = await downscaleImageForScan(blob);
+      if (ownerEp !== plOwnerEpoch) return false;
       const capInp = document.getElementById('capture-input');
       const hint = String((capInp ? capInp.value : state.draft.text) || '').trim().slice(0, 240);
       ctrl = new AbortController();
@@ -5030,7 +5050,7 @@
         method: 'POST',
         headers: { 'Content-Type': 'text/plain;charset=UTF-8' },
         body: JSON.stringify({
-          key: CLOUD_KEY,
+          key: keyAt,
           op: 'scan_image',
           mime: scaled.mime,
           imageB64: scaled.imageB64,
@@ -5039,6 +5059,7 @@
         signal: ctrl.signal
       });
       const data = await res.json().catch(() => null);
+      if (ownerEp !== plOwnerEpoch) return false;
       if (!res.ok || !data?.ok || !data?.planText) {
         showToast(data?.error || data?.summary || 'Could not extract a plan from this image');
         return false;
@@ -5109,6 +5130,8 @@
 
     let ctrl = null;
     let timer = null;
+    const ownerEp = plOwnerEpoch;
+    const keyAt = CLOUD_KEY;
     try {
       const audioB64 = await blobToBase64(blob);
       const cleanMime = String(mimeHint || blob.type || 'audio/mp4').split(';')[0].trim() || 'audio/mp4';
@@ -5118,7 +5141,7 @@
         method: 'POST',
         headers: { 'Content-Type': 'text/plain;charset=UTF-8' },
         body: JSON.stringify({
-          key: CLOUD_KEY,
+          key: keyAt,
           op: 'transcribe_voice',
           mime: cleanMime,
           audioB64
@@ -5126,6 +5149,7 @@
         signal: ctrl.signal
       });
       const data = await res.json().catch(() => null);
+      if (ownerEp !== plOwnerEpoch) return false; // the transcript belongs to an earlier sign-in
       if (!res.ok || !data?.ok || !data?.transcript) {
         showToast(data?.error || data?.summary || 'No clear speech detected');
         return false;
@@ -5284,6 +5308,7 @@
 
     let nextItems = null;
     let usedAi = false;
+    const ownerEp = plOwnerEpoch;
     try {
       if (
         CLOUD_URL &&
@@ -5312,6 +5337,10 @@
         }
       }
     } catch {}
+    if (ownerEp !== plOwnerEpoch) {
+      state.aiDecomposeBusy = false;
+      return; // signed out or switched while it ran: the breakdown is never shown to the next owner
+    }
 
     if (!nextItems) {
       const localPlan = planDraftWithEngine(rawText);
@@ -6255,8 +6284,73 @@
     state.capturePrev = '';
     state.updatedAt = 0;
     state.draft = createEmptyDraft();
+    // Everything else one owner may have seen, typed or unlocked: tokens, routine tests and samples, searches,
+    // open previews, focus and verification steps, drafts in sheets and per-session deferrals.
+    state.mintedIngestToken = '';
+    state.ingestTokens = [];
+    state.ingestBusy = false;
+    state.rtTested = {};
+    state.rtSample = {};
+    state.tkQuery = '';
+    state.tkFilters = { cat: '', unit: '', pri: '', recur: '', date: '' };
+    state.plDoneQuery = '';
+    state.plFocusReview = null;
+    state.plFocusSwitch = null;
+    state.plFocusJump = null;
+    state.plVerify = null;
+    state.plMove = null;
+    state.plReview = null;
+    state.plPreview = null;
+    state.plFitCustom = false;
+    state.plFitCustomVal = undefined;
+    state.plFitDefer = null;
+    state.plReadyExpanded = false;
+    state.plSeriesOpen = null;
+    state.plOpenDomains = {};
+    state.plOpenDrawer = '';
+    state.selectedPlanDate = '';
+    state.plWeekOffset = 0;
+    state.expandedRowId = '';
+    state.clusterPickerRowId = '';
+    state.activeInlineClusterId = '';
+    state.activeInlineSlotId = '';
+    state.dlShare = null;
+    state.dlDigest = null;
+    state.dlAssignGuard = null;
+    state.studioAssigneeName = '';
+    state.studioAssigneeBu = '';
+    state.delegatedBuFilter = 'all';
+    state.delegatedStatusFilter = 'all';
+    state.wbDraft = null;
+    state.wbOpenSig = '';
+    state.ecDraft = null;
+    state.newPlanForm = null;
+    state.recentlyCompletedUntil = {};
+    state.sheetOpenedWithUnreadIds = [];
+    state.earlierDeferredVisit = false;
+    state.pushSetupError = null;
+    state.scoreDate = todayIso();
+    state.aiDecomposeBusy = false;
+    state.imageScanning = false;
+    state.voiceTranscribing = false;
+    if (state.voiceRecording) {
+      try {
+        stopVoiceCapture(true); // discard: a recording never carries over to another owner
+      } catch {}
+    }
+    try {
+      sessionStorage.removeItem(FIT_DEFER_KEY);
+    } catch {}
+    plActivity = [];
+    plFocusRows = new Map();
+    plLastNav = { sig: '', at: 0 };
     plJournal = null;
     plRoutines = null;
+    for (const id of ['capture-input', 'tk-search', 'pl-done-search']) {
+      const el = document.getElementById(id);
+      if (el) el.value = '';
+    }
+    plRenderShareNote(false);
     const inp = document.getElementById('capture-input');
     if (inp) inp.value = '';
     if (document.getElementById('sheet-backdrop') && !document.getElementById('sheet-backdrop').hidden) {
@@ -6266,11 +6360,79 @@
     }
   }
 
-  // The device stops showing alerts for an owner who signed out: the push subscription is retired (the relay can
-  // no longer reach it) and the worker's unread list and pending route are emptied.
+  // Device alert ownership. The push subscription belongs to the owner who explicitly enabled it on this device
+  // (recorded with its endpoint). A subscription left by an earlier sign-in, or one whose unsubscribe failed, is
+  // never adopted or re-armed for another owner.
+  const PUSH_OWNER_KEY = 'theo_cmd_push_owner_v1';
+  const DELIVERY_RECEIPTS_URL = './__planner_delivery_receipts.json';
+  const DELIVERY_RETIRED_URL = './__planner_delivery_retired.json';
+
+  function plPushOwnerRecord() {
+    try {
+      const r = JSON.parse(localStorage.getItem(PUSH_OWNER_KEY) || 'null');
+      return r && typeof r.tag === 'string' && typeof r.endpoint === 'string' ? r : null;
+    } catch {
+      return null;
+    }
+  }
+
+  // The saved subscription is this owner's: recorded for them, or (an install from before the record) still
+  // saved here, which a sign-out always removes.
+  function plPushSubIsMine(endpoint = '') {
+    if (!isStoreKeyShape(CLOUD_KEY) || plOwnerBlocked) return false;
+    const saved = normalizePushSubEntry(getSavedPushSub());
+    const ep = endpoint || saved?.endpoint || '';
+    if (!ep) return false;
+    const rec = plPushOwnerRecord();
+    if (rec) return rec.tag === plFitOwnerTag() && rec.endpoint === ep;
+    return Boolean(saved && saved.endpoint === ep);
+  }
+
+  function plPostToWorker(msg) {
+    try {
+      const c = navigator.serviceWorker?.controller;
+      if (c) {
+        c.postMessage(msg);
+        return true;
+      }
+    } catch {}
+    return false;
+  }
+
+  // Delivery receipts belong to the sign-in that received them. Retiring also tells the worker to refuse this
+  // device's remote pushes until a new subscription is explicitly enabled; without a controller a non-private
+  // marker records that for the worker's next start.
+  async function plResetDelivery(retire) {
+    const posted = plPostToWorker(retire ? { type: 'planner-reset-delivery', retire: true } : { type: 'planner-reset-delivery' });
+    try {
+      if (!('caches' in window)) return;
+      const cache = await caches.open(CMD_NAV_CACHE);
+      await cache.delete(DELIVERY_RECEIPTS_URL);
+      if (retire && !posted) {
+        await cache.put(DELIVERY_RETIRED_URL, new Response('true', { headers: { 'Content-Type': 'application/json' } }));
+      }
+    } catch {}
+  }
+
+  // After an explicit, new and valid subscription only: the worker may deliver again.
+  async function plEnableDelivery() {
+    const posted = plPostToWorker({ type: 'planner-enable-delivery' });
+    if (posted) return;
+    try {
+      if (!('caches' in window)) return;
+      const cache = await caches.open(CMD_NAV_CACHE);
+      await cache.delete(DELIVERY_RETIRED_URL);
+    } catch {}
+  }
+
+  // The device stops showing alerts for an owner who signed out: the worker is told at once, the push
+  // subscription is retired (the relay can no longer reach it), alerts on screen are closed and the worker's
+  // unread list, pending route and delivery receipts are emptied.
   async function plRetireDeviceDelivery() {
+    const retiring = plResetDelivery(true);
     try {
       localStorage.removeItem(PUSH_REG_KEY);
+      localStorage.removeItem(PUSH_OWNER_KEY);
     } catch {}
     try {
       const reg = await navigator.serviceWorker?.getRegistration?.();
@@ -6282,6 +6444,7 @@
       if (sub) await sub.unsubscribe();
     } catch {}
     await plClearWorkerInbox();
+    await retiring;
     try {
       navigator.clearAppBadge?.();
     } catch {}
@@ -6296,6 +6459,7 @@
         new Response(JSON.stringify({ items: [], updatedAt: new Date().toISOString() }), { headers: { 'Content-Type': 'application/json' } })
       );
       await cache.delete(CMD_PENDING_NAV_URL);
+      await cache.delete(DELIVERY_RECEIPTS_URL);
     } catch {}
   }
 
@@ -6307,7 +6471,11 @@
     plJournalLoad();
     plActivityLoad();
     restoreCaptureDraft();
-    plClearWorkerInbox().then(() => syncNotificationsWithSwCache()).catch(() => {});
+    // A new sign-in starts with empty delivery receipts (the worker resets its memory too).
+    plResetDelivery(false)
+      .then(() => plClearWorkerInbox())
+      .then(() => syncNotificationsWithSwCache())
+      .catch(() => {});
     renderAll();
   }
 
@@ -6423,7 +6591,9 @@
   function plJournalRecord() {
     if (!plJournal || !window.PlannerRecovery) return;
     try {
-      const next = window.PlannerRecovery.record(plJournal, plLedgerSnapshot(), Date.now());
+      const snap = plLedgerSnapshot();
+      if (plKeepLockedEdits(snap)) plJournalSave();
+      const next = window.PlannerRecovery.record(plJournal, snap, Date.now());
       if (next !== plJournal) {
         plJournal = next;
         plJournalSave();
@@ -6592,7 +6762,7 @@
 
   // Sync details: what needs review (both versions side by side, an explicit choice each), freshness, the
   // reason for a failure with a targeted retry, isolated work from an earlier sign-in, and recent activity.
-  function plOpenRecoverySheet() {
+  function plOpenRecoverySheet(focusId = '') {
     const s = plSyncStatus();
     const review = plJournal ? plJournal.review : [];
     const reasonText = { 'both-edited': 'Changed here and on another device', 'remote-deleted': 'Deleted on another device, changed here', 'local-deleted': 'Deleted here, changed on another device' };
@@ -6630,7 +6800,11 @@
       }
       ${plActivityHtml()}
     `;
-    plOpenSheet('recovery', review.length ? 'Review changes' : 'Sync', body, { sub: esc(s.syncedAt ? `Last sync ${plFreshness(s.syncedAt)}` : 'Not uploaded yet') });
+    const focusKey = focusId ? review.find((r) => r.kind === 'reminders' && r.id === focusId)?.key : '';
+    plOpenSheet('recovery', review.length ? 'Review changes' : 'Sync', body, {
+      sub: esc(s.syncedAt ? `Last sync ${plFreshness(s.syncedAt)}` : 'Not uploaded yet'),
+      focus: focusKey ? `[data-review-key="${CSS.escape(focusKey)}"] [data-act="recovery-resolve"]` : '[data-act="recovery-resolve"], [data-act="sync-retry"]'
+    });
   }
 
   function plActivityHtml() {
@@ -6642,6 +6816,74 @@
         <h3 class="rt-h" id="rt-act-h">Activity</h3>
         <ul class="rt-act-list">${all.map((e) => `<li><span class="tabular">${esc(plFreshness(e.at))}</span> ${esc(e.text)}</li>`).join('')}</ul>
       </section>`;
+  }
+
+  // Plans waiting for an explicit choice between two versions. A change to one is sent to that choice first,
+  // before anything is changed, so an edit is never shown as saved and then replaced by the other version.
+  let plLockCache = { j: null, ids: new Set() };
+  function plReviewLockedIds() {
+    if (!plJournal || !plJournal.review || !plJournal.review.length) return new Set();
+    if (plLockCache.j !== plJournal) {
+      plLockCache = { j: plJournal, ids: new Set(plJournal.review.filter((r) => r.kind === 'reminders').map((r) => r.id)) };
+    }
+    return plLockCache.ids;
+  }
+
+  function plIsReviewLocked(id) {
+    return Boolean(id) && plReviewLockedIds().has(String(id));
+  }
+
+  // Returns true (and opens Compare versions) when any of `ids` waits for review. Nothing has changed then.
+  function plGuardReview(ids) {
+    const locked = plReviewLockedIds();
+    if (!locked.size) return false;
+    const hit = (Array.isArray(ids) ? ids : [ids]).map((x) => String(x || '')).filter((x) => x && locked.has(x));
+    if (!hit.length) return false;
+    const r = state.reminders.find((x) => x.id === hit[0]);
+    const more = hit.length > 1 ? ` and ${hit.length - 1} more` : '';
+    showToast(`“${r ? r.title : 'This plan'}”${more} changed here and on another device. Choose which version to keep first. Nothing was changed.`);
+    plOpenRecoverySheet(hit[0]);
+    return true;
+  }
+
+  // Plan details saved on a plan that now needs review: the typed title and notes become this device's version
+  // in the review (nothing is lost), then the two versions are compared.
+  function plKeepTypedDetails(id) {
+    const item = plJournal?.review?.find((r) => r.kind === 'reminders' && r.id === id);
+    const title = document.getElementById('wb-title')?.value?.trim() || '';
+    const notes = document.getElementById('wb-notes')?.value?.trim() ?? '';
+    if (item && item.local && (title && title !== item.local.title || notes !== String(item.local.notes || ''))) {
+      item.local = { ...item.local, title: title || item.local.title, notes, updatedAt: Date.now() };
+      plLockCache = { j: null, ids: new Set() };
+      plJournalSave();
+      plActivityLog(`Edit to “${item.local.title}” kept as this device's version to choose`);
+    }
+    plOpenRecoverySheet(id);
+  }
+
+  // Safety net: a change to a plan in review that reached storage anyway (any path) is kept as this device's
+  // version in the review, never dropped, and the owner is told.
+  function plKeepLockedEdits(snapshot) {
+    if (!plJournal || !plJournal.review || !plJournal.review.length || !window.PlannerRecovery) return false;
+    const view = window.PlannerRecovery.current(plJournal);
+    const viewById = new Map((view.reminders || []).map((r) => [r.id, r]));
+    const snapById = new Map((snapshot.reminders || []).map((r) => [r.id, r]));
+    const deleted = new Set(snapshot.deletedIds || []);
+    const canon = (x) => JSON.stringify(x, (k, v) => (v && typeof v === 'object' && !Array.isArray(v) ? Object.fromEntries(Object.keys(v).sort().map((kk) => [kk, v[kk]])) : v));
+    let touched = '';
+    for (const r of plJournal.review) {
+      if (r.kind !== 'reminders') continue;
+      const mine = deleted.has(r.id) ? null : snapById.get(r.id) || null;
+      const shown = viewById.get(r.id) || null;
+      if (canon(mine) === canon(shown) || canon(mine) === canon(r.local)) continue;
+      r.local = mine === null ? null : JSON.parse(JSON.stringify(mine));
+      touched = touched || (mine?.title || r.remote?.title || 'A plan');
+    }
+    if (!touched) return false;
+    plLockCache = { j: null, ids: new Set() };
+    plActivityLog(`“${touched}” changed while it needs review: kept as this device's version to choose`);
+    showToast(`“${touched}” needs review first. Your change is kept as this device's version; choose which to keep.`);
+    return true;
   }
 
   function plResolveReview(key, choice) {
@@ -6783,6 +7025,16 @@
         if (R) {
           const remote = plNormalizeLedger(docs.personal_ledger || {});
           if (!plJournal) {
+            // First confirmed read on this device: count plans whose newer relay version replaces the copy here,
+            // so Activity says what the first sync did (anything only here, or newer here, uploads once).
+            const localById = new Map(state.reminders.map((r) => [r.id, r]));
+            const body = (x) => JSON.stringify({ ...x, updatedAt: 0 });
+            let fromRelay = 0;
+            for (const r of Array.isArray(remote.reminders) ? remote.reminders : []) {
+              const mine = localById.get(r.id);
+              if (mine && Number(r.updatedAt || 0) >= Number(mine.updatedAt || 0) && body(normalizeReminderItem(mine)) !== body(r)) fromRelay += 1;
+            }
+            if (fromRelay) plActivityLog(`First sync on this device: ${fromRelay} plan${fromRelay === 1 ? '' : 's'} took the newer version from the relay`);
             plJournal = R.open(null, { owner: ownerAtStart, deviceId: plDeviceId(), base: remote });
             syncMergingIncoming = true;
             try {
@@ -6840,8 +7092,9 @@
         if (stale()) return;
         seedUncheckedDueNotifications();
 
-        // Ensure local browser Web Push subscription is registered AND retire any old origin device id from push_registry
-        const localSub = normalizePushSubEntry(getSavedPushSub());
+        // Ensure local browser Web Push subscription is registered AND retire any old origin device id from push_registry.
+        // Only a subscription this owner enabled is registered for them.
+        const localSub = plPushSubIsMine() ? normalizePushSubEntry(getSavedPushSub()) : null;
         let nextPushRegistry = docs.push_registry;
         let retiredOldDeviceNow = false;
         if (localSub && localSub.endpoint) {
@@ -8021,6 +8274,8 @@
     const star = item.isFocusOutcome
       ? `<span class="pl-star" role="img" aria-label="Pinned">${plIcon('pin')}</span>`
       : '';
+    // Changed here and on another device: no checkbox, drag or move until a version is chosen.
+    if (plIsReviewLocked(item.id)) return plReviewRowHtml(item, star);
     if (!item.completed && isReadyNowItem(item, now)) {
       const why =
         item.delegationStatus === 'done'
@@ -8064,6 +8319,21 @@
         </button>
         ${rowAction}
         <button type="button" class="pl-row-more" data-act="open-row-menu" data-id="${id}" aria-haspopup="menu" aria-label="More actions for ${title}">${plIcon('more')}</button>
+      </div>
+    `;
+  }
+
+  function plReviewRowHtml(item, star = '') {
+    const id = esc(item.id);
+    const title = esc(item.title);
+    return `
+      <div class="pl-row is-review" data-row-id="${id}">
+        <span class="pl-check is-locked is-review" role="img" aria-label="Needs review">${plIcon('alert')}</span>
+        <button type="button" class="pl-row-main" data-act="recovery-open" data-id="${id}">
+          <span class="pl-row-title">${star}${title}</span>
+          <span class="pl-row-meta"><span class="pl-review-tag">Needs review · changed here and on another device</span></span>
+        </button>
+        <button type="button" class="pl-row-btn is-review" data-act="recovery-open" data-id="${id}" aria-label="Compare versions: ${title}">Compare</button>
       </div>
     `;
   }
@@ -8343,6 +8613,7 @@
     const parts = plOverdueParts(list, model);
     const label = plOverdueLabel(n);
     const first = list[0];
+    if (plIsReviewLocked(first.id)) return `<section class="pl-urgent is-review" aria-label="Needs review">${plReviewRowHtml(first)}</section>`;
     const fid = esc(first.id);
     const ftitle = esc(first.title);
     const due = Number(first.dueAt || 0);
@@ -8384,6 +8655,8 @@
     const next = snap && snap.next;
     if (!next || !['today', 'resume'].includes(next.kind)) return '';
     const it = next.item;
+    // The lead plan changed here and on another device: it offers only the comparison until a version is chosen.
+    if (plIsReviewLocked(it.id)) return `<section class="pl-next is-review" id="pl-next" aria-label="Needs review" data-next-id="${esc(it.id)}">${plReviewRowHtml(it)}</section>`;
     const id = esc(it.id);
     const title = esc(it.title);
     const steps = Array.isArray(it.checklist) ? it.checklist : [];
@@ -8877,6 +9150,7 @@
       showToast('Not applied: the signed-in owner changed. Nothing moved.');
       return;
     }
+    if (plGuardReview((fit.preview.items || []).map((x) => x.id || x))) return;
     const opts = plFitOptions(fit.allowance, fit);
     const urgent = plFitUrgentIds(opts.model);
     if (urgent.length && !plFitDeferValid(opts.model, urgent)) {
@@ -9259,6 +9533,7 @@
     const cur = plFocusCurrent(model);
     if (!cur) return '';
     const { item, running, ms } = cur;
+    if (plIsReviewLocked(item.id)) return `<section class="pl-focus is-review" id="pl-focus" aria-label="Needs review">${plReviewRowHtml(item)}</section>`;
     const id = esc(item.id);
     const title = esc(item.title);
     const est = Number(item.estMin || 20);
@@ -9379,6 +9654,7 @@
 
   // Extend by a few minutes: with nothing affected the estimate updates quietly; otherwise review the effect.
   function plFocusExtend(id, minutes) {
+    if (plGuardReview([id])) return;
     const model = plModel();
     const cur = plFocusCurrent(model);
     if (!cur || cur.item.id !== id) return;
@@ -9424,6 +9700,7 @@
       plFocusRefreshReview(model, cur, rv);
       return;
     }
+    if (plGuardReview([id, ...fresh.moves.map((m) => m.id)])) return;
     const moved = fresh.moves.map((m) => state.reminders.find((r) => r.id === m.id)).filter(Boolean);
     plRecordUndo([cur.item, ...moved], 'Make room');
     for (const m of fresh.moves) plMoveItem(state.reminders.find((r) => r.id === m.id), m.after.planDate, m.after.daySlot);
@@ -10025,6 +10302,7 @@
   // a later Save cannot bring back the expired one. Undo restores all three.
   function plWaitLonger(item, days) {
     if (!item || item.completed) return;
+    if (plGuardReview([item.id])) return;
     const nowTs = Date.now();
     const hold = Number(item.matureAt || 0) > 0 || isHoldOrTimerRecord(item);
     const cur = hold ? Number(item.matureAt || item.dueAt || 0) : Number(item.dueAt || item.matureAt || 0);
@@ -10127,6 +10405,7 @@
   }
 
   function plToggleDone(item) {
+    if (plGuardReview([item.id])) return;
     const neighbours = plNeighbourIds(item.id);
     plRecordUndo([item], item.completed ? 'Reopen' : 'Complete');
     if (!item.completed && (item.recur === 'daily' || item.recur === 'weekly')) {
@@ -10518,6 +10797,7 @@
       .map((id) => state.reminders.find((x) => x.id === id))
       .filter(Boolean);
     if (!items.length) return;
+    if (plGuardReview(items.map((x) => x.id))) return;
     const dest = r.dest === 'someday' ? '' : r.dest;
     plRecordUndo(items, `Move ${items.length} plan${items.length === 1 ? '' : 's'}`);
     for (const it of items) plMoveItem(it, dest, r.slot === 'keep' ? '' : r.slot);
@@ -10716,6 +10996,7 @@
     const pv = state.plPreview;
     if (!pv || !pv.changes.length) return;
     const items = pv.changes.map((c) => state.reminders.find((r) => r.id === c.id)).filter(Boolean);
+    if (plGuardReview(items.map((x) => x.id))) return;
     plRecordUndo(items, pv.label);
     for (const c of pv.changes) {
       const it = state.reminders.find((r) => r.id === c.id);
@@ -10833,6 +11114,7 @@
     if (!mv) return;
     const item = state.reminders.find((r) => r.id === mv.id);
     if (!item) return;
+    if (plGuardReview([item.id])) return;
     plRecordUndo([item], 'Move');
     const beforeSnap = { title: item.title, category: item.category, buId: item.buId, assigneeName: item.assigneeName, daySlot: item.daySlot };
     const fromIso = itemIsoDate(item);
@@ -10991,6 +11273,7 @@
   }
 
   function plAlarmAct(act, id) {
+    if (plGuardReview([id])) return;
     const inSheet = state.openSheetKind === 'pl_alarms';
     const now = Date.now();
     const model = plModel(now);
@@ -11517,6 +11800,7 @@
       clearDrop();
       dragId = '';
       if (!item) return;
+      if (plGuardReview([item.id])) return; // changed elsewhere since the drag began
       const model = plModel();
       // Recheck at drop time with the same source as the picker; the plan may have changed during the drag.
       dragFit = plMoveFit(item, model);
@@ -12002,6 +12286,7 @@
   }
 
   function dlRowHtml(it, now) {
+    if (plIsReviewLocked(it.id)) return plReviewRowHtml(it);
     const id = esc(it.id);
     const stage = dlStage(it, now);
     const due = Number(it.dueAt || it.matureAt || 0);
@@ -12619,6 +12904,7 @@
     if (!s || s.id !== id || !s.opened || s.done) return;
     const ok = dlShareCheck(id, true);
     if (!ok) return;
+    if (plGuardReview([id])) return;
     s.done = true;
     const item = ok.item;
     plRecordUndo([item], s.nudge ? 'Nudge' : 'Share');
@@ -12767,6 +13053,7 @@
     if (!g || !g.opened || g.done) return;
     const ok = dlDigestCheck(true);
     if (!ok) return;
+    if (plGuardReview(ok.d.items.map((it) => it.id))) return;
     g.done = true;
     const items = ok.d.items;
     plRecordUndo(items, 'Digest');
@@ -13205,7 +13492,7 @@
         syncAll().catch(() => {});
         return true;
       case 'recovery-open':
-        plOpenRecoverySheet();
+        plOpenRecoverySheet(btn.getAttribute('data-id') || '');
         return true;
       case 'recovery-resolve':
         plResolveReview(key, btn.getAttribute('data-choice') || '');
@@ -14209,6 +14496,7 @@
   function assignExistingTaskToMember(taskId, mem, sendWhatsApp = false) {
     const item = state.reminders.find((r) => r.id === taskId);
     if (!item || !mem) return false;
+    if (plGuardReview([item.id])) return false;
     if (!confirmOwnerChange(item, mem.name, mem.id || '')) return false;
     const beforeSnap = {
       title: item.title,
@@ -15484,16 +15772,19 @@
   async function refreshIngestTokensFromStore() {
     if (!hasPairedStoreKey() || !CLOUD_URL || !CLOUD_KEY) return;
     if (isHeadlessQuarantine() && !window.__PLANNER_ALLOW_PAIR_MOCK_FETCH) return;
+    // A reply for an earlier sign-in is dropped: tokens are only ever listed for the owner who asked.
+    const ownerEp = plOwnerEpoch;
+    const keyAt = CLOUD_KEY;
     state.ingestBusy = true;
     try {
       const res = await fetch(CLOUD_URL, {
         method: 'POST',
         headers: { 'Content-Type': 'text/plain;charset=UTF-8' },
-        body: JSON.stringify({ key: CLOUD_KEY, op: 'list_ingest_tokens' })
+        body: JSON.stringify({ key: keyAt, op: 'list_ingest_tokens' })
       });
       if (res.ok) {
         const data = await res.json().catch(() => null);
-        if (data?.ok && Array.isArray(data.items)) {
+        if (ownerEp === plOwnerEpoch && data?.ok && Array.isArray(data.items)) {
           state.ingestTokens = data.items;
         }
       }
@@ -15510,6 +15801,8 @@
       showToast('Pair this device first to mint a scoped Text-to-Plan token');
       return;
     }
+    const ownerEp = plOwnerEpoch;
+    const keyAt = CLOUD_KEY;
     state.ingestBusy = true;
     renderTextAutomationSheetBody();
     try {
@@ -15517,12 +15810,13 @@
         method: 'POST',
         headers: { 'Content-Type': 'text/plain;charset=UTF-8' },
         body: JSON.stringify({
-          key: CLOUD_KEY,
+          key: keyAt,
           op: 'mint_ingest_token',
           label: 'iPhone Text to Plan'
         })
       });
       const data = await res.json().catch(() => null);
+      if (ownerEp !== plOwnerEpoch) return; // signed out or switched meanwhile: the token is never shown here
       if (res.ok && data?.ok && data.token) {
         state.mintedIngestToken = data.token;
         try {
@@ -15545,16 +15839,19 @@
 
   async function revokeIngestTokenById(tokenId) {
     if (!tokenId || !hasPairedStoreKey() || !CLOUD_URL || !CLOUD_KEY) return;
+    const ownerEp = plOwnerEpoch;
+    const keyAt = CLOUD_KEY;
     try {
       const res = await fetch(CLOUD_URL, {
         method: 'POST',
         headers: { 'Content-Type': 'text/plain;charset=UTF-8' },
         body: JSON.stringify({
-          key: CLOUD_KEY,
+          key: keyAt,
           op: 'revoke_ingest_token',
           id: tokenId
         })
       });
+      if (ownerEp !== plOwnerEpoch) return;
       if (res.ok) {
         state.ingestTokens = (state.ingestTokens || []).filter((t) => t.id !== tokenId);
         renderTextAutomationSheetBody();
@@ -15921,6 +16218,7 @@
     const tomorrow = shiftIsoDate(today, 1);
     const d = state.ecDraft && state.ecDraft.day === today ? state.ecDraft : { choices: {}, seen: {}, committing: false };
     if (d.committing) return;
+    if (plGuardReview(Object.keys(d.choices))) return; // the close waits; its choices stay in the draft
     d.committing = true;
 
     const picked = [];
@@ -17004,25 +17302,43 @@
     }
     // A failed subscription saves nothing and never reports this device as ready.
     let sub = null;
+    const ownerEp = plOwnerEpoch;
     try {
       const reg = await navigator.serviceWorker.ready;
+      // A subscription still on this device from an earlier sign-in (its unsubscribe may have failed) is retired
+      // first, so the new owner gets a new endpoint the earlier owner's relay cannot reach.
+      const prior = await reg.pushManager.getSubscription?.();
+      if (prior && !plPushSubIsMine(prior.endpoint)) {
+        const gone = await prior.unsubscribe().catch(() => false);
+        if (!gone) throw Object.assign(new Error('An earlier sign-in still holds this device'), { name: 'PreviousEndpoint' });
+      }
       sub = await reg.pushManager.subscribe({
         userVisibleOnly: true,
         applicationServerKey: b64UrlToU8(VAPID_PUBLIC_B64)
       });
       if (!normalizePushSubEntry(sub && typeof sub.toJSON === 'function' ? sub.toJSON() : null)) throw new Error('empty subscription');
+      if (prior && !plPushSubIsMine(prior.endpoint) && sub.endpoint === prior.endpoint) {
+        throw Object.assign(new Error('Previous endpoint returned'), { name: 'PreviousEndpoint' });
+      }
+      if (ownerEp !== plOwnerEpoch) throw new Error('signed out meanwhile');
     } catch (err) {
       // Shown in the device status too, since a toast can sit behind an open sheet.
       state.pushSetupError = { at: Date.now(), blocked: Boolean(err && err.name === 'NotAllowedError') };
       updatePushHudState();
       requestBackgroundRender();
       showToast(
-        `This device could not be set up for alerts${state.pushSetupError.blocked ? ': notifications are not allowed' : ''}. Nothing changed. Try again from the bell.`
+        err && err.name === 'PreviousEndpoint'
+          ? 'This device could not be set up for alerts: an earlier sign-in still holds its alert subscription. Nothing changed. Try again from the bell.'
+          : `This device could not be set up for alerts${state.pushSetupError.blocked ? ': notifications are not allowed' : ''}. Nothing changed. Try again from the bell.`
       );
       return false;
     }
     state.pushSetupError = null;
     localStorage.setItem(PUSH_REG_KEY, JSON.stringify(sub.toJSON()));
+    try {
+      localStorage.setItem(PUSH_OWNER_KEY, JSON.stringify({ tag: plFitOwnerTag(), endpoint: sub.endpoint }));
+    } catch {}
+    plEnableDelivery().catch(() => {}); // an explicit, new and valid subscription: the worker may deliver again
     seedUncheckedDueNotifications();
     const migMeta = getPlannerMigrationMeta();
     if (migMeta && migMeta.needsPushPrompt) {
@@ -17074,8 +17390,46 @@
     );
   }
 
+  // Opening a plan to look at it is fine; any control that would change a plan waiting for review (rows, menus,
+  // details, sheets, Evening close choices) goes to Compare versions first, before its own handler runs.
+  const PL_REVIEW_SAFE_ACTS = new Set([
+    'open-workbench', 'open-row-menu', 'recovery-open', 'recovery-resolve', 'sheet-cancel', 'jump-focus',
+    'pick-next', 'clear-next', 'nav-notice-dismiss', 'digest-edit', 'sync-retry', 'routine-review', 'routine-dismiss'
+  ]);
+  function installReviewGuard() {
+    document.addEventListener(
+      'click',
+      (e) => {
+        if (!plReviewLockedIds().size) return;
+        const el = e.target.closest?.('[data-act], [data-wb-submit], [data-ec-pin-tmrw], [data-ec-defer-week]');
+        if (!el) return;
+        const act = el.getAttribute('data-act') || '';
+        if (act && PL_REVIEW_SAFE_ACTS.has(act)) return;
+        const id =
+          el.getAttribute('data-id') ||
+          el.getAttribute('data-ec-pin-tmrw') ||
+          el.getAttribute('data-ec-defer-week') ||
+          (el.hasAttribute('data-wb-submit') ? document.getElementById('wb-task-id')?.value : '') ||
+          el.closest('[data-row-id]')?.getAttribute('data-row-id') ||
+          '';
+        if (!id || !plIsReviewLocked(id)) return;
+        e.preventDefault();
+        e.stopImmediatePropagation();
+        if (el.hasAttribute('data-wb-submit')) {
+          // Saving Plan details: what was typed becomes this device's version in the review, then compare.
+          showToast('This plan changed here and on another device. Your typed details are kept as this device’s version; choose which to keep.');
+          plKeepTypedDetails(id);
+          return;
+        }
+        plGuardReview([id]);
+      },
+      true
+    );
+  }
+
   function bindOwnerEvents() {
     installTapGuard();
+    installReviewGuard();
     // Permission revoked or granted in browser settings while Planner is open: the bell and Prayers follow.
     try {
       navigator.permissions
@@ -17989,6 +18343,14 @@
         const taskId = document.getElementById('wb-task-id')?.value || '';
         const item = state.reminders.find((r) => r.id === taskId);
         if (!item) return true;
+        // Changed here and on another device since this sheet opened: choose a version first. The typed details
+        // stay in the sheet underneath; nothing is saved over either version.
+        if (plIsReviewLocked(item.id)) {
+          const r = state.reminders.find((x) => x.id === item.id);
+          showToast(`“${r ? r.title : 'This plan'}” changed here and on another device. Choose which version to keep first. Nothing was saved.`);
+          plKeepTypedDetails(item.id);
+          return true;
+        }
 
         const newTitle = document.getElementById('wb-title')?.value?.trim() || item.title;
         const newHorizon = document.getElementById('wb-horizon')?.value || 'today';
@@ -18415,6 +18777,8 @@
           openTaskWorkbenchSheet(item.id);
           return;
         }
+        // Every change below (pin, slot, horizon, done, share, wait, release, cluster, delete) waits for review.
+        if (plGuardReview([item.id])) return;
         if (act === 'hand-to-theo') {
           handTaskToTheo(item.title, item.notes || '');
           return;
@@ -19803,9 +20167,25 @@
       const hadController = Boolean(navigator.serviceWorker.controller);
       // A new app version takes over once. The reload waits while something is open or being typed (a sheet,
       // a form field), so no unsaved detail edit is lost; it happens when the app is hidden or idle again.
+      // In-memory work a reload would lose: an open proposal, a focus review, a breakdown or scan preview, a
+      // recording or transcription in progress, or a review of changes.
+      const busyInMemory = () =>
+        Boolean(
+          state.plFit ||
+            state.plFocusReview ||
+            state.voiceRecording ||
+            state.voiceTranscribing ||
+            state.imageScanning ||
+            state.aiDecomposeBusy ||
+            (state.draft && ((state.draft.decomposedItems && state.draft.decomposedItems.length) || state.draft.scanMeta))
+        );
       const reloadForNewVersion = () => {
         if (refreshingSw) return;
-        if (isFormControlFocused() || (state.openSheetKind && !document.getElementById('sheet-backdrop')?.hidden)) {
+        if (
+          isFormControlFocused() ||
+          busyInMemory() ||
+          (state.openSheetKind && !document.getElementById('sheet-backdrop')?.hidden)
+        ) {
           plDeferredReload = true;
           return;
         }
@@ -19851,9 +20231,22 @@
             });
           });
           try {
+            // Only this owner's own subscription is adopted. One left by an earlier sign-in (or whose unsubscribe
+            // failed) is never re-armed: it is retired instead, and alerts need a fresh, explicit enable.
             const existingSub = await reg.pushManager.getSubscription();
-            if (existingSub) {
-              localStorage.setItem(PUSH_REG_KEY, JSON.stringify(existingSub.toJSON()));
+            if (existingSub && !plOwnerBlocked) {
+              const json = existingSub.toJSON();
+              if (plPushSubIsMine(json.endpoint)) {
+                localStorage.setItem(PUSH_REG_KEY, JSON.stringify(json));
+                if (!plPushOwnerRecord()) {
+                  localStorage.setItem(PUSH_OWNER_KEY, JSON.stringify({ tag: plFitOwnerTag(), endpoint: json.endpoint }));
+                }
+              } else {
+                const saved = normalizePushSubEntry(getSavedPushSub());
+                if (saved && saved.endpoint === json.endpoint) localStorage.removeItem(PUSH_REG_KEY);
+                existingSub.unsubscribe().catch(() => {});
+                plResetDelivery(true).catch(() => {});
+              }
               updatePushHudState();
             }
           } catch {}
@@ -19932,6 +20325,9 @@
     const captureParam = params.get('capture') === '1';
     const sharedFragment = plReadShareFragment();
     const sharedText = plOwnerBlocked || !isStoreKeyShape(CLOUD_KEY) ? '' : sharedFragment || pendingIngestText;
+    // Signed out (or a blocked sign-in change): the shared text is not kept anywhere, since no owner can be
+    // proven for it. Say so instead of dropping it silently.
+    const sharedDropped = !sharedText && Boolean(sharedFragment || pendingIngestText);
 
     if (prayerParam === '1') {
       state.activeTab = 'prayers';
@@ -20031,6 +20427,11 @@
     plRunRoutines('open');
     renderAll();
     plRenderSyncStatus();
+    if (sharedDropped) {
+      const msg = 'The shared text was not kept because Planner is not signed in on this device. Sign in, then share it again.';
+      if (!plOwnerBlocked) setPlannerGateError(msg);
+      showToast(msg);
+    }
     if (sharedText) {
       plOpenSharedDraft(sharedText);
     } else if (captureParam) {
