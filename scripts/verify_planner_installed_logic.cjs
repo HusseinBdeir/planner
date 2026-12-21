@@ -21,17 +21,25 @@ function manifest() {
 // Run the actual SW event listeners with a fully in-memory OS and CacheStorage.
 // Recreate the worker global between deliveries while keeping the cache.
 async function worker() {
-  const base = 'https://planner.invalid/', cache = new Map(), displays = [], windows = [];
+  const base = 'https://planner.invalid/', cache = new Map(), displays = [], closed = [], windows = [], badges = [];
   function load() {
     const handlers = {};
     const self = {
       location: new URL(base), addEventListener(type, fn) { handlers[type] = fn; },
-      registration: { scope: base, async showNotification(title, opts) { displays.push(opts); } },
+      navigator: { async setAppBadge(n) { badges.push(n); }, async clearAppBadge() { badges.push(0); } },
+      registration: {
+        scope: base,
+        async showNotification(title, opts) { displays.push({ title, ...opts }); },
+        async getNotifications({ tag } = {}) {
+          return displays.filter(d => !tag || d.tag === tag).map(d => ({ tag: d.tag, close() { closed.push(d.tag); } }));
+        }
+      },
       clients: { async matchAll() { return []; }, async openWindow(url) { windows.push(url); } }
     };
     const caches = { async open(name) { return {
       async match(k) { return cache.get(name + new URL(k, base))?.clone(); },
-      async put(k, resp) { cache.set(name + new URL(k, base), resp.clone()); }
+      async put(k, resp) { cache.set(name + new URL(k, base), resp.clone()); },
+      async delete(k) { return cache.delete(name + new URL(k, base)); }
     }; } };
     vm.runInNewContext(String(asset('sw.js')), { self, caches, URL, URLSearchParams, Request, Response, console });
     return async (type, event) => {
@@ -69,6 +77,33 @@ async function worker() {
   }) });
   assert.equal(response.status, 303);
   assert.equal(response.headers.get('location'), base + '?tab=planning&capture=1#planner-share=' + encodeURIComponent(Object.values(share).join(' ')));
+
+  // Sign-out delivery retirement: clear receipts, unread inbox and pending nav,
+  // silence retired remote push endpoints across worker restarts without leaking
+  // former-owner data, then restore delivery only on explicit re-enable.
+  await again('message', { data: { type: 'planner-reset-delivery', retire: true } });
+  assert.ok(![...cache.keys()].some(k => /__(?:planner_delivery_receipts|theo_cmd_(?:pending_nav|unread_notifs))\.json$/.test(k)), 'sign-out cleared receipts and inbox');
+  assert.ok([...cache.keys()].some(k => k.endsWith('__planner_delivery_retired.json')), 'retired marker persisted');
+  assert.equal(badges[badges.length - 1], 0, 'badge cleared on sign-out');
+  const beforeRetiredCount = displays.length;
+  const secretPush = { data: { json: () => ({ title: 'Secret cobalt ledger', body: 'Confidential wire', taskId: 'private-a', tag: 'cmd-secret', alertKey: 'due-secret', tab: 'tasks' }) } };
+  await again('push', secretPush);
+  const restarted = load();
+  await restarted('push', secretPush);
+  const retiredNotices = displays.slice(beforeRetiredCount);
+  assert.equal(retiredNotices.length, 2, 'WebKit push ack maintained while retired');
+  for (const n of retiredNotices) {
+    assert.equal(n.tag, 'planner-retired');
+    assert.equal(n.silent, true);
+    assert.doesNotMatch(J(n), /Secret|cobalt|Confidential|private-a/i, 'retired push leaked former-owner payload');
+  }
+  assert.ok(closed.filter(t => t === 'planner-retired').length >= 2, 'retired push closed immediately');
+  assert.ok(![...cache.keys()].some(k => k.endsWith('__theo_cmd_unread_notifs.json')), 'retired push wrote no unread inbox');
+  await restarted('message', { data: { type: 'planner-enable-delivery' } });
+  assert.ok(![...cache.keys()].some(k => k.endsWith('__planner_delivery_retired.json')), 'enable cleared retired marker');
+  await restarted('push', { data: { json: () => ({ title: 'Fresh owner alert', taskId: 'target', tag: 'cmd-fresh', alertKey: 'due-fresh', tab: 'tasks' }) } });
+  assert.equal(displays[displays.length - 1].tag, 'cmd-fresh');
+  assert.equal(displays[displays.length - 1].silent, false);
 }
 
 function recovery() {
