@@ -349,6 +349,15 @@ ui.permission = async t => {
   await t.ev(`localStorage.setItem('theo_command_push_v1', ${J(J(stale))});
     localStorage.setItem('theo_cmd_push_owner_v1', JSON.stringify({ tag: ${J(crypto.createHash('sha256').update('planner-fit-owner:' + A).digest('hex').slice(0, 16))}, endpoint: ${J(stale.endpoint)} }))`);
   const pref = await t.ev(`JSON.stringify(JSON.parse(localStorage.${STORE}).notifPrefs)`);
+  // Exercise granted-permission rendering and sync with active local push subscription first.
+  const grantedStart = t.relay.calls.length;
+  await t.ev('fixture.resume()');
+  await until(() => t.relay.calls.slice(grantedStart).some(c => c.op === 'patch'), 'granted sync completed without error');
+  await t.click('#btn-push-toggle');
+  await t.wait(`/receives Planner alerts/i.test(fixture.text('#notif-device-status'))`, 'active subscription recognized while permission granted');
+  await t.click('#sheet-close-btn');
+  await t.wait(`!fixture.find('#sheet-backdrop')`, 'closed notification center');
+
   const callsBefore = t.relay.calls.length;
   await t.ev(`fixture.permission = 'denied'; fixture.offset = 120000; fixture.resume()`);
   await until(() => t.relay.calls.slice(callsBefore).some(c => c.op === 'get_control'), 'resume triggered sync check');
