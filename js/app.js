@@ -1415,14 +1415,21 @@
       }
     } catch {}
     try {
-      const raw = JSON.parse(localStorage.getItem(STORAGE_KEY) || 'null');
-      if (raw && typeof raw === 'object') {
-        mergeIncomingLedger(raw, false);
-      }
-      // Also merge any items saved in theo_personal_ledger_v1 on same origin
-      const legacy = JSON.parse(localStorage.getItem(LEGACY_LEDGER_KEY) || 'null');
-      if (legacy && typeof legacy === 'object') {
-        mergeIncomingLedger(legacy, false);
+      const prevMerging = syncMergingIncoming;
+      syncMergingIncoming = true;
+      try {
+        const raw = JSON.parse(localStorage.getItem(STORAGE_KEY) || 'null');
+        if (raw && typeof raw === 'object') {
+          mergeIncomingLedger(raw, false, true);
+        } else {
+          // Only consult the legacy mirror when the primary ledger key is absent.
+          const legacy = JSON.parse(localStorage.getItem(LEGACY_LEDGER_KEY) || 'null');
+          if (legacy && typeof legacy === 'object') {
+            mergeIncomingLedger(legacy, false, true);
+          }
+        }
+      } finally {
+        syncMergingIncoming = prevMerging;
       }
     } catch {}
   }
@@ -1468,13 +1475,17 @@
     }
     try {
       localStorage.setItem(LEGACY_LEDGER_KEY, payload);
-    } catch {}
+    } catch {
+      try {
+        localStorage.removeItem(LEGACY_LEDGER_KEY);
+      } catch {}
+    }
     // A local change is recorded against the last confirmed base; merges from the relay are not local changes.
     if (!syncMergingIncoming) plJournalRecord();
     else plRenderSyncStatus();
   }
 
-  function mergeIncomingLedger(incoming, renderAfter = true) {
+  function mergeIncomingLedger(incoming, renderAfter = true, skipSave = false) {
     if (!incoming || typeof incoming !== 'object') return false;
     let changed = false;
 
@@ -1620,7 +1631,7 @@
     }
 
     if (changed) {
-      saveLocalState();
+      if (!skipSave) saveLocalState();
       if (renderAfter) requestBackgroundRender();
     }
     return changed;
@@ -1647,6 +1658,7 @@
     let changed = false;
     const alerted = getAlertedTasksSet();
     let alertedChanged = false;
+    const pendingDelAlerts = [];
 
     for (const rem of state.reminders) {
       if (!rem || !rem.id) continue;
@@ -1692,7 +1704,10 @@
           Date.now() - staffTs < 12 * 3600 * 1000
         ) {
           const alertKey = `del_${rem.id}_${nextStatus}_${staffTs || nextNote.slice(0, 16)}`;
-          if (!alerted.has(alertKey)) {
+          const checkedSet = new Set(state.checkedNotifKeys || []);
+          const liveTag = `cmd-del-live-${rem.id}-${nextStatus}`;
+          const legacyTag = `cmd-del-${rem.id}-${nextStatus}`;
+          if (!alerted.has(alertKey) && !checkedSet.has(alertKey) && !checkedSet.has(liveTag) && !checkedSet.has(legacyTag)) {
             alerted.add(alertKey);
             alertedChanged = true;
             const who = rem.assigneeName || dTask.assigneeName || 'Team';
@@ -1704,20 +1719,44 @@
             };
             const title = stTitles[nextStatus] || `👤 ${who} updated task`;
             const body = `${rem.title}${nextNote ? ` · 💬 "${nextNote}"` : ''}`;
-            playTaskChime();
-            showInlineNotice(`${title}: ${rem.title.slice(0, 60)}`, { itemId: rem.id });
-            showLocalSwNotification({
+            pendingDelAlerts.push({
+              id: alertKey,
+              alertKey,
               title,
               body,
-              tag: `cmd-del-${rem.id}-${nextStatus}`,
+              tag: liveTag,
               tab: 'delegated',
               taskId: rem.id,
               url: `./?tab=delegated&taskId=${encodeURIComponent(rem.id)}`,
-              requireInteraction: nextStatus === 'done' || nextStatus === 'blocked'
+              requireInteraction: nextStatus === 'done' || nextStatus === 'blocked',
+              inlineTitle: `${title}: ${rem.title.slice(0, 60)}`
             });
           }
         }
       }
+    }
+    if (pendingDelAlerts.length && !plInRoutineQuietHours(Date.now())) {
+      playTaskChime();
+      if (pendingDelAlerts.length === 1) {
+        const a = pendingDelAlerts[0];
+        showInlineNotice(a.inlineTitle, { itemId: a.taskId });
+        showLocalSwNotification(a);
+      } else {
+        for (const a of pendingDelAlerts) recordNotificationItem(a, { checked: false });
+        const summary = `${pendingDelAlerts.length} delegation updates ready`;
+        showInlineNotice(summary, { itemId: pendingDelAlerts[0].taskId });
+        showLocalSwNotification({
+          id: pendingDelAlerts[0].id,
+          alertKey: pendingDelAlerts[0].alertKey,
+          title: summary,
+          body: pendingDelAlerts.map((a) => a.inlineTitle).slice(0, 3).join(' · '),
+          tag: 'cmd-del-group',
+          tab: 'delegated',
+          url: './?tab=delegated'
+        });
+      }
+    } else if (pendingDelAlerts.length) {
+      for (const a of pendingDelAlerts) recordNotificationItem(a, { checked: false });
     }
     if (alertedChanged) {
       saveAlertedTasksSet(alerted);
@@ -2885,8 +2924,10 @@
 
   function getAllActivePushSubscriptions() {
     const byEndpoint = new Map();
-    const localSub = normalizePushSubEntry(getSavedPushSub());
-    const localPlatform = getDevicePlatformClass(navigator.userAgent || '');
+    const rawSaved = normalizePushSubEntry(getSavedPushSub());
+    const localReady = Boolean(rawSaved && plPushSubIsMine(rawSaved.endpoint) && getPushPermissionState() === 'granted');
+    const localSub = localReady ? rawSaved : null;
+    const staleEndpoint = rawSaved && !localReady ? rawSaved.endpoint : '';
     if (localSub) {
       localSub.app = 'command';
       localSub.ua = String(navigator.userAgent || '').slice(0, 140);
@@ -2898,7 +2939,7 @@
     const cmdCloud = cloudList.filter((d) => isPlannerSubDevice(d) && d.prefs?.enabled !== false);
     for (const d of cmdCloud) {
       const norm = normalizePushSubEntry(d);
-      if (norm && !byEndpoint.has(norm.endpoint)) {
+      if (norm && norm.endpoint !== staleEndpoint && !byEndpoint.has(norm.endpoint)) {
         norm.app = 'command';
         byEndpoint.set(norm.endpoint, norm);
       }
@@ -3243,7 +3284,15 @@
       ) {
         const alertKey = `del_${item.id}_${st}_${staffTs}`;
         const tag = `cmd-del-live-${item.id}-${st}`;
-        if (!checkedSet.has(alertKey) && !checkedSet.has(tag) && !existingIds.has(alertKey) && !existingIds.has(tag)) {
+        const legacyTag = `cmd-del-${item.id}-${st}`;
+        if (
+          !checkedSet.has(alertKey) &&
+          !checkedSet.has(tag) &&
+          !checkedSet.has(legacyTag) &&
+          !existingIds.has(alertKey) &&
+          !existingIds.has(tag) &&
+          !existingIds.has(legacyTag)
+        ) {
           const who = item.assigneeName || 'Team';
           const stTitles = {
             seen: `👀 ${who} saw task`,
@@ -3347,7 +3396,10 @@
             }
             const existing = byKey.get(k);
             const isChecked = Boolean(
-              raw.checked || checkedSet.has(raw.id) || checkedSet.has(raw.tag)
+              raw.checked ||
+                checkedSet.has(raw.id) ||
+                checkedSet.has(raw.tag) ||
+                (raw.alertKey && checkedSet.has(raw.alertKey))
             );
             if (!existing) {
               byKey.set(k, {
@@ -3364,7 +3416,7 @@
                 checked: isChecked
               });
               changed = true;
-            } else if (Number(raw.ts || 0) > Number(existing.ts || 0) && !raw.checked) {
+            } else if (Number(raw.ts || 0) > Number(existing.ts || 0) && !isChecked) {
               existing.ts = Number(raw.ts);
               existing.title = String(raw.title || existing.title);
               existing.body = String(raw.body || existing.body);
@@ -3596,8 +3648,11 @@
         item.category === 'shipping' ||
         item.category === 'payments'
     );
+    if (!isHold && !item.hasAlarm) return false;
+    const isDel = Boolean(item.isDelegated || item.assigneeName);
     if (isHold && state.notifPrefs.timers === false) return false;
-    if (!isHold && state.notifPrefs.tasks === false) return false;
+    if (!isHold && isDel && state.notifPrefs.delegations === false) return false;
+    if (!isHold && !isDel && state.notifPrefs.tasks === false) return false;
 
     const subs = getAllActivePushSubscriptions();
     if (!subs.length || !CLOUD_URL || !CLOUD_KEY) return false;
@@ -4279,11 +4334,22 @@
     return `${activeTasks.length} active tasks (${delCount} delegated)${prayerPart}`;
   }
 
+  function plInRoutineQuietHours(nowMs = Date.now()) {
+    try {
+      const A = window.PlannerAutomation;
+      const s = typeof plRoutinesState === 'function' ? plRoutinesState() : null;
+      if (A && typeof A.inQuietHours === 'function' && s) return Boolean(A.inQuietHours(s, nowMs));
+    } catch {}
+    return false;
+  }
+
   function checkLiveTaskNotificationsTick() {
     if (state.notifPrefs.enabled === false) return;
     const nowMs = Date.now();
+    const quietNow = plInRoutineQuietHours(nowMs);
     const alerted = getAlertedTasksSet();
     let changed = false;
+    const routineAlerts = [];
 
     for (const item of state.reminders) {
       if (!item || !item.id || item.completed || item.deleted) continue;
@@ -4298,9 +4364,10 @@
           item.category === 'shipping' ||
           item.category === 'payments'
       );
-      const isDel = Boolean(item.isDelegated || item.assigneeName || item.category === 'people');
+      if (!isHold && !item.hasAlarm) continue;
+      const isDel = Boolean(item.isDelegated || item.assigneeName);
       if (isHold && state.notifPrefs.timers === false) continue;
-      if (isDel && state.notifPrefs.delegations === false) continue;
+      if (!isHold && isDel && state.notifPrefs.delegations === false) continue;
       if (!isHold && !isDel && state.notifPrefs.tasks === false) continue;
 
       const alertKey = `due_${item.id}_${targetAt}`;
@@ -4309,9 +4376,14 @@
       changed = true;
 
       const notif = buildTaskNotificationPayload(item);
-      playTaskChime();
-      showInlineNotice(notif.title, { itemId: item.id });
-      showLocalSwNotification(notif);
+      // Explicit personal alarms deliver immediately even during routine quiet hours.
+      if (item.hasAlarm && !isHold) {
+        playTaskChime();
+        showInlineNotice(notif.title, { itemId: item.id });
+        showLocalSwNotification(notif);
+      } else {
+        routineAlerts.push({ notif, itemId: item.id });
+      }
     }
 
     // Also check daily Morning Radar & Evening Close while app is open (only when browser push is NOT armed)
@@ -4340,13 +4412,15 @@
         if (!alerted.has(mKey) && !alreadyInInbox) {
           alerted.add(mKey);
           changed = true;
-          playTaskChime();
-          showLocalSwNotification({
-            title: '☀️ Morning Executive & Prayer Brief — Planner',
-            body: buildLocalMorningBriefBody(iso, nowMs, pSchedToday),
-            tag: `cmd-morning-${iso}`,
-            tab: 'planning',
-            url: './?tab=planning'
+          routineAlerts.push({
+            notif: {
+              title: '☀️ Morning Executive & Prayer Brief — Planner',
+              body: buildLocalMorningBriefBody(iso, nowMs, pSchedToday),
+              tag: `cmd-morning-${iso}`,
+              tab: 'planning',
+              url: './?tab=planning'
+            },
+            itemId: ''
           });
         }
       } else if (eveningTargetMs > 0 && nowMs >= eveningTargetMs && nowMs < eveningTargetMs + 20 * 60000) {
@@ -4356,16 +4430,40 @@
           alerted.add(eKey);
           changed = true;
           const sc = computeDayScore(iso);
-          playTaskChime();
-          showLocalSwNotification({
-            title: `${eveningMode === 'maghrib' ? '🌙' : '🛡️'} Evening Close & 100% Score (${sc.total}%)`,
-            body: "Tap for 60s Evening Close: log today's Score & lock Tomorrow's Top 3.",
-            tag: `cmd-evening-${iso}`,
-            tab: 'score',
-            openEveningClose: true,
-            url: './?tab=score&close=1'
+          routineAlerts.push({
+            notif: {
+              title: `${eveningMode === 'maghrib' ? '🌙' : '🛡️'} Evening Close & 100% Score (${sc.total}%)`,
+              body: "Tap for 60s Evening Close: log today's Score & lock Tomorrow's Top 3.",
+              tag: `cmd-evening-${iso}`,
+              tab: 'score',
+              openEveningClose: true,
+              url: './?tab=score&close=1'
+            },
+            itemId: ''
           });
         }
+      }
+    }
+
+    if (routineAlerts.length) {
+      if (quietNow) {
+        for (const entry of routineAlerts) recordNotificationItem(entry.notif, { checked: false });
+      } else if (routineAlerts.length === 1) {
+        playTaskChime();
+        if (routineAlerts[0].itemId) showInlineNotice(routineAlerts[0].notif.title, { itemId: routineAlerts[0].itemId });
+        showLocalSwNotification(routineAlerts[0].notif);
+      } else {
+        playTaskChime();
+        for (const entry of routineAlerts) recordNotificationItem(entry.notif, { checked: false });
+        const summary = `${routineAlerts.length} Planner routine reminders ready`;
+        showInlineNotice(summary, { itemId: routineAlerts[0].itemId || '' });
+        showLocalSwNotification({
+          title: summary,
+          body: routineAlerts.map((e) => e.notif.title).slice(0, 3).join(' · '),
+          tag: 'cmd-routine-group',
+          tab: routineAlerts[0].notif.tab || 'planning',
+          url: routineAlerts[0].notif.url || './?tab=planning'
+        });
       }
     }
 
@@ -6083,7 +6181,7 @@
       STORAGE_KEY, LEGACY_LEDGER_KEY, CAPTURE_DRAFT_KEY, CAPTURE_PREV_KEY, NOTIF_INBOX_KEY, NOTIF_CHECKED_KEY,
       NOTIF_PREFS_KEY, CLOUD_PUSH_DEVS_KEY, TASK_SCHED_KEY, TASK_ALERTED_KEY, PRAYER_SCHED_KEY, PRAYER_ALERTED_KEY,
       FIT_DEFER_KEY, FIT_RECEIPT_KEY, PLAN_PREFS_KEY, TK_VIEWS_KEY, FOCUS_KEY, EC_DRAFT_KEY, RECOVERY_KEY,
-      ROUTINES_KEY, ACTIVITY_KEY
+      ROUTINES_KEY, ACTIVITY_KEY, PLANNER_MIGRATE_META_KEY
     ];
   }
 
@@ -6518,9 +6616,16 @@
     if (!plJournal || !R) return;
     try {
       const view = R.current(plJournal);
-      const deleted = new Set(state.deletedIds || []);
-      const byId = new Map(state.reminders.map((r) => [r.id, r]));
-      let changed = false;
+      const deleted = new Set([...(state.deletedIds || []), ...(Array.isArray(view.deletedIds) ? view.deletedIds.filter(Boolean) : [])]);
+      const byId = new Map();
+      let changed = deleted.size !== new Set(state.deletedIds || []).size;
+      for (const r of state.reminders) {
+        if (!r || !r.id || r.deleted || deleted.has(r.id)) {
+          changed = true;
+          continue;
+        }
+        byId.set(r.id, r);
+      }
       for (const r of Array.isArray(view.reminders) ? view.reminders : []) {
         if (!r || !r.id || r.deleted || deleted.has(r.id)) continue;
         const mine = byId.get(r.id);
@@ -6530,6 +6635,7 @@
         }
       }
       if (changed) {
+        state.deletedIds = [...deleted].slice(-400);
         state.reminders = [...byId.values()].sort((a, b) => Number(b.createdAt || 0) - Number(a.createdAt || 0));
         syncMergingIncoming = true;
         try {
@@ -6541,6 +6647,28 @@
       plJournal = R.record(plJournal, plLedgerSnapshot(), Date.now());
       plJournalSave();
     } catch {}
+  }
+
+  // Reloads state from localStorage after another same-origin tab updated storage, without recording stale in-memory state over RECOVERY_KEY.
+  function plSyncTabFromStorage() {
+    if (plOwnerBlocked) return;
+    loadLocalState();
+    plActivityLoad();
+    plRoutines = null;
+    if (window.PlannerRecovery && isStoreKeyShape(CLOUD_KEY)) {
+      try {
+        const saved = JSON.parse(localStorage.getItem(RECOVERY_KEY) || 'null');
+        if (saved && saved.v === 1 && saved.owner === plFitOwnerTag()) {
+          plJournal = window.PlannerRecovery.open(saved, { owner: saved.owner, deviceId: saved.deviceId });
+          plLockCache = { j: null, ids: new Set() };
+          plAdoptJournalView();
+        } else {
+          plJournal = null;
+          plLockCache = { j: null, ids: new Set() };
+        }
+      } catch {}
+    }
+    plRenderSyncStatus();
   }
 
   function plJournalSave() {
@@ -6672,8 +6800,10 @@
     const offline = navigator.onLine === false;
     if (plStorageError) return { kind: 'not-saved', offline, syncedAt: Number(plJournal?.syncedAt || 0), error: 'storage', review: 0, pending: true };
     if (!plJournal || !R) return { kind: syncInFlight ? 'syncing' : 'saved-here', offline, syncedAt: 0, error: plSyncLastError, review: 0, pending: true };
+    const rawKind = R.status(plJournal);
+    const kind = syncInFlight && rawKind !== 'needs-review' && !offline ? 'syncing' : rawKind;
     return {
-      kind: R.status(plJournal),
+      kind,
       offline,
       syncedAt: Number(plJournal.syncedAt || 0),
       error: plJournal.error || '',
@@ -6733,9 +6863,14 @@
     }
   }
 
-  // The Planning line appears only when something needs attention: saved here, failed or needing review.
+  // The Planning line appears when something needs attention or when offline so snapshot freshness stays visible.
   function plSyncLineHtml(s) {
-    if (!s || s.kind === 'none' || s.kind === 'synced' || s.kind === 'syncing') return '';
+    if (!s || s.kind === 'none' || s.kind === 'syncing') return '';
+    if (s.kind === 'synced' && !s.offline) return '';
+    if (s.kind === 'synced' && s.offline) {
+      const fresh = s.syncedAt ? `Last sync ${plFreshness(s.syncedAt)}` : 'Local snapshot';
+      return `<span class="pl-sync-k">Offline</span><span class="pl-sync-why">${esc(`Showing your last saved snapshot (${fresh}).`)}</span>`;
+    }
     const btn =
       s.kind === 'needs-review'
         ? '<button type="button" class="pl-link-btn" data-act="recovery-open">Compare versions</button>'
@@ -6780,7 +6915,7 @@
             ${r.local !== null && r.remote !== null ? `<button type="button" class="pl-btn primary" data-act="recovery-resolve" data-key="${esc(r.key)}" data-choice="local">Keep this device's version</button>` : ''}
             ${r.local === null ? `<button type="button" class="pl-btn secondary" data-act="recovery-resolve" data-key="${esc(r.key)}" data-choice="local">Keep it deleted</button>` : ''}
             <button type="button" class="pl-btn secondary" data-act="recovery-resolve" data-key="${esc(r.key)}" data-choice="remote">${r.remote === null ? 'Accept the deletion' : 'Keep the other version'}</button>
-            ${r.remote === null && r.kind === 'reminders' && r.local ? `<button type="button" class="pl-btn secondary" data-act="recovery-resolve" data-key="${esc(r.key)}" data-choice="copy">Keep a copy as a new plan</button>` : ''}
+            ${r.remote === null && (r.kind === 'reminders' || r.kind === 'teamRoster') && r.local ? `<button type="button" class="pl-btn secondary" data-act="recovery-resolve" data-key="${esc(r.key)}" data-choice="copy">${r.kind === 'teamRoster' ? 'Keep a copy as a new member' : 'Keep a copy as a new plan'}</button>` : ''}
           </div>
         </section>`
       )
@@ -6847,38 +6982,127 @@
     return true;
   }
 
-  // Plan details saved on a plan that now needs review: the typed title and notes become this device's version
-  // in the review (nothing is lost), then the two versions are compared.
+  // Plan details saved on a plan that now needs review: every typed field and checklist step becomes this
+  // device's version in the review (nothing is lost), then the two versions are compared.
   function plKeepTypedDetails(id) {
     const item = plJournal?.review?.find((r) => r.kind === 'reminders' && r.id === id);
-    const title = document.getElementById('wb-title')?.value?.trim() || '';
-    const notes = document.getElementById('wb-notes')?.value?.trim() ?? '';
-    if (item && item.local && (title && title !== item.local.title || notes !== String(item.local.notes || ''))) {
-      item.local = { ...item.local, title: title || item.local.title, notes, updatedAt: Date.now() };
-      plLockCache = { j: null, ids: new Set() };
-      plJournalSave();
-      plActivityLog(`Edit to “${item.local.title}” kept as this device's version to choose`);
+    if (item && item.local) {
+      const next = { ...item.local };
+      const title = document.getElementById('wb-title')?.value?.trim();
+      if (title) next.title = title;
+      const horizonEl = document.getElementById('wb-horizon');
+      if (horizonEl) next.horizon = horizonEl.value || next.horizon || 'today';
+      const slotEl = document.getElementById('wb-day-slot');
+      if (slotEl) next.daySlot = slotEl.value || next.daySlot || 'morning';
+      const estEl = document.getElementById('wb-est-min');
+      if (estEl && Number(estEl.value) > 0) {
+        if (Number(estEl.value) !== Number(next.estMin)) next.estSource = 'user';
+        next.estMin = Number(estEl.value);
+      }
+      const priEl = document.getElementById('wb-priority');
+      if (priEl && priEl.value) next.priority = priEl.value;
+      const clEl = document.getElementById('wb-cluster');
+      if (clEl && clEl.value) next.category = clEl.value;
+      const buEl = document.getElementById('wb-bu');
+      if (buEl) next.buId = buEl.value || '';
+      const notesEl = document.getElementById('wb-notes');
+      if (notesEl) next.notes = notesEl.value.trim();
+      const recurEl = document.getElementById('wb-recur');
+      if (recurEl && recurEl.value) next.recur = recurEl.value;
+      const assEl = document.getElementById('wb-assignee');
+      if (assEl) {
+        const who = assEl.value.trim();
+        next.assigneeName = who;
+        next.isDelegated = Boolean(who);
+        if (!who) next.assigneeId = '';
+      }
+      const dateEl = document.getElementById('wb-plan-date');
+      const timeEl = document.getElementById('wb-plan-time');
+      if (dateEl) {
+        const wbPlanDate = dateEl.value.trim();
+        const wbPlanTime = timeEl ? timeEl.value.trim() : '';
+        if (wbPlanDate && /^\d{4}-\d{2}-\d{2}$/.test(wbPlanDate)) {
+          next.planDate = wbPlanDate;
+          next.horizon = horizonFromIso(wbPlanDate);
+          if (wbPlanTime && /^\d{1,2}:\d{2}$/.test(wbPlanTime)) {
+            const [yy, mm, dd] = wbPlanDate.split('-').map(Number);
+            const [hh, mi] = wbPlanTime.split(':').map(Number);
+            const parsedMs = new Date(yy, mm - 1, dd, hh, mi, 0, 0).getTime();
+            if (Number.isFinite(parsedMs) && parsedMs > 0) {
+              next.dueAt = parsedMs;
+              next.hasAlarm = true;
+            }
+          } else {
+            next.hasAlarm = false;
+            next.dueAt = 0;
+          }
+        } else {
+          next.planDate = '';
+          next.hasAlarm = false;
+          next.dueAt = 0;
+        }
+      }
+      const staged = state.wbDraft && state.wbDraft.id === id && Array.isArray(state.wbDraft.checklist)
+        ? state.wbDraft.checklist.map((s) => ({ ...s }))
+        : Array.isArray(next.checklist)
+          ? next.checklist.map((s) => ({ ...s }))
+          : [];
+      const pendingStepTxt = document.getElementById('wb-step-input')?.value?.trim() || '';
+      if (pendingStepTxt) {
+        staged.push({ id: `st_${Date.now().toString(36)}_${staged.length}`, text: pendingStepTxt, done: false });
+      }
+      next.checklist = staged;
+      const canon = (x) => JSON.stringify({ ...x, updatedAt: 0 });
+      if (canon(next) !== canon(item.local)) {
+        next.updatedAt = Date.now();
+        item.local = normalizeReminderItem(next);
+        plLockCache = { j: null, ids: new Set() };
+        plJournalSave();
+        plActivityLog(`Edit to “${item.local.title}” kept as this device's version to choose`);
+      }
     }
     plOpenRecoverySheet(id);
   }
 
-  // Safety net: a change to a plan in review that reached storage anyway (any path) is kept as this device's
-  // version in the review, never dropped, and the owner is told.
+  // Safety net: a change to any record in review (plan, roster member, daily score, prayer/alert setting)
+  // that reached storage is kept as this device's version in the review, never silently dropped.
   function plKeepLockedEdits(snapshot) {
     if (!plJournal || !plJournal.review || !plJournal.review.length || !window.PlannerRecovery) return false;
     const view = window.PlannerRecovery.current(plJournal);
-    const viewById = new Map((view.reminders || []).map((r) => [r.id, r]));
-    const snapById = new Map((snapshot.reminders || []).map((r) => [r.id, r]));
+    const viewRemById = new Map((view.reminders || []).map((r) => [r.id, r]));
+    const snapRemById = new Map((snapshot.reminders || []).map((r) => [r.id, r]));
+    const viewRosterById = new Map((view.teamRoster || []).map((m) => [m.id, m]));
+    const snapRosterById = new Map((snapshot.teamRoster || []).map((m) => [m.id, m]));
     const deleted = new Set(snapshot.deletedIds || []);
     const canon = (x) => JSON.stringify(x, (k, v) => (v && typeof v === 'object' && !Array.isArray(v) ? Object.fromEntries(Object.keys(v).sort().map((kk) => [kk, v[kk]])) : v));
+    const readCell = (src, r, byRem, byRoster) => {
+      if (r.kind === 'reminders') return deleted.has(r.id) ? null : byRem.get(r.id) || null;
+      if (r.kind === 'teamRoster') return deleted.has(r.id) ? null : byRoster.get(r.id) || null;
+      if (r.kind === 'dailyScores') return src.dailyScores?.[r.id] || null;
+      if (r.kind === 'learnedRouting') return src.learnedRouting?.tokens?.[r.id] || null;
+      if (r.kind === 'prayerConfig') return src.prayerConfig || null;
+      if (r.kind === 'notifPrefs') return src.notifPrefs || null;
+      return null;
+    };
     let touched = '';
     for (const r of plJournal.review) {
-      if (r.kind !== 'reminders') continue;
-      const mine = deleted.has(r.id) ? null : snapById.get(r.id) || null;
-      const shown = viewById.get(r.id) || null;
+      const mine = readCell(snapshot, r, snapRemById, snapRosterById);
+      const shown = readCell(view, r, viewRemById, viewRosterById);
       if (canon(mine) === canon(shown) || canon(mine) === canon(r.local)) continue;
       r.local = mine === null ? null : JSON.parse(JSON.stringify(mine));
-      touched = touched || (mine?.title || r.remote?.title || 'A plan');
+      const label =
+        r.kind === 'reminders'
+          ? mine?.title || r.remote?.title || 'A plan'
+          : r.kind === 'teamRoster'
+            ? mine?.name || r.remote?.name || 'Team member'
+            : r.kind === 'dailyScores'
+              ? `Score (${r.id})`
+              : r.kind === 'prayerConfig'
+                ? 'Prayer settings'
+                : r.kind === 'notifPrefs'
+                  ? 'Alert preferences'
+                  : 'Settings';
+      touched = touched || label;
     }
     if (!touched) return false;
     plLockCache = { j: null, ids: new Set() };
@@ -6891,7 +7115,8 @@
     if (!plJournal || !window.PlannerRecovery) return;
     const item = plJournal.review.find((r) => r.key === key);
     if (!item) return;
-    const newId = choice === 'copy' ? `rem_${Date.now()}_${Math.random().toString(36).slice(2, 6)}` : undefined;
+    const prefix = item.kind === 'teamRoster' ? 'tm' : 'rem';
+    const newId = choice === 'copy' ? `${prefix}_${Date.now()}_${Math.random().toString(36).slice(2, 6)}` : undefined;
     const next = window.PlannerRecovery.resolve(plJournal, key, choice, Date.now(), newId);
     if (next === plJournal) {
       showToast('Wait for the current upload to finish, then choose again.');
@@ -6922,6 +7147,7 @@
       return;
     }
     syncInFlight = true;
+    plRenderSyncStatus();
     try {
       do {
         syncPending = false;
@@ -6931,6 +7157,7 @@
       } while (syncPending);
     } finally {
       syncInFlight = false;
+      plRenderSyncStatus();
     }
   }
 
@@ -7094,8 +7321,8 @@
         seedUncheckedDueNotifications();
 
         // Ensure local browser Web Push subscription is registered AND retire any old origin device id from push_registry.
-        // Only a subscription this owner enabled is registered for them.
-        const localSub = plPushSubIsMine() ? normalizePushSubEntry(getSavedPushSub()) : null;
+        // Only a subscription this owner enabled with active browser permission is registered for them.
+        const localSub = plPushSubIsMine() && getPushPermissionState() === 'granted' ? normalizePushSubEntry(getSavedPushSub()) : null;
         let nextPushRegistry = docs.push_registry;
         let retiredOldDeviceNow = false;
         if (localSub && localSub.endpoint) {
@@ -7261,6 +7488,7 @@
           plSyncLastError = '';
           syncedOk = true;
           syncAckGen = Math.max(syncAckGen, genAtStart);
+          plRefreshPlanningAfterSync();
           requestBackgroundRender();
         } else if (tx && tx.ticket) {
           plJournalFail(tx.ticket, 'network');
@@ -9217,6 +9445,7 @@
       document.querySelector('#pl-earlier [data-act="open-earlier-review"], #planning-head [data-act="open-date-picker"]')?.focus({ preventScroll: true });
       return;
     }
+    if (Array.isArray(rec.receipt) && plGuardReview(rec.receipt.map((x) => x && x.id).filter(Boolean))) return;
     const res = window.PlannerProposal.undo(rec.receipt, plModel());
     plFitCommit(res.changes);
     plFitClearReceipt();
@@ -10223,6 +10452,7 @@
   function plRestoreUndo() {
     const undo = state.lastBulkTriageUndo;
     if (!undo || !Array.isArray(undo.items)) return false;
+    if (plGuardReview(undo.items.map((x) => x && x.id).filter(Boolean))) return false;
     const nowTs = Date.now();
     let restored = 0;
     let skipped = 0;
@@ -10330,6 +10560,7 @@
 
   function plAfterMoves(items, toastMsg, focusId = '') {
     plStampUndo(items);
+    plRunRoutines('resume');
     saveLocalState();
     renderAll();
     for (const it of items) plRearmTimer(it);
@@ -10410,13 +10641,23 @@
     const neighbours = plNeighbourIds(item.id);
     plRecordUndo([item], item.completed ? 'Reopen' : 'Complete');
     if (!item.completed && (item.recur === 'daily' || item.recur === 'weekly')) {
-      const deltaMs = item.recur === 'weekly' ? 7 * 86400000 : 86400000;
-      const base = Math.max(Date.now(), Number(item.dueAt || item.matureAt || Date.now()));
-      item.dueAt = base + deltaMs;
-      if (item.matureAt) item.matureAt = base + deltaMs;
-      // The next round's date follows its new time, so Day, Week and Plan details agree on when it is.
-      const nextIso = epochToIsoLocal(item.dueAt);
-      if (item.planDate) item.planDate = nextIso;
+      const deltaDays = item.recur === 'weekly' ? 7 : 1;
+      const deltaMs = deltaDays * 86400000;
+      const hadTimedAlert = Boolean(item.hasAlarm || Number(item.dueAt || 0) > 0 || Number(item.matureAt || 0) > 0);
+      let nextIso;
+      if (hadTimedAlert) {
+        const base = Math.max(Date.now(), Number(item.dueAt || item.matureAt || Date.now()));
+        if (item.hasAlarm || Number(item.dueAt || 0) > 0) item.dueAt = base + deltaMs;
+        if (item.matureAt) item.matureAt = base + deltaMs;
+        nextIso = epochToIsoLocal(Number(item.dueAt || item.matureAt));
+      } else {
+        const curIso = itemIsoDate(item);
+        const baseIso = curIso && curIso >= todayIso() ? curIso : todayIso();
+        nextIso = shiftIsoDate(baseIso, deltaDays);
+        item.dueAt = 0;
+      }
+      // The next round's date follows its new time or day, so Day, Week and Plan details agree on when it is.
+      if (item.planDate || !hadTimedAlert) item.planDate = nextIso;
       item.horizon = horizonFromIso(nextIso);
       if (item.kind === 'parked') item.kind = 'task';
       setCompletedState(item, false);
@@ -10801,7 +11042,11 @@
     if (plGuardReview(items.map((x) => x.id))) return;
     const dest = r.dest === 'someday' ? '' : r.dest;
     plRecordUndo(items, `Move ${items.length} plan${items.length === 1 ? '' : 's'}`);
-    for (const it of items) plMoveItem(it, dest, r.slot === 'keep' ? '' : r.slot);
+    for (const it of items) {
+      const fromIso = itemIsoDate(it);
+      plMoveItem(it, dest, r.slot === 'keep' ? '' : r.slot);
+      if (dest) plRoutineDeferred(it, fromIso, dest);
+    }
     closeActiveSheet({ restoreFocus: false });
     state.planningMode = 'day';
     const where = dest ? plDayWord(dest) : 'Someday';
@@ -11002,6 +11247,13 @@
     for (const c of pv.changes) {
       const it = state.reminders.find((r) => r.id === c.id);
       if (it) plMoveItem(it, c.date === null ? null : c.date, c.slot || '');
+    }
+    if (pv.kind === 'routine-park' && pv.ruleKey && window.PlannerAutomation) {
+      const s = plRoutinesState();
+      if (s && typeof window.PlannerAutomation.clearDeferrals === 'function') {
+        plRoutinesSave(window.PlannerAutomation.clearDeferrals(s, pv.ruleKey, Date.now()));
+      }
+      state.rtSuggestions = (state.rtSuggestions || []).filter((x) => x.key !== pv.ruleKey);
     }
     closeActiveSheet({ restoreFocus: false });
     plAfterMoves(items, pv.done);
@@ -11290,6 +11542,7 @@
       return;
     }
     const after = ids[ids.indexOf(id) + 1] || ids[ids.indexOf(id) - 1] || '';
+    markNotificationsChecked((n) => n && n.taskId === id);
     let label;
     if (act === 'alarm-done') {
       // Holds, staff reports and delegated work complete only through Verify, never from a reminder.
@@ -11823,7 +12076,9 @@
         return;
       }
       plRecordUndo([item], 'Move');
+      const fromIso = itemIsoDate(item);
       plMoveItem(item, iso, target.slot);
+      plRoutineDeferred(item, fromIso, iso);
       state.selectedPlanDate = iso === todayIso() ? '' : iso;
       plAfterMoves([item], `Moved to ${plDayWord(iso)}, ${(PL_SLOT_NAMES[target.slot] || '').toLowerCase()}`, item.id);
     });
@@ -13143,9 +13398,19 @@
       deleted: 'deleted',
       suppressed: 'hidden until later',
       prepared: `prepared a suggestion (${n} plan${n === 1 ? '' : 's'})`,
-      deferred: `counted a deferral (${n} of 2)`
+      deferred: `counted a deferral (${n} of 2)`,
+      parked: 'parked the series'
     };
     return `${name}: ${words[e.action] || e.action}`;
+  }
+
+  function plRefreshPlanningAfterSync() {
+    plRunRoutines('resume');
+    if (state.plFit && window.PlannerProposal && Number.isFinite(state.plFit.allowance)) {
+      try {
+        state.plFit.preview = window.PlannerProposal.propose(plFitOptions(state.plFit.allowance, state.plFit));
+      } catch {}
+    }
   }
 
   // Evaluates enabled routines for this owner. Suggestions are shown in Planner only; fresh ones are announced once.
@@ -13192,7 +13457,9 @@
           <p class="rt-suggest-t">${esc(plRoutineSuggestionText(x))}</p>
           <div class="rt-suggest-acts">
             <button type="button" class="pl-btn primary sm" data-act="routine-review" data-key="${esc(x.key)}">${x.rule === 'fajr' ? 'Review draft' : 'Review'}</button>
+            <button type="button" class="pl-btn ghost sm" data-act="routine-dismiss" data-key="${esc(x.key)}" data-period="2h">Later (2h)</button>
             <button type="button" class="pl-btn ghost sm" data-act="routine-dismiss" data-key="${esc(x.key)}">Not today</button>
+            <button type="button" class="pl-btn ghost sm" data-act="routine-dismiss" data-key="${esc(x.key)}" data-period="7d">7 days</button>
           </div>
         </section>`
       )
@@ -13546,6 +13813,36 @@
           const card = document.getElementById('pl-fit');
           card?.scrollIntoView({ block: 'nearest', behavior: plReducedMotion() ? 'auto' : 'smooth' });
           card?.querySelector('[data-act="fit-apply"], [data-act="fit-cancel"]')?.focus({ preventScroll: true });
+        } else if (x.rule === 'park') {
+          const members = (x.ids || [])
+            .map((id2) => state.reminders.find((r) => r.id === id2 && !r.deleted && !r.completed && r.kind !== 'parked'))
+            .filter(Boolean);
+          if (!members.length) {
+            state.rtSuggestions = (state.rtSuggestions || []).filter((s2) => s2.key !== key);
+            renderPlanningView();
+            return true;
+          }
+          const changes = members.map((r) => ({
+            id: r.id,
+            title: r.title,
+            from: itemIsoDate(r) ? plShortDate(itemIsoDate(r)) : 'Active',
+            to: 'Someday',
+            date: '',
+            slot: ''
+          }));
+          state.plPreview = {
+            kind: 'routine-park',
+            ruleKey: x.key,
+            label: `Park ${changes.length}`,
+            done: `Parked ${changes.length} plan${changes.length === 1 ? '' : 's'} under Someday`,
+            changes
+          };
+          plOpenBulkPreview(
+            `Park ${changes.length === 1 ? `“${members[0].title}”` : `${changes.length} plans in this series`}?`,
+            'Moves this repeating series to Someday with no date. Nothing changes until you confirm.',
+            [],
+            `Park ${changes.length === 1 ? 'series' : `all ${changes.length}`}`
+          );
         } else if (x.ids[0]) {
           openTaskWorkbenchSheet(x.ids[0]);
         }
@@ -13555,9 +13852,19 @@
         const A = window.PlannerAutomation;
         const s = plRoutinesState();
         if (!A || !s) return true;
-        const end = new Date();
-        end.setHours(23, 59, 59, 999);
-        plRoutinesSave(A.suppress(s, key, end.getTime(), Date.now()));
+        const period = btn.getAttribute('data-period') || 'today';
+        const nowTs = Date.now();
+        let untilTs;
+        if (period === '2h') {
+          untilTs = nowTs + 2 * 3600000;
+        } else if (period === '7d') {
+          untilTs = nowTs + 7 * 86400000;
+        } else {
+          const end = new Date(nowTs);
+          end.setHours(23, 59, 59, 999);
+          untilTs = end.getTime();
+        }
+        plRoutinesSave(A.suppress(s, key, untilTs, nowTs));
         state.rtSuggestions = (state.rtSuggestions || []).filter((s2) => s2.key !== key);
         renderPlanningView();
         document.querySelector('#planning-head [data-act="open-date-picker"]')?.focus({ preventScroll: true });
@@ -16249,12 +16556,19 @@
           skipped += 1;
           continue;
         }
-        if (r.planDate !== tomorrow) ecMoveKeepTime(r, tomorrow);
+        const fromIso = itemIsoDate(r);
+        if (r.planDate !== tomorrow) {
+          ecMoveKeepTime(r, tomorrow);
+          plRoutineDeferred(r, fromIso, tomorrow);
+        }
         // Horizons follow the real clock: closing 19 Dec after midnight pins 20 Dec, which is already today.
         r.horizon = horizonFromIso(tomorrow);
         r.isFocusOutcome = true;
       } else if (c === 'week') {
-        ecMoveKeepTime(r, shiftIsoDate(today, 3));
+        const fromIso = itemIsoDate(r);
+        const targetWeek = shiftIsoDate(today, 3);
+        ecMoveKeepTime(r, targetWeek);
+        plRoutineDeferred(r, fromIso, targetWeek);
         r.horizon = horizonFromIso(r.planDate);
         r.isFocusOutcome = false;
       } else if (c === 'unpin') {
@@ -16266,7 +16580,10 @@
       applied.push(r);
       done[c] += 1;
     }
-    if (applied.length) plStampUndo(applied);
+    if (applied.length) {
+      plStampUndo(applied);
+      plRunRoutines('resume');
+    }
     for (const r of applied) if (r.dueAt) plRearmTimer(r);
 
     const rec = getDayRecord(today, true);
@@ -18400,6 +18717,7 @@
           return true;
         }
 
+        const prevPlanIso = itemIsoDate(item);
         const beforeSnap = {
           title: item.title,
           category: item.category,
@@ -18478,6 +18796,11 @@
 
         item.updatedAt = Date.now();
         recordRoutingCorrection(beforeSnap, item);
+        const nextPlanIso = itemIsoDate(item);
+        if (prevPlanIso && nextPlanIso && nextPlanIso > prevPlanIso) {
+          plRoutineDeferred(item, prevPlanIso, nextPlanIso);
+          plRunRoutines('resume');
+        }
         saveLocalState();
         closeActiveSheet();
         renderAll();
@@ -18829,8 +19152,10 @@
                 : hVal === 'week'
                   ? shiftIsoDate(baseIso, 3)
                   : '';
+          const fromIso = itemIsoDate(item);
           plRecordUndo([item], 'Move');
           plMoveItem(item, target, '');
+          if (target) plRoutineDeferred(item, fromIso, target);
           plAfterMoves([item], `Moved to ${target ? plDayWord(target) : 'Someday'}`, item.id);
           return;
         }
@@ -20091,13 +20416,16 @@
   const CMD_NAV_CACHE = 'theo-cmd-nav-handoff-v1';
   const CMD_PENDING_NAV_URL = './__theo_cmd_pending_nav.json';
 
+  let initialSyncComplete = false;
   function applyCommandNotificationNav(raw) {
     const data = raw && typeof raw.data === 'object' ? raw.data : raw;
     if (!data || typeof data !== 'object') return false;
     if (plOwnerBlocked || !isStoreKeyShape(CLOUD_KEY)) return false;
     const checkedTag = String(raw?.checkedTag || data.checkedTag || data.tag || data.id || '').trim();
+    const taskSig = String(data.taskId || '');
     // The worker both posts the route and stores it for a cold start: one tap opens once.
-    if (!plNavOnce(`${data.tab || ''}|${data.taskId || ''}|${checkedTag}|${data.openPrayer ? 1 : 0}|${data.openEveningClose ? 1 : 0}`)) return true;
+    if (taskSig && !plNavOnce(`task|${taskSig}`)) return true;
+    if (!taskSig && !plNavOnce(`${data.tab || ''}|${taskSig}|${checkedTag}|${data.openPrayer ? 1 : 0}|${data.openEveningClose ? 1 : 0}`)) return true;
     const shouldOpenEveningClose = Boolean(
       data.openEveningClose || checkedTag.startsWith('cmd-evening-')
     );
@@ -20121,17 +20449,31 @@
     } else if (checkedTag) {
       markNotificationsChecked((n) => n && (n.tag === checkedTag || n.id === checkedTag));
     }
+    let pendingRemoteTaskId = '';
     if (data.taskId && !shouldOpenEveningClose) {
-      // The exact plan opens, or the reason it cannot (done or not found) is shown above the task list.
+      // The exact plan opens, or if still awaiting initial sync, waits for the relay read before declaring missing.
       if (!document.getElementById('sheet-backdrop')?.hidden) closeActiveSheet({ restoreFocus: false });
-      plNavToTask(String(data.taskId));
+      const tid = String(data.taskId);
+      if (!initialSyncComplete && navigator.onLine !== false && hasPairedStoreKey() && !state.reminders.some((x) => x.id === tid)) {
+        pendingRemoteTaskId = tid;
+        state.activeTab = 'tasks';
+        renderAll();
+      } else {
+        plNavToTask(tid);
+      }
     } else {
       renderAll();
     }
     if (shouldOpenEveningClose) {
       openEveningCloseSheet();
     }
-    syncAll().catch(() => {});
+    syncAll()
+      .then(() => {
+        if (pendingRemoteTaskId) plNavToTask(pendingRemoteTaskId);
+      })
+      .catch(() => {
+        if (pendingRemoteTaskId) plNavToTask(pendingRemoteTaskId);
+      });
     return true;
   }
 
@@ -20272,26 +20614,55 @@
     }
 
     const launchAuthCode = consumePlannerAuthLaunchCode(false);
+    // If #migrate= brings an owner key onto an unpaired device, stash any unpaired live storage and restore that
+    // owner's vault BEFORE reading or merging, so unpaired data never leaks into the migrated account.
+    let preSwitchedForMigrate = false;
+    if (migRes && migRes.ok && migRes.payload && migRes.payload.kv) {
+      let existingPairKey = '';
+      try {
+        existingPairKey = localStorage.getItem(PAIR_STORE_KEY) || '';
+      } catch {}
+      const incomingMigKey = migRes.payload.kv[PAIR_STORE_KEY];
+      if (!isStoreKeyShape(existingPairKey) && typeof incomingMigKey === 'string' && isStoreKeyShape(incomingMigKey)) {
+        let keySaved = false;
+        try {
+          localStorage.setItem(PAIR_STORE_KEY, incomingMigKey);
+          keySaved = true;
+        } catch {}
+        if (!keySaved || !plEnsureLiveOwner(plOwnerTagFor(incomingMigKey)).ok) {
+          if (keySaved) {
+            try {
+              localStorage.removeItem(PAIR_STORE_KEY);
+            } catch {}
+          }
+          plBlockOwner();
+        } else {
+          CLOUD_KEY = incomingMigKey;
+          plResetOwnerMemory();
+          plOwnerBlocked = false;
+          preSwitchedForMigrate = true;
+        }
+      }
+    }
     // Live storage belongs to this sign-in before anything is read. If it cannot be made so safely, nothing
     // private is read, shown, saved or synced (the previous owner's data stays as it is).
-    if (plEnsureLiveOwner().ok) {
+    if (!plOwnerBlocked && (preSwitchedForMigrate || plEnsureLiveOwner().ok)) {
       loadLocalState();
       plJournalLoad();
       plActivityLoad();
-    } else {
+    } else if (!plOwnerBlocked) {
       plBlockOwner();
     }
     plNoteOpenDay();
-    if (migRes) {
+    if (migRes && !plOwnerBlocked) {
       const applyRes = migRes.ok ? applyPlannerHashMigration(migRes) : migRes;
       if (applyRes.ok) {
-        // The imported ledger and key arrive together: live storage now belongs to that sign-in.
-        try {
-          localStorage.setItem(LIVE_OWNER_KEY, plFitOwnerTag());
-        } catch {}
-        plJournalLoad();
-      }
-      if (!applyRes.ok) {
+        if (preSwitchedForMigrate && !applyRes.importedKeys?.includes(PAIR_STORE_KEY)) {
+          const meta = getPlannerMigrationMeta();
+          if (meta) savePlannerMigrationMeta({ ...meta, importedCount: Number(meta.importedCount || 0) + 1 });
+        }
+        if (plJournal) plJournalRecord();
+      } else {
         showToast(
           applyRes.reason === 'key-mismatch'
             ? 'Migration skipped: this device is already paired with another key.'
@@ -20381,13 +20752,21 @@
         location.reload();
         return;
       }
-      if (e.key === STORAGE_KEY || e.key === LEGACY_LEDGER_KEY || e.key === NOTIF_INBOX_KEY) {
-        loadLocalState();
+      if (
+        e.key === STORAGE_KEY ||
+        e.key === LEGACY_LEDGER_KEY ||
+        e.key === RECOVERY_KEY ||
+        e.key === ROUTINES_KEY ||
+        e.key === ACTIVITY_KEY ||
+        e.key === NOTIF_INBOX_KEY
+      ) {
+        plSyncTabFromStorage();
         requestBackgroundRender();
       }
     });
     window.addEventListener('focus', () => {
-      if (!isFormControlFocused()) loadLocalState();
+      if (!isFormControlFocused()) plSyncTabFromStorage();
+      plRefreshPlanningAfterSync();
       syncNotificationsWithSwCache().finally(() => {
         consumePendingCommandNav().finally(() => {
           seedUncheckedDueNotifications();
@@ -20404,9 +20783,9 @@
         return;
       }
       if (document.visibilityState === 'visible') {
-        if (!isFormControlFocused()) loadLocalState();
-        // Returning to the app recomputes opted-in routines (a prior "Not today" still holds).
-        plRunRoutines('resume');
+        if (!isFormControlFocused()) plSyncTabFromStorage();
+        // Returning to the app recomputes opted-in routines (a prior dismissal still holds).
+        plRefreshPlanningAfterSync();
         plRenderSyncStatus();
         syncNotificationsWithSwCache().finally(() => {
           consumePendingCommandNav().finally(() => {
@@ -20444,10 +20823,21 @@
       // The Capture shortcut lands in the text field, keeping any unsaved draft.
       setTimeout(() => document.getElementById('capture-input')?.focus({ preventScroll: true }), 0);
     }
+    let deferredColdNavTaskId = '';
     if (closeParam === '1') {
       openEveningCloseSheet();
     } else if (navTaskId && !sharedText) {
-      plNavToTask(navTaskId);
+      plNavOnce(`task|${navTaskId}`);
+      try {
+        if ('caches' in window) {
+          caches.open(CMD_NAV_CACHE).then((c) => c.delete(CMD_PENDING_NAV_URL)).catch(() => {});
+        }
+      } catch {}
+      if (navigator.onLine !== false && hasPairedStoreKey() && !state.reminders.some((x) => x.id === navTaskId)) {
+        deferredColdNavTaskId = navTaskId;
+      } else {
+        plNavToTask(navTaskId);
+      }
     }
 
     await syncNotificationsWithSwCache();
@@ -20470,6 +20860,10 @@
     checkLivePrayerNotificationsTick();
     checkLiveTaskNotificationsTick();
     await syncAll();
+    initialSyncComplete = true;
+    if (deferredColdNavTaskId) {
+      plNavToTask(deferredColdNavTaskId);
+    }
     seedUncheckedDueNotifications();
     setInterval(() => {
       checkLivePrayerNotificationsTick();
