@@ -1746,14 +1746,12 @@
         const summary = `${pendingDelAlerts.length} delegation updates ready`;
         showInlineNotice(summary, { itemId: pendingDelAlerts[0].taskId });
         showLocalSwNotification({
-          id: pendingDelAlerts[0].id,
-          alertKey: pendingDelAlerts[0].alertKey,
           title: summary,
           body: pendingDelAlerts.map((a) => a.inlineTitle).slice(0, 3).join(' · '),
           tag: 'cmd-del-group',
           tab: 'delegated',
           url: './?tab=delegated'
-        });
+        }, { skipInbox: true });
       }
     } else if (pendingDelAlerts.length) {
       for (const a of pendingDelAlerts) recordNotificationItem(a, { checked: false });
@@ -2927,6 +2925,7 @@
     const rawSaved = normalizePushSubEntry(getSavedPushSub());
     const localReady = Boolean(rawSaved && plPushSubIsMine(rawSaved.endpoint) && getPushPermissionState() === 'granted');
     const localSub = localReady ? rawSaved : null;
+    const localPlatform = getDevicePlatformClass(navigator.userAgent || '');
     const staleEndpoint = rawSaved && !localReady ? rawSaved.endpoint : '';
     if (localSub) {
       localSub.app = 'command';
@@ -4168,7 +4167,7 @@
 
   function showLocalSwNotification(payload, opts = {}) {
     try {
-      recordNotificationItem(payload, { checked: false });
+      if (!opts.skipInbox) recordNotificationItem(payload, { checked: false });
       // When Web Push is active on this device, OS banners arrive via the Service Worker push event.
       // Never fire a second local SW OS notification on top of Web Push unless explicitly forced.
       if (isThisDevicePushEnabled() && !opts.forceLocal) return;
@@ -4463,7 +4462,7 @@
           tag: 'cmd-routine-group',
           tab: routineAlerts[0].notif.tab || 'planning',
           url: routineAlerts[0].notif.url || './?tab=planning'
-        });
+        }, { skipInbox: true });
       }
     }
 
@@ -6650,9 +6649,9 @@
   }
 
   // Reloads state from localStorage after another same-origin tab updated storage, without recording stale in-memory
-  // state over RECOVERY_KEY or discarding an unsaved in-memory edit when storage is full.
+  // state over RECOVERY_KEY, discarding an unsaved in-memory edit when storage is full, or dropping an active in-flight PATCH ticket.
   function plSyncTabFromStorage() {
-    if (plOwnerBlocked || plStorageError) return;
+    if (plOwnerBlocked || plStorageError || (syncInFlight && plJournal?.active)) return;
     loadLocalState();
     plActivityLoad();
     plRoutines = null;
