@@ -77,6 +77,9 @@ async function worker() {
   }) });
   assert.equal(response.status, 303);
   assert.equal(response.headers.get('location'), base + '?tab=planning&capture=1#planner-share=' + encodeURIComponent(Object.values(share).join(' ')));
+  const malformedShare = await again('fetch', { request: { url: base + 'share-target', method: 'POST', async formData() { throw new TypeError('Malformed multipart body'); } } });
+  assert.equal(malformedShare.status, 303);
+  assert.equal(malformedShare.headers.get('location'), base + '?tab=planning&capture=1');
 
   // Sign-out delivery retirement: clear receipts, unread inbox and pending nav,
   // silence retired remote push endpoints across worker restarts without leaking
@@ -170,7 +173,36 @@ function recovery() {
   const deleted = R.incoming(mine, { deletedIds: [local.id] }, now);
   assert.equal(R.status(deleted), 'needs-review');
   assert.ok(!R.current(deleted).reminders.some(x => x.id === local.id));
+  assert.equal(R.status(R.resolve(deleted, deleted.review[0].key, 'local', now)), 'needs-review', 'local choice invalid when remote deleted');
   assert.ok(!R.begin(R.resolve(deleted, deleted.review[0].key, 'local', now), now).ledger);
+  const acceptDel = R.resolve(deleted, deleted.review[0].key, 'remote', now + 1);
+  assert.equal(R.status(acceptDel), 'synced');
+  const copied = R.resolve(deleted, deleted.review[0].key, 'copy', now + 2, 'copied-lathe');
+  assert.equal(R.status(copied), 'saved-here');
+  const copiedTx = R.begin(copied, now + 3);
+  assert.equal(copiedTx.ledger.reminders.find(x => x.id === 'copied-lathe')?.kind, 'parked');
+  assert.equal(R.status(R.ack(copiedTx.journal, copiedTx.ticket, now + 4)), 'synced');
+
+  // Team roster remote-deleted copy resolution + local-deleted conflict resolution
+  const member = { id: 'tm-1', name: 'Karim', role: 'Ops', updatedAt: now };
+  const rosterBase = R.open(null, { ...owner, base: { ...ledger, teamRoster: [member] } });
+  const rosterEdit = R.record(rosterBase, { ...ledger, teamRoster: [{ ...member, role: 'Lead Ops', updatedAt: now + 5 }] }, now + 5);
+  const rosterDel = R.incoming(rosterEdit, { ...ledger, teamRoster: [], deletedIds: ['tm-1'] }, now + 6);
+  assert.equal(R.status(rosterDel), 'needs-review');
+  const rosterCopy = R.resolve(rosterDel, rosterDel.review[0].key, 'copy', now + 7, 'tm-1-copy');
+  assert.equal(R.current(rosterCopy).teamRoster.find(m => m.id === 'tm-1-copy')?.role, 'Lead Ops');
+
+  const localDel = R.record(initial, { reminders: ledger.reminders.filter(x => x.id !== local.id), deletedIds: [local.id] }, now + 10);
+  const remoteEditOnLocalDel = R.incoming(localDel, { reminders: [{ ...local, title: 'Remote kept lathe', updatedAt: now + 11 }] }, now + 12);
+  assert.equal(R.status(remoteEditOnLocalDel), 'needs-review');
+  assert.equal(remoteEditOnLocalDel.review[0].reason, 'local-deleted');
+  const keepDeletedTx = R.begin(R.resolve(remoteEditOnLocalDel, remoteEditOnLocalDel.review[0].key, 'local', now + 13), now + 14);
+  assert.ok(keepDeletedTx.ledger.deletedIds.includes(local.id));
+  assert.equal(R.status(R.ack(keepDeletedTx.journal, keepDeletedTx.ticket, now + 15)), 'synced');
+  const keepRemoteOnLocalDel = R.resolve(remoteEditOnLocalDel, remoteEditOnLocalDel.review[0].key, 'remote', now + 13);
+  assert.equal(R.status(keepRemoteOnLocalDel), 'synced');
+  assert.equal(R.current(keepRemoteOnLocalDel).reminders.find(x => x.id === local.id)?.title, 'Remote kept lathe');
+
   assert.deepEqual(ledger, R.current(initial));
 }
 

@@ -337,19 +337,35 @@ ui.signout = async t => {
 
 ui.permission = async t => {
   await online(t);
-  const stale = { endpoint: 'https://push.invalid/sub', keys: { auth: 'fake', p256dh: 'fake' } };
-  await t.ev(`localStorage.setItem('theo_command_push_v1', ${J(J(stale))})`);
+  const ecdh = crypto.createECDH('prime256v1');
+  ecdh.generateKeys();
+  const stale = {
+    endpoint: 'https://push.invalid/revoked-local-sub',
+    keys: {
+      p256dh: ecdh.getPublicKey().toString('base64url'),
+      auth: crypto.randomBytes(16).toString('base64url')
+    }
+  };
+  await t.ev(`localStorage.setItem('theo_command_push_v1', ${J(J(stale))});
+    localStorage.setItem('theo_cmd_push_owner_v1', JSON.stringify({ tag: ${J(crypto.createHash('sha256').update('planner-fit-owner:' + A).digest('hex').slice(0, 16))}, endpoint: ${J(stale.endpoint)} }))`);
   const pref = await t.ev(`JSON.stringify(JSON.parse(localStorage.${STORE}).notifPrefs)`);
+  const callsBefore = t.relay.calls.length;
   await t.ev(`fixture.permission = 'denied'; fixture.offset = 120000; fixture.resume()`);
+  await until(() => t.relay.calls.slice(callsBefore).some(c => c.op === 'get_control'), 'resume triggered sync check');
+  await sleep(250);
   await t.click('#btn-push-toggle');
   await t.wait(`/blocked|denied/i.test(fixture.text('#notif-device-status'))`, 'revoked permission on resume');
   assert.doesNotMatch(await t.ev(`fixture.text('#notif-device-status')`), /receives Planner alerts|refresh this device/i);
   assert.equal(await t.ev('fixture.asks'), 0);
   assert.deepEqual(await t.ev('fixture.notices'), []);
   const alarm = (await t.rows()).find(r => r.id === 'fixed');
+  const futureAlarm = (await t.rows()).find(r => r.id === 'future-alarm');
   assert.ok(alarm.hasAlarm && alarm.dueAt === now + 60000);
+  assert.ok(futureAlarm.hasAlarm && futureAlarm.dueAt === now + 600000);
   assert.equal(await t.ev(`JSON.stringify(JSON.parse(localStorage.${STORE}).notifPrefs)`), pref);
-  assert.ok(!t.relay.calls.some(c => /schedule_timer|send_push/.test(c.op)));
+  const sinceDeny = t.relay.calls.slice(callsBefore);
+  assert.ok(!sinceDeny.some(c => c.op === 'push_delay' || c.patch?.push_registry?.items?.some(i => i.endpoint === stale.endpoint)),
+    'revoked browser permission must not upload push_registry or arm push_delay');
 };
 
 async function alarm(t, count) {
@@ -464,6 +480,121 @@ ui.routines = async t => {
   assert.equal(await t.ev('fixture.asks'), 0);
 };
 
+ui['park-flow'] = async t => {
+  await online(t);
+  // Configure a once-completed weekly recurring task with dueAt > 0 on today so deferring moves it forward twice.
+  await t.click('[data-act="open-workbench"][data-id="private-a"]');
+  await t.ev(`(() => { const el = fixture.find('#wb-recur'); el.value = 'weekly'; el.dispatchEvent(new Event('change', { bubbles: true })); })()`);
+  await t.click('[data-wb-submit="save"]');
+  await t.wait(`fixture.rows().find(r => r.id === 'private-a')?.recur === 'weekly'`, 'weekly recurrence saved');
+  await t.click('[data-act="routines"]');
+  await t.click('[data-act="routine-test"][data-rule="park"]');
+  await t.wait(`!fixture.find('[data-act="routine-enable"][data-rule="park"]')?.disabled`, 'park routine tested');
+  await t.click('[data-act="routine-enable"][data-rule="park"]');
+  await t.wait(`!!fixture.find('[data-act="routine-pause"][data-rule="park"]')`, 'park routine enabled');
+  await t.click('#sheet-close-btn');
+  await t.wait(`!fixture.find('#sheet-backdrop')`, 'closed routines sheet');
+
+  // 1st explicit deferral: Move today -> tomorrow (2026-12-20)
+  await t.click('[data-act="open-move"][data-id="private-a"]');
+  await t.click('[data-act="move-pick-date"][data-move-date="2026-12-20"]');
+  await t.click('#pl-move-apply');
+  await t.wait(`fixture.rows().find(r => r.id === 'private-a')?.planDate === '2026-12-20'`, 'first deferral applied');
+  assert.ok(!await t.ev(`!!fixture.find('.rt-suggest[data-rule="park"]')`), 'no park prompt after 1 deferral');
+
+  // 2nd explicit deferral from Tasks view: Move 2026-12-20 -> 2026-12-22
+  await t.click('#cmd-bottom-dock [data-tab="tasks"]');
+  await t.click('[data-act="open-move"][data-id="private-a"]');
+  await t.click('[data-act="move-pick-date"][data-move-date="2026-12-22"]');
+  await t.click('#pl-move-apply');
+  await t.wait(`fixture.rows().find(r => r.id === 'private-a')?.planDate === '2026-12-22'`, 'second deferral applied');
+  await t.click('#cmd-bottom-dock [data-tab="planning"]');
+  await t.wait(`!!fixture.find('.rt-suggest[data-rule="park"]')`, 'park routine prompted after 2nd deferral');
+  await t.click('.rt-suggest[data-rule="park"] [data-act="routine-review"]');
+  await t.wait(`!!fixture.find('[data-act="apply-bulk-preview"]') && /Someday/i.test(fixture.text('#sheet-backdrop'))`, 'Review opened park confirmation');
+  await t.click('[data-act="apply-bulk-preview"]');
+  await t.wait(`fixture.rows().find(r => r.id === 'private-a')?.kind === 'parked' && !fixture.find('.rt-suggest[data-rule="park"]')`, 'series parked and prompt cleared');
+  assert.deepEqual(await t.ev(`JSON.parse(localStorage.getItem('theo_cmd_routines_v1')).deferrals`), [], 'deferral counter reset after parking');
+};
+
+ui.multitab = async t => {
+  await online(t);
+  await synced(t);
+  const tab2 = await t.openTab('?tab=planning');
+  try {
+    await offline(t);
+    await tab2.network(true);
+    await t.click('[data-act="open-workbench"][data-id="private-a"]');
+    await t.input('Tab1 offline lathe', '#wb-title');
+    await t.click('[data-wb-submit="save"]');
+    await t.wait(`fixture.rows().some(r => r.id === 'private-a' && r.title === 'Tab1 offline lathe')`, 'Tab 1 saved offline edit');
+
+    const peer = t.relay.rows.find(r => r.id === 'private-a');
+    Object.assign(peer, { title: 'Remote conflicting lathe', updatedAt: now + 60000 });
+    t.relay.accounts.get(A).updatedAt = peer.updatedAt;
+
+    await tab2.network(false);
+    await reconnect(t);
+    await checkStatus(t, /needs review/i, 'Tab 1 detected conflict');
+
+    // Focus/resume Tab 2 after storage events fired and verify Tab 2 preserves needs-review without overwriting RECOVERY_KEY.
+    await tab2.ev('window.dispatchEvent(new Event("focus")); document.dispatchEvent(new Event("visibilitychange")); true');
+    await sleep(400);
+    const journalAfterTab2 = await t.ev(`JSON.parse(localStorage.getItem('theo_cmd_recovery_v1'))`);
+    assert.equal(journalAfterTab2.review.length, 1, 'Tab 2 must not wipe needs-review conflict from RECOVERY_KEY');
+    const tab2SyncState = await tab2.ev('document.querySelector("#btn-sync-now")?.dataset.syncState');
+    assert.equal(tab2SyncState, 'needs-review', 'Tab 2 reflects needs-review status');
+  } finally {
+    await tab2.close();
+  }
+};
+
+ui['cold-notif'] = async t => {
+  // Add a task ONLY on the remote relay, absent from local storage before cold boot, plus SW pending_nav entry.
+  t.relay.rows.push(task('remote-only', 'Remote push task'));
+  await t.ev(`caches.open('${nav}').then(c => c.put('./__theo_cmd_pending_nav.json', new Response(JSON.stringify({ tab: 'tasks', taskId: 'remote-only', ts: Date.now() }))))`);
+  await t.go('?tab=tasks&taskId=remote-only');
+  await until(() => t.relay.calls.some(c => c.op === 'get_control'), 'cold start synced with relay');
+  await t.wait(`!!fixture.find('#wb-title') && document.querySelector('#wb-task-id')?.value === 'remote-only'`, 'opened remote-only task after initial sync');
+  await sleep(300);
+  assert.ok(await t.ev(`!!fixture.find('#wb-title') && !fixture.find('#tk-nav-notice')`), 'sheet stayed open with no false missing-plan banner');
+};
+
+ui['migrate-isolation'] = async t => {
+  // Start unpaired with private unpaired work AND a pre-existing stashed vault for Owner B.
+  const ownerBTag = crypto.createHash('sha256').update('planner-fit-owner:' + B).digest('hex').slice(0, 16);
+  const unpairedLedger = { ...ledger, reminders: [task('unpaired-secret', 'Unpaired secret kiln')] };
+  const vaultBLedger = { reminders: [task('vault-b-task', 'Vault B pending')], deletedIds: [], teamRoster: [], dailyScores: {}, updatedAt: now - 1000 };
+  const vaultBJournal = { v: 1, owner: ownerBTag, deviceId: 'dev_testb1', seq: 1, attempt: 0, opId: JSON.stringify([ownerBTag, 'dev_testb1', 1]), active: null, base: { reminders: [], deletedIds: [], teamRoster: [], dailyScores: {}, updatedAt: 0 }, pending: vaultBLedger, sent: null, review: [], error: null, syncedAt: null };
+  await t.ev(`(() => {
+    localStorage.removeItem('${KEY}');
+    localStorage.setItem('theo_cmd_live_owner_v1', 'unpaired');
+    localStorage.setItem('${STORE}', ${J(J(unpairedLedger))});
+    localStorage.setItem('theo_cmd_capture_draft_v1', 'Unpaired secret draft');
+    localStorage.setItem('theo_cmd_vault_v1:${ownerBTag}', JSON.stringify({
+      v: 1, owner: '${ownerBTag}', savedAt: ${now},
+      items: { '${STORE}': ${J(J(vaultBLedger))}, 'theo_cmd_recovery_v1': ${J(J(vaultBJournal))} }
+    }));
+  })()`);
+  const migPayload = {
+    v: 1, app: 'planner', oldPushDeviceId: '', ts: now,
+    kv: {
+      [KEY]: B,
+      [STORE]: { reminders: [task('migrated-b', 'Migrated B task')], deletedIds: [], teamRoster: [], dailyScores: {}, updatedAt: now }
+    }
+  };
+  const encoded = Buffer.from(J(migPayload), 'utf8').toString('base64url');
+  await t.go('#migrate=' + encoded);
+  await until(() => t.relay.calls.some(c => c.key === B && c.op === 'get_control'), 'Owner B synced after migration');
+  await synced(t);
+  const bTitles = (await t.rows()).map(r => r.title);
+  assert.ok(bTitles.includes('Migrated B task') && bTitles.includes('Vault B pending'), 'migrated and existing vault B tasks both preserved');
+  assert.doesNotMatch(await t.ev(`[${body}, ${draft}, JSON.stringify(fixture.rows())].join(' ')`), /Unpaired secret/i, 'unpaired data leaked into Owner B');
+  assert.doesNotMatch(J(t.relay.calls.filter(c => c.key === B)), /Unpaired secret|unpaired-secret/i, 'unpaired data uploaded to Owner B relay');
+  const stashedUnpaired = await t.ev(`localStorage.getItem('theo_cmd_vault_v1:unpaired') || ''`);
+  assert.match(stashedUnpaired, /Unpaired secret kiln/, 'unpaired live data preserved in unpaired vault');
+};
+
 // Record from navigation start, not from DOMContentLoaded. A second animation
 // frame allows a paint of the populated Today view or the trusted edit.
 function trace() {
@@ -529,9 +660,13 @@ async function main() {
   report.app = APP_ROOT;
   report.revision = execFileSync('git', ['rev-parse','HEAD'], { cwd: APP_ROOT, encoding: 'utf8', windowsHide: true }).trim();
   report.dirty = !!execFileSync('git', ['status','--porcelain','--','js','css','sw.js','manifest.json','index.html'], { cwd: APP_ROOT, windowsHide: true }).length;
-  const alarmFixture = enabled => ({ permission: 'granted', initial: { ...ledger,
+  const alarmFixture = (enabled, includeFuture = false) => ({ permission: 'granted', initial: { ...ledger,
     notifPrefs: { enabled: true, tasks: enabled, prayers: false, score: false, chime: false, updatedAt: now - 5000 },
-    reminders: [...ledger.reminders, task('fixed', 'Check alarm', { hasAlarm: true, dueAt: now + 60000 })]
+    reminders: [
+      ...ledger.reminders,
+      task('fixed', 'Check alarm', { hasAlarm: true, dueAt: now + 60000 }),
+      ...(includeFuture ? [task('future-alarm', 'Future check alarm', { hasAlarm: true, dueAt: now + 600000 })] : [])
+    ]
   } });
   const options = {
     upgrade: { prior: true },
@@ -539,7 +674,7 @@ async function main() {
     signout: { audit: true },
     insets: { standalone: true },
     standalone: { standalone: true },
-    permission: alarmFixture(true), delivery: alarmFixture(true), muted: alarmFixture(false)
+    permission: alarmFixture(true, true), delivery: alarmFixture(true), muted: alarmFixture(false)
   };
   let harness;
   try {
