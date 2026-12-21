@@ -548,9 +548,9 @@ ui.multitab = async t => {
     Object.assign(peer, { title: 'Remote conflicting lathe', updatedAt: now + 60000 });
     t.relay.accounts.get(A).updatedAt = peer.updatedAt;
 
-    await tab2.network(false);
     await reconnect(t);
     await checkStatus(t, /needs review/i, 'Tab 1 detected conflict');
+    await tab2.network(false);
 
     // Focus/resume Tab 2 after storage events fired and verify Tab 2 preserves needs-review without overwriting RECOVERY_KEY.
     await tab2.ev('window.dispatchEvent(new Event("focus")); document.dispatchEvent(new Event("visibilitychange")); true');
