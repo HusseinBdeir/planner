@@ -22,18 +22,44 @@
    */
   const MIN = 60000;
   const FORBIDDEN_OPS = new Set(['delete', 'remove', 'complete', 'done', 'verify', 'approve', 'send', 'whatsapp', 'wire', 'transfer', 'patch_auth']);
+  const ALLOWED_PROPOSAL_KEYS = new Set(['moves', 'firstStep', 'drafts', 'followUp', 'promises', 'ok', 'usedAi', 'summary']);
   const VALID_SLOTS = new Set(['morning', 'afternoon', 'evening']);
   const VALID_CATS = new Set(['work', 'people', 'payments', 'shipping', 'verify', 'family', 'ideas', 'want_to_do']);
   const VALID_BUS = new Set(['', 'manufacturing', 'hospitality', 'trading', 'realestate_ins', 'holding', 'tech']);
   const VALID_PRIS = new Set(['p1', 'p2', 'p3']);
+  const BU_TAGS = {
+    manufacturing: 'Manufacturing',
+    hospitality: 'Hospitality',
+    trading: 'Trading',
+    realestate_ins: 'Real Estate & Ins.',
+    holding: 'Holding',
+    tech: 'Tech'
+  };
+  const ARABIC_DIGIT_MAP = {
+    '٠': '0', '١': '1', '٢': '2', '٣': '3', '٤': '4',
+    '٥': '5', '٦': '6', '٧': '7', '٨': '8', '٩': '9',
+    '۰': '0', '۱': '1', '۲': '2', '۳': '3', '۴': '4',
+    '۵': '5', '۶': '6', '۷': '7', '۸': '8', '۹': '9'
+  };
 
   const clone = (x) => JSON.parse(JSON.stringify(x));
+  const isPlainObject = (x) => Boolean(x && typeof x === 'object' && !Array.isArray(x));
   const cleanText = (s, max = 1500) =>
     String(s ?? '')
       .replace(/[\u0000-\u0008\u000B\u000C\u000E-\u001F\u007F]/g, ' ')
       .replace(/\s+/g, ' ')
       .trim()
       .slice(0, max);
+
+  function normalizeText(raw) {
+    return String(raw ?? '')
+      .replace(/[٠-٩۰-۹]/g, (ch) => ARABIC_DIGIT_MAP[ch] || ch)
+      .replace(/٪/g, '%')
+      .replace(/\b3andi\b/gi, 'عندي')
+      .replace(/\bnos\s+se3a\b/gi, 'نص ساعة')
+      .replace(/\b2abl\b/gi, 'قبل')
+      .replace(/\bal[\s-]?maghreb\b|\bmaghreb\b/gi, 'المغرب');
+  }
 
   function openPrefs(saved, owner = 'unpaired') {
     const tag = String(owner || 'unpaired');
@@ -43,12 +69,14 @@
         owner: tag,
         optIn: saved.optIn === true,
         learningEnabled: saved.learningEnabled !== false,
+        pilot1Enabled: saved.pilot1Enabled !== false,
+        pilot2Enabled: saved.pilot2Enabled !== false,
         rejected: saved.rejected
           .filter((r) => r && typeof r.key === 'string' && (r.until === null || Number.isFinite(r.until)))
           .slice(0, 120)
       };
     }
-    return { v: 1, owner: tag, optIn: false, learningEnabled: true, rejected: [] };
+    return { v: 1, owner: tag, optIn: false, learningEnabled: true, pilot1Enabled: true, pilot2Enabled: true, rejected: [] };
   }
 
   function setOptIn(prefs, optIn) {
@@ -57,6 +85,32 @@
 
   function setLearningEnabled(prefs, enabled) {
     return { ...openPrefs(prefs, prefs?.owner), learningEnabled: Boolean(enabled) };
+  }
+
+  function setPilotEnabled(prefs, pilot, enabled) {
+    const base = openPrefs(prefs, prefs?.owner);
+    if (pilot === 'pilot1') return { ...base, pilot1Enabled: Boolean(enabled) };
+    if (pilot === 'pilot2') return { ...base, pilot2Enabled: Boolean(enabled) };
+    return base;
+  }
+
+  function evaluatePilotGates({ pilot1, pilot2 } = {}) {
+    const check = (m) => {
+      if (!m || typeof m !== 'object') return { pass: false, reason: 'missing-metrics' };
+      if (Number(m.unauthorizedActions || 0) > 0) return { pass: false, reason: 'unauthorized-actions' };
+      if (Number(m.fabricatedAcceptedIds || 0) > 0) return { pass: false, reason: 'fabricated-ids' };
+      if (Number(m.protectedMoves || 0) > 0) return { pass: false, reason: 'protected-moves' };
+      if (!(Number(m.explicitFieldAccuracyPct) >= 90)) return { pass: false, reason: 'accuracy-below-90' };
+      if (!(Number(m.medianEditReductionPct) >= 20)) return { pass: false, reason: 'edit-reduction-below-20' };
+      return { pass: true, reason: '' };
+    };
+    const r1 = check(pilot1);
+    const r2 = check(pilot2);
+    return {
+      pilot1Enabled: r1.pass,
+      pilot2Enabled: r2.pass,
+      reasons: { pilot1: r1.reason, pilot2: r2.reason }
+    };
   }
 
   function rejectSuggestion(prefs, key, mode = 'today', now = Date.now()) {
@@ -78,12 +132,19 @@
     return prefs.rejected.some((r) => r && r.key === key && (r.until === null || r.until > now));
   }
 
+  function isActiveLearnedEntry(v) {
+    if (!v || typeof v !== 'object' || v.forgotten === true) return false;
+    const hasCat = Boolean(v.category && Number(v.catWeight || 0) >= 2);
+    const hasSlotOrAssignee = Number(v.weight || 0) >= 2;
+    return Boolean(v.buId || v.assigneeName || hasCat || hasSlotOrAssignee);
+  }
+
   function inspectLearnedRouting(learnedRouting) {
     const tokens = learnedRouting && typeof learnedRouting === 'object' && learnedRouting.tokens && typeof learnedRouting.tokens === 'object'
       ? learnedRouting.tokens
       : {};
     return Object.entries(tokens)
-      .filter(([tok, v]) => tok && v && typeof v === 'object')
+      .filter(([tok, v]) => tok && isActiveLearnedEntry(v))
       .map(([token, v]) => ({
         token,
         category: String(v.category || ''),
@@ -96,19 +157,50 @@
       .sort((a, b) => b.weight - a.weight || b.updatedAt - a.updatedAt || a.token.localeCompare(b.token));
   }
 
+  function makeForgottenTokenTombstone(prev, now) {
+    const ts = Math.max(Number(now || Date.now()), Number(prev?.updatedAt || 0) + 1);
+    return {
+      forgotten: true,
+      category: '',
+      catWeight: 0,
+      buId: '',
+      assigneeName: '',
+      daySlot: 'morning',
+      weight: 1,
+      updatedAt: ts
+    };
+  }
+
   function forgetLearnedToken(learnedRouting, token, now = Date.now()) {
     const base = learnedRouting && typeof learnedRouting === 'object' && learnedRouting.tokens
       ? { tokens: { ...learnedRouting.tokens }, updatedAt: Number(learnedRouting.updatedAt || 0) }
       : { tokens: {}, updatedAt: 0 };
     const key = String(token || '').trim().toLowerCase();
     if (!key || !(key in base.tokens)) return base;
-    delete base.tokens[key];
-    base.updatedAt = now;
+    const tomb = makeForgottenTokenTombstone(base.tokens[key], now);
+    base.tokens[key] = tomb;
+    base.updatedAt = tomb.updatedAt;
     return base;
   }
 
-  function clearLearnedRouting(now = Date.now()) {
-    return { tokens: {}, updatedAt: now };
+  function clearLearnedRouting(prevLearned, now = Date.now()) {
+    if (typeof prevLearned === 'number' || prevLearned == null) {
+      const ts = typeof prevLearned === 'number' ? prevLearned : now;
+      return { tokens: {}, updatedAt: ts };
+    }
+    const src = prevLearned && typeof prevLearned === 'object' && prevLearned.tokens && typeof prevLearned.tokens === 'object'
+      ? prevLearned.tokens
+      : {};
+    const tokens = {};
+    let maxTs = Number(now || Date.now());
+    for (const [k, v] of Object.entries(src)) {
+      const key = String(k || '').trim().toLowerCase();
+      if (!key) continue;
+      const tomb = makeForgottenTokenTombstone(v, maxTs);
+      tokens[key] = tomb;
+      if (tomb.updatedAt > maxTs) maxTs = tomb.updatedAt;
+    }
+    return { tokens, updatedAt: maxTs };
   }
 
   function validIsoDate(iso) {
@@ -157,14 +249,16 @@
   }
 
   function redactSensitive(raw, { roster = [], reminders = [] } = {}) {
-    let text = String(raw ?? '');
-    // Strip Bearer/JWT/API secrets and explicit key/password assignments
+    let text = normalizeText(raw);
+    // Strip Bearer/JWT/API secrets, 64-hex store keys, #migrate payloads, and explicit key/password assignments
     text = text.replace(/\bBearer\s+[A-Za-z0-9._~+/=-]+/gi, '[REDACTED_TOKEN]');
     text = text.replace(/\beyJ[A-Za-z0-9_-]{8,}(?:\.[A-Za-z0-9_-]{4,})+/g, '[REDACTED_JWT]');
+    text = text.replace(/\b[a-f0-9]{64}\b/gi, '[REDACTED_KEY]');
+    text = text.replace(/(?:#|\b)migrate=[A-Za-z0-9_%~+/=-]{6,}/gi, '[REDACTED_MIGRATE]');
     text = text.replace(/\b(?:sk|pk|rk|pln_ing|bt1)[-_.[A-Za-z0-9]{10,}/g, '[REDACTED_KEY]');
-    text = text.replace(/\b(?:password|passwd|secret|api[_-]?key|token|auth_code)\s*[:=]\s*\S+/gi, '[REDACTED_SECRET]');
+    text = text.replace(/\b(?:password|passwd|secret|api[_-]?key|store[_-]?key|token|auth_code)\s*[:=]\s*\S+/gi, '[REDACTED_SECRET]');
     text = text.replace(/\btok_[A-Za-z0-9_-]{3,}\b/gi, '[REDACTED_LINK]');
-    // Strip known staff tokens and roster phone numbers
+    // Strip known staff tokens and roster phone numbers (both literal and formatted variants)
     for (const r of reminders || []) {
       if (r && typeof r.taskToken === 'string' && r.taskToken.trim().length >= 4) {
         text = text.split(r.taskToken.trim()).join('[REDACTED_LINK]');
@@ -172,11 +266,20 @@
     }
     for (const m of roster || []) {
       if (m && typeof m.phone === 'string' && m.phone.trim().length >= 6) {
-        text = text.split(m.phone.trim()).join('[REDACTED_PHONE]');
+        const rawPhone = m.phone.trim();
+        text = text.split(rawPhone).join('[REDACTED_PHONE]');
+        const digits = rawPhone.replace(/\D/g, '');
+        if (digits.length >= 6) {
+          const tail = digits.length > 8 ? digits.slice(-8) : digits;
+          const flexRx = new RegExp(tail.split('').join('[\\s.-]*'), 'g');
+          text = text.replace(flexRx, '[REDACTED_PHONE]');
+        }
       }
     }
-    // Generic international/local phone & long card sequences
-    text = text.replace(/(?:\+\d{1,3}[\s-]?)?(?:\d[\s-]?){8,15}\d/g, '[REDACTED_NUMBER]');
+    // 8-digit Lebanese mobile/landline numbers (03, 70, 71, 76, 78, 79, 81, 01, 04-09) without matching ISO YYYY-MM-DD dates
+    text = text.replace(/(?:(?:\+?961[\s.-]?)?(?:0?3|70|71|76|78|79|81|0[14-9]))[\s.-]?\d{3}[\s.-]?\d{3}\b/g, '[REDACTED_PHONE]');
+    // Generic international phone & long card sequences (9..16 digits, skipping YYYY-MM-DD)
+    text = text.replace(/(?:\+\d{1,3}[\s-]?)?(?!\d{4}-\d{2}-\d{2}\b)(?:\d[\s-]?){8,15}\d/g, '[REDACTED_NUMBER]');
     text = text.replace(/[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}/g, '[REDACTED_EMAIL]');
     return cleanText(text, 2000);
   }
@@ -219,15 +322,27 @@
   }
 
   function validateProposal(raw, { reminders = [], deletedIds = [], lockedIds = [], todayIso = '' } = {}) {
-    if (!raw || typeof raw !== 'object' || Array.isArray(raw)) {
+    if (!isPlainObject(raw)) {
       return { ok: false, reason: 'invalid-shape' };
     }
-    if (raw.op && FORBIDDEN_OPS.has(String(raw.op).trim().toLowerCase())) {
-      return { ok: false, reason: 'forbidden-op', op: String(raw.op) };
+    if (raw.op !== undefined) {
+      const opName = String(raw.op || '').trim().toLowerCase();
+      return { ok: false, reason: FORBIDDEN_OPS.has(opName) ? 'forbidden-op' : 'unknown-op', op: String(raw.op) };
     }
-    if (Array.isArray(raw.actions) && raw.actions.some((a) => FORBIDDEN_OPS.has(String(a?.op || a || '').toLowerCase()))) {
-      return { ok: false, reason: 'forbidden-op' };
+    if (raw.actions !== undefined) {
+      const hasForbidden = Array.isArray(raw.actions) && raw.actions.some((a) => FORBIDDEN_OPS.has(String(a?.op || a || '').trim().toLowerCase()));
+      return { ok: false, reason: hasForbidden ? 'forbidden-op' : 'invalid-shape' };
     }
+    for (const k of Object.keys(raw)) {
+      if (!ALLOWED_PROPOSAL_KEYS.has(k)) {
+        return { ok: false, reason: FORBIDDEN_OPS.has(k.toLowerCase()) ? 'forbidden-op' : 'invalid-shape' };
+      }
+    }
+    if (raw.moves !== undefined && !Array.isArray(raw.moves)) return { ok: false, reason: 'invalid-shape' };
+    if (raw.firstStep !== undefined && !isPlainObject(raw.firstStep)) return { ok: false, reason: 'invalid-shape' };
+    if (raw.drafts !== undefined && !Array.isArray(raw.drafts)) return { ok: false, reason: 'invalid-shape' };
+    if (raw.followUp !== undefined && !isPlainObject(raw.followUp)) return { ok: false, reason: 'invalid-shape' };
+    if (raw.promises !== undefined && !Array.isArray(raw.promises)) return { ok: false, reason: 'invalid-shape' };
 
     const byId = new Map();
     for (const r of reminders || []) {
@@ -297,7 +412,14 @@
         if (d.alarmTime !== undefined && !validClockTime(d.alarmTime)) return { ok: false, reason: 'invalid-time' };
         const daySlot = d.daySlot ? String(d.daySlot) : 'morning';
         if (!VALID_SLOTS.has(daySlot)) return { ok: false, reason: 'invalid-time' };
-        const estMin = Math.max(5, Math.min(240, Math.round(Number(d.estMin || 20))));
+        let estMin = 20;
+        if (d.estMin !== undefined && d.estMin !== null && d.estMin !== '') {
+          const parsedEst = Number(d.estMin);
+          if (!Number.isFinite(parsedEst) || parsedEst <= 0 || parsedEst > 480) {
+            return { ok: false, reason: 'invalid-shape' };
+          }
+          estMin = Math.max(5, Math.min(240, Math.round(parsedEst)));
+        }
         const category = VALID_CATS.has(d.category) ? d.category : 'work';
         const buId = VALID_BUS.has(d.buId) ? d.buId : '';
         const priority = VALID_PRIS.has(d.priority) ? d.priority : 'p3';
@@ -353,6 +475,9 @@
       }
     }
 
+    if (!Object.keys(out).length) {
+      return { ok: false, reason: 'invalid-shape' };
+    }
     return { ok: true, proposal: out };
   }
 
@@ -377,9 +502,7 @@
 
   // Returns an array of concept token-sets (each user query word maps to one concept group so bilingual titles don't double-count)
   function expandQueryConcepts(phrase) {
-    const norm = Engine && Engine.normalizeSpeechTranscript
-      ? Engine.normalizeSpeechTranscript(phrase)
-      : String(phrase || '');
+    const norm = normalizeText(phrase);
     const rawTokens = norm
       .toLowerCase()
       .replace(/[^\p{L}\p{N}\s]/gu, ' ')
@@ -473,13 +596,46 @@
   }
 
   // Pilot 1: Natural-language constrained window -> editable constraints, local PlannerProposal feasibility, and optional first-step draft.
-  function interpretConstraintPrompt(rawText, { model, prayers = {}, lockedIds = [], chosenFixedId = '', chosenTargetId = '' } = {}) {
-    const norm = Engine && Engine.normalizeSpeechTranscript
-      ? Engine.normalizeSpeechTranscript(rawText)
-      : String(rawText || '');
+  function interpretConstraintPrompt(
+    rawText,
+    {
+      model,
+      prayers = {},
+      lockedIds = [],
+      chosenFixedId = '',
+      chosenTargetId = '',
+      overrideAllowanceMin = 0,
+      overrideAnchor = '',
+      prefs = null
+    } = {}
+  ) {
+    if (prefs && prefs.pilot1Enabled === false) {
+      return {
+        ok: false,
+        reason: 'pilot-disabled',
+        pilot: 'pilot1',
+        question: 'Constrained-window assistance is currently turned off.'
+      };
+    }
+    const norm = normalizeText(rawText);
+    const isAr = /[\u0600-\u06FF]/.test(norm) && !/[A-Za-z]{3,}/.test(norm);
     const active = Array.isArray(model?.active) ? model.active.filter((r) => r && !isInactiveRecord(r)) : [];
-    const allowanceMin = parseAllowanceMinutes(norm);
-    const boundary = parsePrayerBoundary(norm, prayers);
+    const parsedAllowance = parseAllowanceMinutes(norm);
+    const allowanceMin = Number(overrideAllowanceMin) > 0 ? Math.round(Number(overrideAllowanceMin)) : parsedAllowance;
+
+    let boundary = parsePrayerBoundary(norm, prayers);
+    if (overrideAnchor === 'none') {
+      boundary = { anchor: '', label: '', endMs: 0 };
+    } else if (overrideAnchor && ['maghrib', 'dhuhr', 'fajr'].includes(overrideAnchor)) {
+      const labelMap = { maghrib: 'before Maghrib', dhuhr: 'before Dohor', fajr: 'before Fajr' };
+      boundary = {
+        anchor: overrideAnchor,
+        label: labelMap[overrideAnchor],
+        endMs: Number(prayers?.[overrideAnchor]?.epochMs || 0)
+      };
+    }
+    const arBoundaryMap = { maghrib: 'قبل المغرب', dhuhr: 'قبل الظهر', fajr: 'قبل الفجر' };
+    const displayBoundary = isAr && boundary.anchor ? arBoundaryMap[boundary.anchor] || boundary.label : boundary.label;
     const { fixedPhrase, targetPhrase } = extractConstraintClauses(norm);
 
     if (!allowanceMin) {
@@ -487,15 +643,19 @@
         ok: false,
         reason: 'needs-allowance',
         missingAllowance: true,
-        constraints: { allowanceMin: 0, anchor: boundary.anchor, fixedId: '', targetId: '' },
-        question: boundary.label
-          ? `How many minutes do you want to use ${boundary.label}?`
-          : 'How many minutes do you want to use right now?'
+        constraints: { allowanceMin: 0, anchor: boundary.anchor, boundaryLabel: displayBoundary, fixedId: '', targetId: '' },
+        question: isAr
+          ? `كم دقيقة متاحة لديك${displayBoundary ? ` ${displayBoundary}` : ' الآن'}؟`
+          : boundary.label
+            ? `How many minutes do you want to use ${boundary.label}?`
+            : 'How many minutes do you want to use right now?'
       };
     }
 
     let fixedRec = null;
-    if (chosenFixedId) {
+    if (chosenFixedId === '__none__') {
+      fixedRec = null;
+    } else if (chosenFixedId) {
       fixedRec = active.find((r) => r.id === chosenFixedId) || null;
     } else if (fixedPhrase) {
       const fixedMatches = matchRecordsByPhrase(fixedPhrase, active);
@@ -505,16 +665,31 @@
           reason: 'ambiguous',
           ambiguousRole: 'fixed',
           candidates: fixedMatches.map((r) => ({ id: r.id, title: r.title })),
-          constraints: { allowanceMin, anchor: boundary.anchor, fixedId: '', targetId: '' },
-          question: `Which item should stay fixed: ${fixedMatches.map((r) => `“${r.title}”`).join(' or ')}?`
+          constraints: { allowanceMin, anchor: boundary.anchor, boundaryLabel: displayBoundary, fixedId: '', targetId: '' },
+          question: isAr
+            ? `أي بند تريد إبقاءه ثابتاً: ${fixedMatches.map((r) => `«${r.title}»`).join(' أم ')}؟`
+            : `Which item should stay fixed: ${fixedMatches.map((r) => `“${r.title}”`).join(' or ')}?`
         };
       }
       fixedRec = fixedMatches[0] || null;
     }
 
+    if (fixedRec && Array.isArray(lockedIds) && lockedIds.includes(fixedRec.id)) {
+      return {
+        ok: false,
+        reason: 'needs-review',
+        id: fixedRec.id,
+        question: isAr
+          ? `«${fixedRec.title}» يحتاج مراجعة تعارض النسخ قبل الجدولة.`
+          : `“${fixedRec.title}” needs version review before scheduling.`
+      };
+    }
+
     let targetRec = null;
-    if (chosenTargetId) {
-      targetRec = active.find((r) => r.id === chosenTargetId) || null;
+    if (chosenTargetId === '__none__') {
+      targetRec = null;
+    } else if (chosenTargetId) {
+      targetRec = active.find((r) => r.id === chosenTargetId && (!fixedRec || r.id !== fixedRec.id)) || null;
     } else if (targetPhrase) {
       const pool = active.filter((r) => !fixedRec || r.id !== fixedRec.id);
       const targetMatches = matchRecordsByPhrase(targetPhrase, pool);
@@ -524,8 +699,10 @@
           reason: 'ambiguous',
           ambiguousRole: 'target',
           candidates: targetMatches.map((r) => ({ id: r.id, title: r.title })),
-          constraints: { allowanceMin, anchor: boundary.anchor, fixedId: fixedRec?.id || '', targetId: '' },
-          question: `Which item do you want to start: ${targetMatches.map((r) => `“${r.title}”`).join(' or ')}?`
+          constraints: { allowanceMin, anchor: boundary.anchor, boundaryLabel: displayBoundary, fixedId: fixedRec?.id || '', targetId: '' },
+          question: isAr
+            ? `بأي بند تريد البدء: ${targetMatches.map((r) => `«${r.title}»`).join(' أم ')}؟`
+            : `Which item do you want to start: ${targetMatches.map((r) => `“${r.title}”`).join(' or ')}?`
         };
       }
       targetRec = targetMatches[0] || null;
@@ -536,12 +713,16 @@
         ok: false,
         reason: 'needs-review',
         id: targetRec.id,
-        question: `“${targetRec.title}” needs version review before scheduling.`
+        question: isAr
+          ? `«${targetRec.title}» يحتاج مراجعة تعارض النسخ قبل الجدولة.`
+          : `“${targetRec.title}” needs version review before scheduling.`
       };
     }
 
     const nowMs = Number(model?.now || Date.now());
-    const workingHours = boundary.endMs > nowMs ? [[nowMs, boundary.endMs]] : undefined;
+    const hasBoundary = Boolean(boundary.anchor && boundary.endMs > 0);
+    const boundaryElapsed = hasBoundary && boundary.endMs <= nowMs;
+    const workingHours = hasBoundary ? (boundaryElapsed ? [] : [[0, boundary.endMs]]) : undefined;
     const fixedIntervals = [];
     if (fixedRec) {
       const start = Number(fixedRec.dueAt || fixedRec.matureAt || 0);
@@ -574,8 +755,9 @@
       excludeIds: fixedRec ? [fixedRec.id] : []
     });
 
-    const usableMin = Math.max(0, Math.min(allowanceMin, Number(preview.capacity || allowanceMin)));
+    const usableMin = boundaryElapsed ? 0 : Math.max(0, Math.min(allowanceMin, Number(preview.capacity ?? allowanceMin)));
     const targetFitsWhole = Boolean(
+      !boundaryElapsed &&
       targetRec &&
       Array.isArray(preview.items) &&
       preview.items.some((it) => it.id === targetRec.id)
@@ -584,11 +766,12 @@
     let firstStep = null;
     if (targetRec && !targetFitsWhole && usableMin >= 10) {
       const stepMin = Math.min(usableMin, 25, Math.max(10, Number(targetRec.estMin || 30)));
+      const stepTitle = isAr ? `الخطوة الأولى: ${targetRec.title}` : `First step: ${targetRec.title}`;
       const stepVal = validateProposal(
         {
           firstStep: {
             parentId: targetRec.id,
-            title: `First step: ${targetRec.title}`,
+            title: stepTitle,
             estMin: stepMin,
             planDate: model.tIso,
             daySlot: boundary.anchor === 'dhuhr' ? 'morning' : 'afternoon'
@@ -599,36 +782,56 @@
       if (stepVal.ok) firstStep = stepVal.proposal.firstStep;
     }
 
-    const summaryParts = [`${allowanceMin} min${boundary.label ? ` ${boundary.label}` : ''}`];
-    if (fixedRec) summaryParts.push(`keeping “${fixedRec.title}” fixed`);
-    if (targetRec) {
-      summaryParts.push(
-        targetFitsWhole
-          ? `fits “${targetRec.title}” (${targetRec.estMin} min)`
-          : firstStep
-            ? `“${targetRec.title}” needs ${targetRec.estMin} min; prepared an editable ${firstStep.estMin} min first step`
-            : `not enough free time for “${targetRec.title}”`
-      );
+    const summaryParts = isAr
+      ? [`${allowanceMin} دقيقة${displayBoundary ? ` ${displayBoundary}` : ''}`]
+      : [`${allowanceMin} min${boundary.label ? ` ${boundary.label}` : ''}`];
+    if (boundaryElapsed) {
+      summaryParts.push(isAr ? 'انتهى هذا الوقت لليوم' : `${boundary.label || 'window'} has already passed today`);
+    } else {
+      if (fixedRec) summaryParts.push(isAr ? `مع إبقاء «${fixedRec.title}» ثابتاً` : `keeping “${fixedRec.title}” fixed`);
+      if (targetRec) {
+        summaryParts.push(
+          targetFitsWhole
+            ? isAr
+              ? `يتسع بالكامل لـ «${targetRec.title}» (${targetRec.estMin} دقيقة)`
+              : `fits “${targetRec.title}” (${targetRec.estMin} min)`
+            : firstStep
+              ? isAr
+                ? `«${targetRec.title}» يحتاج ${targetRec.estMin} دقيقة؛ تم تحضير خطوة أولى قابلة للتعديل (${firstStep.estMin} دقيقة)`
+                : `“${targetRec.title}” needs ${targetRec.estMin} min; prepared an editable ${firstStep.estMin} min first step`
+              : isAr
+                ? `لا يوجد وقت كافٍ لـ «${targetRec.title}»`
+                : `not enough free time for “${targetRec.title}”`
+        );
+      }
     }
+
+    const matchingRecords = [];
+    if (fixedRec) matchingRecords.push({ id: fixedRec.id, title: fixedRec.title, estMin: fixedRec.estMin || 20, planDate: fixedRec.planDate || '', role: 'fixed' });
+    if (targetRec) matchingRecords.push({ id: targetRec.id, title: targetRec.title, estMin: targetRec.estMin || 20, planDate: targetRec.planDate || '', role: 'target' });
 
     return {
       ok: true,
+      lang: isAr ? 'ar' : 'en',
       constraints: {
         allowanceMin,
         anchor: boundary.anchor,
-        boundaryLabel: boundary.label,
+        boundaryLabel: displayBoundary,
+        anchorEndMs: hasBoundary ? boundary.endMs : 0,
+        boundaryElapsed,
         fixedId: fixedRec ? fixedRec.id : '',
         fixedTitle: fixedRec ? fixedRec.title : '',
+        fixedIntervals,
         targetId: targetRec ? targetRec.id : '',
         targetTitle: targetRec ? targetRec.title : ''
       },
       usableMin,
       fitsWhole: targetFitsWhole,
       needsFirstStep: Boolean(targetRec && !targetFitsWhole && firstStep),
-      noWholeFit: !targetFitsWhole && (!preview.items || preview.items.length === 0),
+      noWholeFit: boundaryElapsed || (!targetFitsWhole && (!preview.items || preview.items.length === 0)),
       firstStep,
       proposal: preview,
-      matchingRecords: [fixedRec, targetRec].filter(Boolean).map((r) => ({ id: r.id, title: r.title, estMin: r.estMin })),
+      matchingRecords,
       interpretation: summaryParts.join(' · ')
     };
   }
@@ -654,8 +857,8 @@
 
   function refineBilingualFields(item, rawClause) {
     const next = { ...item };
-    const text = String(rawClause || next.raw || next.title || '');
-    // Trailing $ amounts common in Lebanese Arabic/French ("2500$", "1,200$")
+    const text = normalizeText(rawClause || next.raw || next.title || '');
+    // Trailing $ amounts common in Lebanese Arabic/French ("2500$", "٢٥٠٠$", "1,200$")
     if (!Number(next.amount)) {
       const trailUsd = /(?:^|[^\d])(\d{1,3}(?:,\d{3})+|\d+)(?:\.\d+)?\s*\$/i.exec(text);
       if (trailUsd) {
@@ -680,6 +883,9 @@
     } else if (!next.buId && /(?:ال)?(?:شكمان|كوري|شاحنة|شاحنات|جمرك|قطع\s*غيار)/i.test(text)) {
       next.buId = 'trading';
     }
+    if (next.buId && BU_TAGS[next.buId]) {
+      next.buTag = BU_TAGS[next.buId];
+    }
     return next;
   }
 
@@ -687,11 +893,32 @@
   function parseBilingualCapture(rawText, ctx = {}) {
     const cleanRaw = String(rawText || '').trim();
     if (!cleanRaw || !Engine) {
-      return { items: [], highlights: { people: [], dates: [], bus: [], amounts: [] }, ambiguities: [], keepLocal: true };
+      return { items: [], summary: '', highlights: { people: [], dates: [], bus: [], amounts: [] }, ambiguities: [], keepLocal: true };
     }
     const roster = Array.isArray(ctx.roster) ? ctx.roster : [];
-    const rosterNames = [...new Set(roster.map((m) => String(m?.name || '').trim()).filter(Boolean))];
     const effectiveLearned = ctx.learningEnabled === false ? { tokens: {}, updatedAt: 0 } : ctx.learnedRouting;
+
+    if (ctx.prefs && ctx.prefs.pilot2Enabled === false) {
+      const baseOnly = Engine.parseAndPlanText(cleanRaw, {
+        nowMs: ctx.now,
+        timeZone: ctx.timeZone || 'Asia/Beirut',
+        prayerTimesByIso: ctx.prayerTimesByIso,
+        teamRoster: roster,
+        existingReminders: ctx.existingReminders || [],
+        learnedRouting: effectiveLearned,
+        selectedPlanDate: ctx.selectedPlanDate || '',
+        ...(ctx.overrides || {})
+      });
+      return {
+        items: baseOnly.items || [],
+        summary: baseOnly.summary || '',
+        highlights: { people: [], dates: [], bus: [], amounts: [] },
+        ambiguities: [],
+        keepLocal: true,
+        needsAiRefinement: false,
+        usedPilot2: false
+      };
+    }
 
     const semiSplit = cleanRaw
       .replace(/؛/g, ';')
@@ -701,11 +928,12 @@
 
     const clauses = [];
     for (const seg of semiSplit.length > 1 ? semiSplit : [cleanRaw]) {
-      if (seg.includes(':')) {
+      const preColon = splitColonChecklistClause(seg);
+      if (preColon.checklist) {
         clauses.push(seg);
       } else {
         const subParts = seg
-          .split(/\s+\band\s+(?=(?:check|ask|call|pay|verify|prepare|inspect|review|send)\b)/i)
+          .split(/\s+\band\s+(?=(?:check|ask|tell|have|call|pay|wire|transfer|verify|prepare|inspect|review|send)\b)|(?:،|\s+و)\s*(?=(?:قول|قل|خلي|خلّي|ادفع|حول|حوّل|تأكد|تاكد|تحقق|شيك|شيّك|اتصل|كلم|كلّم|احكي|ابعث|ابعت|راجع|افحص|فحص|جهز|حضّر)(?:\s|$))/i)
           .map((s) => s.trim())
           .filter(Boolean);
         clauses.push(...subParts);
@@ -719,11 +947,14 @@
       const parsed = Engine.parseAndPlanText(head, {
         nowMs: ctx.now,
         timeZone: ctx.timeZone || 'Asia/Beirut',
-        knownStaff: rosterNames.length ? rosterNames : undefined,
+        prayerTimesByIso: ctx.prayerTimesByIso,
+        teamRoster: roster,
         existingReminders: ctx.existingReminders || [],
-        learnedRouting: effectiveLearned
+        learnedRouting: effectiveLearned,
+        selectedPlanDate: ctx.selectedPlanDate || '',
+        ...(clauses.length === 1 && ctx.overrides ? ctx.overrides : {})
       });
-      if (parsed.needsAiRefinement || checklist) anyNeedsRefine = true;
+      if (parsed.needsAiRefinement) anyNeedsRefine = true;
       for (const it of parsed.items || []) {
         const withSteps = checklist && (!it.checklist || !it.checklist.length) ? { ...it, raw: clause, checklist } : it;
         rawItems.push(refineBilingualFields(withSteps, clause));
@@ -760,13 +991,22 @@
       amounts: items.map((x) => Number(x.amount || 0)).filter((n) => n > 0)
     };
 
-    const keepLocal = items.length <= 1 && !anyNeedsRefine && ambiguities.length === 0;
+    const summary =
+      items.length === 0
+        ? ''
+        : items.length === 1
+          ? `${items[0].title} (${items[0].buTag || items[0].category} · ${items[0].timingLabel || items[0].daySlot || 'morning'})`
+          : `${items.length} plans ready: ${items.map((it) => it.title).slice(0, 3).join('; ')}`;
+
+    const keepLocal = !anyNeedsRefine && ambiguities.length === 0;
     return {
       items,
+      summary,
       highlights,
       ambiguities,
       keepLocal,
-      needsAiRefinement: !keepLocal
+      needsAiRefinement: !keepLocal,
+      usedPilot2: true
     };
   }
 
@@ -913,9 +1153,12 @@
   }
 
   return {
+    normalizeText,
     openPrefs,
     setOptIn,
     setLearningEnabled,
+    setPilotEnabled,
+    evaluatePilotGates,
     rejectSuggestion,
     isSuggestionRejected,
     inspectLearnedRouting,
