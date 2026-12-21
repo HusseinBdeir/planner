@@ -58,6 +58,15 @@ async function main() {
       assert.ok(added, 'first step created');
       assert.equal(parent.estMin, 60, 'parent commitment not split silently');
       assert.equal(parent.planDate, '2026-12-19', 'parent commitment left untouched');
+
+      // Whole-fit target handoff (con-04): Review in Today proposal must propose rem_kiln_note (15m), not rem_cabana_quote (20m)
+      await t.click('[data-act="ai-assist"]');
+      await t.input('I have 20 minutes before Maghrib. Keep the call fixed and fit the kiln note.', '#ai-window-prompt');
+      await t.click('[data-act="ai-run-window"]');
+      await t.wait(`!!fixture.find('[data-act="ai-apply-whole"]')`, 'whole-fit handoff button rendered');
+      await t.click('[data-act="ai-apply-whole"]');
+      await t.wait(`!!fixture.find('#pl-fit') && /Draft kiln maintenance note/.test(fixture.text('#pl-fit'))`, 'Today proposal selected the user target rem_kiln_note');
+      assert.doesNotMatch(await t.ev(`fixture.text('#pl-fit')`), /Review cabana quote/, 'untargeted exact-fit item did not displace chosen target');
     }, { initial: twoCallInitial });
     console.log('[PASS] Wave 7 UI: constrained window, collision picker & editable first step');
 
@@ -77,6 +86,14 @@ async function main() {
       assert.match(draftVal, /Reconcile December bank SOA/);
       assert.doesNotMatch(draftVal, /Send truck customs manifest|Cleared port gate 2/, 'unselected staff data excluded');
       assert.match(await t.ev(`fixture.text('#ai-followup-result')`), /Missing evidence/i, 'missing update flagged');
+      await t.click('[data-act="ai-followup-lang"]');
+      await t.wait(`/متابعة/.test(fixture.find('#ai-followup-text')?.value || '')`, 'language toggle regenerated follow-up draft in Arabic');
+      await t.ev(`(() => {
+        const cb = fixture.find('[data-ai-fu-id="rem_del_ali_missing"]');
+        cb.checked = false;
+        cb.dispatchEvent(new Event('change', { bubbles: true }));
+      })()`);
+      await t.wait(`!fixture.find('#ai-followup-result')`, 'changing selection invalidated stale follow-up draft');
       await t.click('#sheet-close-btn');
       await t.wait(`!fixture.find('#sheet-backdrop')`, 'closed follow-up sheet');
 
@@ -103,6 +120,7 @@ async function main() {
       assert.match(await t.ev(`fixture.text('#sheet-backdrop')`), /Off by default.*Excluded:.*credentials/is, 'data sharing boundary preview visible');
       await t.click('[data-act="ai-forget-token"][data-token="clinker"]');
       await t.wait(`!fixture.find('[data-act="ai-forget-token"][data-token="clinker"]')`, 'learned token forgotten');
+      await sleep(350);
       await t.click('[data-act="ai-toggle-learning"]');
       await t.wait(`/Learn from my edits:\\s*Off/i.test(fixture.text('[data-act="ai-toggle-learning"]'))`, 'learning disabled');
       await t.input('I have half an hour before Maghrib. Keep the call fixed and help me start the report.', '#ai-window-prompt');
@@ -112,6 +130,14 @@ async function main() {
       await t.wait(`/Suggestion hidden per your preference/i.test(fixture.text('#ai-window-result'))`, 'permanent suggestion rejection persisted in UI');
       await t.click('#sheet-close-btn');
       await t.wait(`!fixture.find('#sheet-backdrop')`, 'closed assistant sheet');
+
+      // Reload after syncAll() and verify forgotten token is NEVER resurrected from journal or relay
+      await t.restart();
+      await t.click('[data-act="ai-assist"]');
+      await t.wait(`!!fixture.find('#ai-window-prompt')`, 'reopened assistant sheet after restart');
+      assert.equal(await t.ev(`!!fixture.find('[data-act="ai-forget-token"][data-token="clinker"]')`), false, 'forgotten token stayed forgotten after sync and restart');
+      await t.click('#sheet-close-btn');
+      await t.wait(`!fixture.find('#sheet-backdrop')`, 'closed assistant sheet after restart check');
 
       // Offline multi-part bilingual capture preserves draft and splits locally
       await t.network(true);
