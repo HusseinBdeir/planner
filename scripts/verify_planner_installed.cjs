@@ -251,7 +251,7 @@ ui.conflict = async t => {
   assert.equal(t.relay.rows.find(r => r.id === peer.id).title, 'Remote lathe');
   await t.click('[data-wb-submit="save"]');
   await t.wait(`/Updated local lathe/.test(${body}) && /Remote lathe/.test(${body})`, 'in-flight edit kept as local version in comparison');
-  await t.click('[data-act="sheet-close"]');
+  await t.click('#sheet-close-btn');
   await t.wait(`!fixture.find('#sheet-backdrop')`, 'closed comparison sheet');
   assert.ok(await t.ev(`!!fixture.find('[data-row-id="private-a"].is-review') && !fixture.find('[data-act="toggle-done"][data-id="private-a"]') && !fixture.find('[data-act="open-move"][data-id="private-a"]')`), 'conflicted row locks direct mutations');
   await t.click('[data-row-id="private-a"] [data-act="recovery-open"]');
