@@ -14833,7 +14833,8 @@
     if (!el && o.act && o.dataId) {
       el =
         document.querySelector(`[data-act="${CSS.escape(o.act)}"][data-id="${CSS.escape(o.dataId)}"]`) ||
-        document.querySelector(`[data-act="open-workbench"][data-id="${CSS.escape(o.dataId)}"]`);
+        document.querySelector(`[data-act="open-workbench"][data-id="${CSS.escape(o.dataId)}"]`) ||
+        document.querySelector(`[data-act="recovery-open"][data-id="${CSS.escape(o.dataId)}"]`);
     }
     if (!el && o.act) el = document.querySelector(`[data-act="${CSS.escape(o.act)}"]`);
     if (!el) el = document.querySelector('#planning-head [data-act="open-date-picker"]');
@@ -14870,6 +14871,10 @@
     state.newPlanForm = null;
     document.getElementById('sheet-dialog')?.classList.remove('is-composer-sheet');
     if (backdrop) backdrop.hidden = true;
+    if (pendingBackgroundRender && !isFormControlFocused()) {
+      pendingBackgroundRender = false;
+      renderAll();
+    }
   }
 
   function syncNewPlanDomFieldsToState() {
