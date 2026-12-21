@@ -52,3 +52,11 @@ Check sync status before changing devices. Retry a failed sync and review compet
 Run `node scripts/verify_planner_installed.cjs` for the isolated offline, upgrade, recovery and performance checks.
 
 Recovery is scoped to a sign-in on this device. Signing out separates that work and retires local alerts. Enable alerts again after signing back in. A rotated trust key cannot prove the same identity with this relay. Earlier pending changes remain stored separately and are not silently imported. A paired device syncs with the relay. The workstation bridge is only used without a relay sign-in.
+
+## Language assistance and personalization
+
+Use Assistant on Today or Plan tools to describe a constrained window in English or Arabic, such as keeping a call fixed before Maghrib while starting a larger report. The local proposal engine checks feasibility, asks when two plans match, and prepares an editable first step without splitting commitments silently.
+
+In Delegation, open Roster and register to draft a follow-up from selected assignments only or inspect unresolved promises with direct links to each source and visibly flagged missing updates. Inspect and forget learned routing tokens, pause learning from edits, or hide a suggestion for today or permanently. External AI breakdown starts off, previews the redacted fields before opt-in, validates proposals against known active IDs, and falls back to local controls offline or on error.
+
+Run `node scripts/verify_planner_ai.cjs` for the 60 paired evaluation cases and `node scripts/verify_planner_ai_ui.cjs` for the isolated browser flows.
