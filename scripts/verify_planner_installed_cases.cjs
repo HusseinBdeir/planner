@@ -1,8 +1,8 @@
 'use strict';
 
-// Wave 6 acceptance examples fixed against the last accepted 45.7.0 install.
+// Wave 6/7 acceptance examples fixed against the last accepted 45.8.0 install.
 // No values here are derived from the candidate, its queue or its rule engine.
-const previous = '82080089f4475cc2b827c045396f90e3cb94273d';
+const previous = 'e5db62303ffcbbcd24da6b27c17e4df78fcfea93';
 const now = Date.parse('2026-12-19T10:00:00+02:00');
 const today = '2026-12-19';
 const task = (id, title, extra = {}) => ({
