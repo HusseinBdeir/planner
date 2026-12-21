@@ -18773,6 +18773,10 @@
         renderLiveAdvisorDrawer();
         return;
       }
+      if (e.target.closest('[data-act="ai-from-capture"]')) {
+        plHandleAct('ai-from-capture', e.target.closest('[data-act="ai-from-capture"]'));
+        return;
+      }
       if (e.target.closest('[data-retry-decompose]')) {
         if (!state.aiDecomposeBusy) triggerDraftDecomposition();
         return;
@@ -19622,7 +19626,7 @@
         // Actions chosen in a phone menu sheet or the Verify sheet close it first so a second tap cannot repeat them.
         const plSheetKind = actBtn.closest('#sheet-dialog')?.getAttribute('data-sheet-kind') || '';
         if (plSheetKind === 'menu' || plSheetKind === 'verify') {
-          if (['open-move', 'open-workbench', 'open-verify', 'dl-share', 'dl-nudge', 'delete', 'whatsapp', 'person-digest', 'sc-reset-ask'].includes(act)) closeActiveSheet({ restoreFocus: false, keepOpener: true });
+          if (['open-move', 'open-workbench', 'open-verify', 'dl-share', 'dl-nudge', 'delete', 'whatsapp', 'person-digest', 'sc-reset-ask', 'ai-assist', 'ai-followup-sheet', 'ai-promises-sheet'].includes(act)) closeActiveSheet({ restoreFocus: false, keepOpener: true });
           else if (!['sheet-cancel', 'verify-complete'].includes(act)) closeActiveSheet();
         }
         if (plHandleAct(act, actBtn)) return;
