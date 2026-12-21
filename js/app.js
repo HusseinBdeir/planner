@@ -6400,29 +6400,30 @@
   }
 
   // Delivery receipts belong to the sign-in that received them. Retiring also tells the worker to refuse this
-  // device's remote pushes until a new subscription is explicitly enabled; without a controller a non-private
-  // marker records that for the worker's next start.
+  // device's remote pushes until a new subscription is explicitly enabled, and persists a non-private marker
+  // synchronously in NAV_CACHE so teardown or a prior worker version cannot lose the retirement state.
   async function plResetDelivery(retire) {
-    const posted = plPostToWorker(retire ? { type: 'planner-reset-delivery', retire: true } : { type: 'planner-reset-delivery' });
     try {
-      if (!('caches' in window)) return;
-      const cache = await caches.open(CMD_NAV_CACHE);
-      await cache.delete(DELIVERY_RECEIPTS_URL);
-      if (retire && !posted) {
-        await cache.put(DELIVERY_RETIRED_URL, new Response('true', { headers: { 'Content-Type': 'application/json' } }));
+      if ('caches' in window) {
+        const cache = await caches.open(CMD_NAV_CACHE);
+        await cache.delete(DELIVERY_RECEIPTS_URL);
+        if (retire) {
+          await cache.put(DELIVERY_RETIRED_URL, new Response('true', { headers: { 'Content-Type': 'application/json' } }));
+        }
       }
     } catch {}
+    plPostToWorker(retire ? { type: 'planner-reset-delivery', retire: true } : { type: 'planner-reset-delivery' });
   }
 
   // After an explicit, new and valid subscription only: the worker may deliver again.
   async function plEnableDelivery() {
-    const posted = plPostToWorker({ type: 'planner-enable-delivery' });
-    if (posted) return;
     try {
-      if (!('caches' in window)) return;
-      const cache = await caches.open(CMD_NAV_CACHE);
-      await cache.delete(DELIVERY_RETIRED_URL);
+      if ('caches' in window) {
+        const cache = await caches.open(CMD_NAV_CACHE);
+        await cache.delete(DELIVERY_RETIRED_URL);
+      }
     } catch {}
+    plPostToWorker({ type: 'planner-enable-delivery' });
   }
 
   // The device stops showing alerts for an owner who signed out: the worker is told at once, the push
