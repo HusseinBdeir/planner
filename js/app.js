@@ -2472,31 +2472,50 @@
       };
     }
 
+    const aiPrefs = typeof plAiPrefs === 'function' ? plAiPrefs() : null;
     const effectiveLearned =
-      typeof plAiPrefs === 'function' && plAiPrefs().learningEnabled === false
+      aiPrefs && aiPrefs.learningEnabled === false
         ? { tokens: {}, updatedAt: 0 }
         : state.learnedRouting;
 
-    if (
-      window.PlannerAssistant?.parseBilingualCapture &&
-      (/[;؛]/.test(cleanText) || (cleanText.includes(':') && !/^\d{1,2}:\d{2}$/.test(cleanText)))
-    ) {
+    const applyMultiEdits = (list) => {
+      if (
+        !Array.isArray(list) ||
+        list.length <= 1 ||
+        state.draft.multiEditsForText !== cleanText ||
+        !state.draft.multiEdits
+      ) {
+        return list;
+      }
+      return list.map((it, idx) => {
+        const patch = state.draft.multiEdits[idx];
+        return patch ? { ...it, ...patch } : it;
+      });
+    };
+
+    if (window.PlannerAssistant?.parseBilingualCapture && (!aiPrefs || aiPrefs.pilot2Enabled !== false)) {
       const bi = window.PlannerAssistant.parseBilingualCapture(cleanText, {
         now: Date.now(),
         timeZone: state.prayerConfig?.timeZone || 'Asia/Beirut',
+        prayerTimesByIso: buildAppPrayerTimesMap(8),
         roster: state.teamRoster,
         existingReminders: state.reminders,
         learnedRouting: effectiveLearned,
-        learningEnabled: typeof plAiPrefs !== 'function' || plAiPrefs().learningEnabled !== false
+        learningEnabled: !aiPrefs || aiPrefs.learningEnabled !== false,
+        selectedPlanDate: selIso,
+        prefs: aiPrefs,
+        overrides
       });
       if (Array.isArray(bi.items) && bi.items.length > 0) {
         if (bi.items.length === 1) applySingleDraftOverrides(bi.items[0], overrides);
+        const edited = applyMultiEdits(bi.items);
         return {
-          items: bi.items,
-          summary: `${bi.items.length} plan${bi.items.length === 1 ? '' : 's'}`,
+          items: edited,
+          summary: bi.summary || `${edited.length} plan${edited.length === 1 ? '' : 's'}`,
           needsAiRefinement: Boolean(bi.needsAiRefinement),
           highlights: bi.highlights,
-          ambiguities: bi.ambiguities
+          ambiguities: bi.ambiguities,
+          keepLocal: bi.keepLocal
         };
       }
     }
@@ -5436,66 +5455,69 @@
     let usedAi = false;
     const ownerEp = plOwnerEpoch;
     const A7 = window.PlannerAssistant;
-    const aiPrefs = typeof plAiPrefs === 'function' ? plAiPrefs() : { optIn: false, learningEnabled: true };
+    const aiPrefs = typeof plAiPrefs === 'function' ? plAiPrefs() : { optIn: false, learningEnabled: true, pilot2Enabled: true };
     const allowRemote = Boolean(aiPrefs.optIn || window.__PLANNER_ALLOW_PAIR_MOCK_FETCH);
     try {
-      if (
-        allowRemote &&
-        CLOUD_URL &&
-        CLOUD_KEY &&
-        (!isHeadlessQuarantine() || window.__PLANNER_ALLOW_PAIR_MOCK_FETCH)
-      ) {
-        const share = A7
-          ? A7.prepareSharePayload({
-              prefs: { ...aiPrefs, optIn: true },
-              kind: 'capture',
-              text: rawText,
-              selectedIds: [],
-              reminders: state.reminders,
-              roster: state.teamRoster
-            })
-          : { ok: true, payload: { op: 'smart_plan', mode: 'decompose', text: rawText } };
-        if (share.ok && share.payload) {
-          const ctrl = new AbortController();
-          const t = setTimeout(() => ctrl.abort(), 5000);
-          const res = await fetch(CLOUD_URL, {
-            method: 'POST',
-            headers: { 'Content-Type': 'text/plain;charset=UTF-8' },
-            body: JSON.stringify({
-              key: CLOUD_KEY,
-              op: 'smart_plan',
-              mode: 'decompose',
-              text: share.payload.text
-            }),
-            signal: ctrl.signal
-          }).finally(() => clearTimeout(t));
-          if (res.ok) {
-            const data = await res.json().catch(() => null);
-            if (data?.ok && Array.isArray(data.items) && data.items.length > 0) {
-              if (A7) {
-                const checked = A7.validateProposal(
-                  { drafts: data.items },
-                  { reminders: state.reminders, deletedIds: state.deletedIds, lockedIds: [...plReviewLockedIds()], todayIso: todayIso() }
-                );
-                if (checked.ok && Array.isArray(checked.proposal.drafts) && checked.proposal.drafts.length > 0) {
-                  nextItems = data.items.slice(0, checked.proposal.drafts.length).map((orig, idx) => ({
-                    ...orig,
-                    ...checked.proposal.drafts[idx]
-                  }));
-                  usedAi = Boolean(data.usedAi);
+      if (A7?.assistCapture) {
+        const assisted = await A7.assistCapture(rawText, {
+          prefs: allowRemote ? { ...aiPrefs, optIn: true } : aiPrefs,
+          offline: !navigator.onLine,
+          now: Date.now(),
+          timeZone: state.prayerConfig?.timeZone || 'Asia/Beirut',
+          prayerTimesByIso: buildAppPrayerTimesMap(8),
+          roster: state.teamRoster,
+          existingReminders: state.reminders,
+          deletedIds: state.deletedIds,
+          lockedIds: [...plReviewLockedIds()],
+          learnedRouting: aiPrefs.learningEnabled === false ? { tokens: {}, updatedAt: 0 } : state.learnedRouting,
+          learningEnabled: aiPrefs.learningEnabled !== false,
+          selectedPlanDate: captureDefaultIso(),
+          todayIso: todayIso(),
+          remoteCall:
+            allowRemote && CLOUD_URL && CLOUD_KEY && (!isHeadlessQuarantine() || window.__PLANNER_ALLOW_PAIR_MOCK_FETCH)
+              ? async (payload) => {
+                  const ctrl = new AbortController();
+                  const t = setTimeout(() => ctrl.abort(), 5000);
+                  try {
+                    const res = await fetch(CLOUD_URL, {
+                      method: 'POST',
+                      headers: { 'Content-Type': 'text/plain;charset=UTF-8' },
+                      body: JSON.stringify({
+                        key: CLOUD_KEY,
+                        op: 'smart_plan',
+                        mode: payload.mode || 'decompose',
+                        text: payload.text
+                      }),
+                      signal: ctrl.signal
+                    });
+                    if (!res.ok) return null;
+                    return await res.json().catch(() => null);
+                  } finally {
+                    clearTimeout(t);
+                  }
                 }
-              } else {
-                nextItems = data.items;
-                usedAi = Boolean(data.usedAi);
-              }
-            }
-          }
+              : null
+        });
+        if (assisted?.usedRemote && Array.isArray(assisted.items) && assisted.items.length > 0) {
+          nextItems = assisted.items.map((d) => ({
+            ...d,
+            horizon: d.planDate ? horizonFromIso(d.planDate) : 'today',
+            checklist:
+              Array.isArray(d.checklist) && d.checklist.length > 0
+                ? d.checklist
+                : window.PlannerEngine
+                  ? window.PlannerEngine.buildPlaybookSteps(d)
+                  : []
+          }));
+          usedAi = true;
         }
       }
     } catch {}
-    if (ownerEp !== plOwnerEpoch) {
+    const liveDraftText = String(document.getElementById('capture-input')?.value ?? state.draft.text ?? '').trim();
+    if (ownerEp !== plOwnerEpoch || liveDraftText !== rawText) {
       state.aiDecomposeBusy = false;
-      return; // signed out or switched while it ran: the breakdown is never shown to the next owner
+      if (ownerEp === plOwnerEpoch) renderLiveAdvisorDrawer();
+      return; // signed out, switched, cancelled, or edited while it ran: never overwrite current draft
     }
 
     if (!nextItems) {
@@ -5854,7 +5876,10 @@
           timeZone: state.prayerConfig?.timeZone || 'Asia/Beirut',
           prayerTimesByIso: buildAppPrayerTimesMap(8),
           teamRoster: state.teamRoster,
-          learnedRouting: state.learnedRouting,
+          learnedRouting:
+            typeof plAiPrefs === 'function' && plAiPrefs().learningEnabled === false
+              ? { tokens: {}, updatedAt: 0 }
+              : state.learnedRouting,
           existingReminders: state.reminders,
           selectedPlanDate: formIso || activeSelIso || ''
         })
@@ -7719,7 +7744,10 @@
     const isDecomposed = Boolean(
       state.draft.decomposedItems && state.draft.decomposedForText === text
     );
-    const isWindowPrompt = typeof plLooksLikeWindowConstraint === 'function' && plLooksLikeWindowConstraint(text);
+    const isWindowPrompt =
+      typeof plLooksLikeWindowConstraint === 'function' &&
+      (typeof plAiPrefs !== 'function' || plAiPrefs().pilot1Enabled !== false) &&
+      plLooksLikeWindowConstraint(text);
     const headTools = `
       <div class="adv-head-tools">
         ${isWindowPrompt ? '<button type="button" class="adv-tool-btn" data-act="ai-from-capture">Plan window</button>' : ''}
@@ -7765,6 +7793,13 @@
         submitBtn.textContent = visibleEntries.length > 1 ? `Plan All ${visibleEntries.length}` : 'Add Plan';
       }
       if (!drawer) return;
+      const hl = planned.highlights || {};
+      const hlChips = [
+        ...(hl.people || []).map((p) => `@${p}`),
+        ...(hl.bus || []).map((b) => plUnitLabel({ buId: b })),
+        ...(hl.amounts || []).map((a) => `$${fmtInt(a)}`),
+        ...(hl.dates || []).slice(0, 2)
+      ].filter(Boolean);
       drawer.hidden = false;
       drawer.innerHTML = `
         <div class="adv-preview-col">
@@ -7773,6 +7808,7 @@
             <span class="adv-preview-title">${visibleEntries.length} plan${visibleEntries.length === 1 ? '' : 's'} found. Check them before adding.</span>
             ${headTools}
           </div>
+          ${hlChips.length ? `<div class="ai-chips" aria-label="Detected entities">${hlChips.map((c) => `<span class="ai-chip">${esc(c)}</span>`).join('')}</div>` : ''}
           ${
             excludedCount > 0
               ? `<button type="button" class="adv-tool-btn" data-reset-excluded="1">Restore ${excludedCount} removed</button>`
@@ -7789,7 +7825,7 @@
                 return `
                   <div class="adv-multi-row">
                     <div class="adv-multi-row-main">
-                      <strong class="adv-multi-title">${esc(it.title)}</strong>
+                      <strong class="adv-multi-title" dir="auto">${esc(it.title)}</strong>
                       <span class="adv-multi-meta">
                         <span>${esc(plUnitLabel(it))}</span>
                         ${it.assigneeName ? `<span>@${esc(it.assigneeName)}, not sent</span>` : dec.check ? `<span class="adv-person-flag">${esc(dec.check.name)} ${esc(dec.check.reason)}, not assigned</span>` : ''}
@@ -7799,7 +7835,10 @@
                         ${stepsLen > 0 ? `<span class="tabular">${stepsLen} steps</span>` : ''}
                       </span>
                     </div>
-                    <button type="button" class="adv-x-btn" data-exclude-multi="${idx}" aria-label="Remove ${esc(it.title)} from this batch">${plIcon('x')}</button>
+                    <span class="adv-multi-acts">
+                      <button type="button" class="adv-tool-btn" data-act="ai-edit-multi" data-idx="${idx}" aria-label="Edit ${esc(it.title)}">Edit</button>
+                      <button type="button" class="adv-x-btn" data-exclude-multi="${idx}" aria-label="Remove ${esc(it.title)} from this batch">${plIcon('x')}</button>
+                    </span>
                   </div>
                 `;
               })
@@ -9104,13 +9143,30 @@
       if (e <= s) e = new Date(s).setHours(24, 0, 0, 0);
       workingHours = [[s, e]];
     }
+    if (fit.anchorEndMs && Number(fit.anchorEndMs) > 0) {
+      const endMs = Number(fit.anchorEndMs);
+      if (endMs <= model.now) {
+        workingHours = [];
+      } else if (workingHours && workingHours.length) {
+        workingHours = workingHours
+          .map(([s, e]) => [s, Math.min(e, endMs)])
+          .filter(([s, e]) => e > s);
+      } else {
+        workingHours = [[0, endMs]];
+      }
+    }
     const p = computeShiaPrayerTimesForDate(tIso);
     const prayerBuffers =
       prefs.bufBefore || prefs.bufAfter
         ? [p.fajr, p.dhuhr, p.maghrib].map((x) => ({ epochMs: x.epochMs, beforeMin: prefs.bufBefore, afterMin: prefs.bufAfter }))
         : [];
     const earlier = new Set(model.buckets.earlier.map((r) => r.id));
-    const chosenId = state.plNextPick && earlier.has(state.plNextPick) ? state.plNextPick : undefined;
+    const chosenId =
+      fit.chosenId && earlier.has(fit.chosenId)
+        ? fit.chosenId
+        : state.plNextPick && earlier.has(state.plNextPick)
+          ? state.plNextPick
+          : undefined;
     return {
       model,
       allowance,
@@ -9119,6 +9175,7 @@
       // length counts as 20 min. A proposal can never claim more of the 4h budget than the screen does.
       remainingMin: Math.max(0, PL_BUDGET_MIN - Number(model.plannedToday || 0)),
       workingHours,
+      fixed: Array.isArray(fit.fixed) && fit.fixed.length ? fit.fixed : undefined,
       prayerBuffers,
       chosenId,
       excludeIds: fit.excludeIds || [],
@@ -9132,7 +9189,17 @@
       return;
     }
     const prev = state.plFit || {};
-    const fit = { allowance, owner: plFitOwnerTag(), excludeIds: extra.excludeIds || prev.excludeIds || [], note: extra.note || '', estFor: '', editTime: false };
+    const fit = {
+      allowance,
+      owner: plFitOwnerTag(),
+      excludeIds: extra.excludeIds || prev.excludeIds || [],
+      chosenId: extra.chosenId !== undefined ? extra.chosenId : prev.chosenId || '',
+      anchorEndMs: extra.anchorEndMs !== undefined ? Number(extra.anchorEndMs || 0) : Number(prev.anchorEndMs || 0),
+      fixed: extra.fixed !== undefined ? extra.fixed : prev.fixed || [],
+      note: extra.note || '',
+      estFor: '',
+      editTime: false
+    };
     fit.preview = window.PlannerProposal.propose(plFitOptions(allowance, fit));
     state.plFit = fit;
     state.plFitCustom = false;
@@ -14011,10 +14078,12 @@
   }
 
   function plLooksLikeWindowConstraint(text) {
-    const s = String(text || '');
-    if (s.length < 12) return false;
-    const hasWindow = /\b(?:i\s+have|half\s+(?:an\s+)?hour|quarter\s+hour|\d+\s*(?:minutes?|mins?|min))\b|(?:عندي|معي)\s*(?:نص\s*ساعة|ربع\s*ساعة|\d+\s*(?:دقيقة|دقائق|دقايق|min))/i.test(s);
-    const hasConstraint = /\b(?:keep\s+.+\s+fixed|help\s+me\s+start|before\s+(?:maghrib|dohor|dhuhr))\b|(?:خلي|خلّي).+(?:ثابت|ثابتة)|قبل\s*(?:المغرب|الظهر)|ساعدني\s*(?:ابلش|أبلش|نبلش)/i.test(s);
+    const raw = window.PlannerAssistant?.normalizeText
+      ? window.PlannerAssistant.normalizeText(text)
+      : String(text || '');
+    if (raw.length < 12) return false;
+    const hasWindow = /\b(?:i\s+have|half\s+(?:an\s+)?hour|quarter\s+hour|\d+\s*(?:minutes?|mins?|min))\b|(?:عندي|معي)\s*(?:نص\s*ساعة|ربع\s*ساعة|\d+\s*(?:دقيقة|دقائق|دقايق|min))/i.test(raw);
+    const hasConstraint = /\b(?:keep\s+.+\s+fixed|help\s+me\s+start|before\s+(?:maghrib|dohor|dhuhr|fajr))\b|(?:خلي|خلّي).+(?:ثابت|ثابتة)|قبل\s*(?:المغرب|الظهر|الفجر)|ساعدني\s*(?:ابلش|أبلش|نبلش)/i.test(raw);
     return hasWindow && hasConstraint;
   }
 
@@ -14031,7 +14100,63 @@
       prayers,
       lockedIds: [...plReviewLockedIds()],
       chosenFixedId: extra.chosenFixedId || '',
-      chosenTargetId: extra.chosenTargetId || ''
+      chosenTargetId: extra.chosenTargetId || '',
+      overrideAllowanceMin: Number(extra.overrideAllowanceMin || 0),
+      overrideAnchor: extra.overrideAnchor || '',
+      prefs: plAiPrefs()
+    });
+  }
+
+  function plOpenMultiDraftEditSheet(idx) {
+    const text = String(state.draft.text || '').trim();
+    const planned = planDraftWithEngine(text);
+    const item = planned.items?.[idx];
+    if (!item) return;
+    const body = `
+      <section class="ai-sec">
+        <div class="pl-field">
+          <label for="ai-md-title">Plan title</label>
+          <input type="text" id="ai-md-title" class="pl-input" dir="auto" value="${esc(item.title || '')}">
+        </div>
+        <div class="ai-grid">
+          <div class="pl-field">
+            <label for="ai-md-bu">Business unit</label>
+            <select id="ai-md-bu" class="pl-input">
+              <option value=""${!item.buId ? ' selected' : ''}>General</option>
+              <option value="manufacturing"${item.buId === 'manufacturing' ? ' selected' : ''}>Manufacturing</option>
+              <option value="hospitality"${item.buId === 'hospitality' ? ' selected' : ''}>Hospitality</option>
+              <option value="trading"${item.buId === 'trading' ? ' selected' : ''}>Trading</option>
+              <option value="realestate_ins"${item.buId === 'realestate_ins' ? ' selected' : ''}>Real Estate &amp; Ins.</option>
+              <option value="holding"${item.buId === 'holding' ? ' selected' : ''}>Holding</option>
+              <option value="tech"${item.buId === 'tech' ? ' selected' : ''}>Tech</option>
+            </select>
+          </div>
+          <div class="pl-field">
+            <label for="ai-md-date">Date</label>
+            <input type="date" id="ai-md-date" class="pl-input tabular" value="${esc(item.planDate || '')}">
+          </div>
+          <div class="pl-field">
+            <label for="ai-md-slot">Window</label>
+            <select id="ai-md-slot" class="pl-input">
+              <option value="morning"${item.daySlot === 'morning' ? ' selected' : ''}>Morning</option>
+              <option value="afternoon"${item.daySlot === 'afternoon' ? ' selected' : ''}>Afternoon</option>
+              <option value="evening"${item.daySlot === 'evening' ? ' selected' : ''}>Evening</option>
+            </select>
+          </div>
+          <div class="pl-field">
+            <label for="ai-md-est">Minutes</label>
+            <input type="number" id="ai-md-est" class="pl-input tabular" min="5" max="240" value="${esc(String(item.estMin || 20))}">
+          </div>
+        </div>
+        <div class="ai-row">
+          <button type="button" class="pl-btn primary sm" data-act="ai-save-multi" data-idx="${idx}">Apply to draft</button>
+          <button type="button" class="pl-btn ghost sm" data-act="sheet-cancel">Cancel</button>
+        </div>
+      </section>
+    `;
+    plOpenSheet('ai_multi_edit', 'Edit draft item', body, {
+      sub: `Item ${idx + 1} of ${planned.items.length} · nothing saved until you click Plan All`,
+      focus: '#ai-md-title'
     });
   }
 
@@ -14043,11 +14168,13 @@
     }
     const prev = state.aiAssist || {};
     const prompt = initialPrompt !== '' ? initialPrompt : prev.prompt || '';
-    const result = prompt.trim() ? plRunWindowConstraint(prompt, prev) : null;
+    const result = prompt.trim() || prev.overrideAllowanceMin ? plRunWindowConstraint(prompt, prev) : null;
     state.aiAssist = {
       prompt,
       chosenFixedId: prev.chosenFixedId || '',
       chosenTargetId: prev.chosenTargetId || '',
+      overrideAllowanceMin: Number(prev.overrideAllowanceMin || 0),
+      overrideAnchor: prev.overrideAnchor || '',
       result
     };
 
@@ -14061,13 +14188,14 @@
       reminders: state.reminders,
       roster: state.teamRoster
     }).preview;
+    const activeItems = state.reminders.filter((r) => r && !r.completed && !r.deleted);
 
     let resultHtml = '';
     if (result) {
       if (!result.ok) {
         const cands = Array.isArray(result.candidates) ? result.candidates : [];
         resultHtml = `
-          <div class="ai-card" id="ai-window-result" role="status">
+          <div class="ai-card" id="ai-window-result" role="status" dir="auto">
             <strong>${esc(result.question || 'More detail needed')}</strong>
             ${
               cands.length
@@ -14084,15 +14212,52 @@
         const c = result.constraints;
         const sugKey = `step:${c.targetId || 'window'}`;
         const rejected = A.isSuggestionRejected(prefs, sugKey, Date.now());
+        const matched = Array.isArray(result.matchingRecords) ? result.matchingRecords : [];
         resultHtml = `
           <div class="ai-card" id="ai-window-result" role="status">
-            <strong>${esc(result.interpretation)}</strong>
-            <div class="ai-chips">
-              <span class="ai-chip tabular">Allowance: ${esc(String(c.allowanceMin))}m</span>
-              ${c.boundaryLabel ? `<span class="ai-chip">${esc(c.boundaryLabel)}</span>` : ''}
-              ${c.fixedTitle ? `<span class="ai-chip">Fixed: ${esc(c.fixedTitle)}</span>` : ''}
-              ${c.targetTitle ? `<span class="ai-chip">Target: ${esc(c.targetTitle)}</span>` : ''}
+            <strong dir="auto">${esc(result.interpretation)}</strong>
+            <div class="ai-grid">
+              <div class="pl-field">
+                <label for="ai-con-min">Allowance (min)</label>
+                <input type="number" id="ai-con-min" class="pl-input tabular" min="5" max="240" value="${esc(String(c.allowanceMin))}">
+              </div>
+              <div class="pl-field">
+                <label for="ai-con-anchor">Prayer cutoff</label>
+                <select id="ai-con-anchor" class="pl-input">
+                  <option value="none"${!c.anchor ? ' selected' : ''}>Any time today</option>
+                  <option value="fajr"${c.anchor === 'fajr' ? ' selected' : ''}>Before Fajr</option>
+                  <option value="dhuhr"${c.anchor === 'dhuhr' ? ' selected' : ''}>Before Dohor</option>
+                  <option value="maghrib"${c.anchor === 'maghrib' ? ' selected' : ''}>Before Maghrib</option>
+                </select>
+              </div>
+              <div class="pl-field">
+                <label for="ai-con-fixed">Keep fixed</label>
+                <select id="ai-con-fixed" class="pl-input">
+                  <option value="__none__"${!c.fixedId ? ' selected' : ''}>None</option>
+                  ${activeItems.slice(0, 30).map((r) => `<option value="${esc(r.id)}"${c.fixedId === r.id ? ' selected' : ''}>${esc(r.title)}</option>`).join('')}
+                </select>
+              </div>
+              <div class="pl-field">
+                <label for="ai-con-target">Target plan</label>
+                <select id="ai-con-target" class="pl-input">
+                  <option value="__none__"${!c.targetId ? ' selected' : ''}>Auto-select best fit</option>
+                  ${activeItems.slice(0, 30).map((r) => `<option value="${esc(r.id)}"${c.targetId === r.id ? ' selected' : ''}>${esc(r.title)} (${esc(String(r.estMin || 20))}m)</option>`).join('')}
+                </select>
+              </div>
             </div>
+            <div class="ai-row">
+              <button type="button" class="pl-btn secondary sm" data-act="ai-update-constraints">Update constraints</button>
+            </div>
+            ${
+              matched.length
+                ? `<ul class="ai-match-list" aria-label="Matched records">${matched
+                    .map(
+                      (m) =>
+                        `<li><strong>${m.role === 'fixed' ? 'Fixed' : 'Target'}:</strong> <span dir="auto">${esc(m.title)}</span> (${esc(String(m.estMin))}m${m.planDate ? ` · ${esc(m.planDate)}` : ''})</li>`
+                    )
+                    .join('')}</ul>`
+                : ''
+            }
             ${
               result.fitsWhole
                 ? `<div class="ai-row"><button type="button" class="pl-btn primary sm" data-act="ai-apply-whole">Review in Today proposal</button></div>`
@@ -14100,11 +14265,11 @@
                   ? `
                   <div class="pl-field">
                     <label for="ai-step-title">Suggested editable first step (parent stays intact)</label>
-                    <input type="text" id="ai-step-title" class="pl-input" value="${esc(result.firstStep.title)}">
+                    <input type="text" id="ai-step-title" class="pl-input" dir="auto" value="${esc(result.firstStep.title)}">
                   </div>
                   <div class="pl-field">
                     <label for="ai-step-min">Minutes</label>
-                    <input type="number" id="ai-step-min" class="pl-input tabular" min="5" max="120" value="${esc(String(result.firstStep.estMin))}">
+                    <input type="number" id="ai-step-min" class="pl-input tabular" min="5" max="180" value="${esc(String(result.firstStep.estMin))}">
                   </div>
                   <div class="ai-row">
                     <button type="button" class="pl-btn primary sm" data-act="ai-save-first-step">Add first step draft</button>
@@ -14113,7 +14278,7 @@
                   </div>`
                   : rejected
                     ? `<p class="pl-quiet">Suggestion hidden per your preference.</p>`
-                    : `<p class="pl-quiet">Nothing fits whole in this window. Edit the allowance above or keep the day clear.</p>`
+                    : `<p class="pl-quiet">${c.boundaryElapsed ? 'That prayer cutoff has already passed today. Choose another window or keep the day clear.' : 'Nothing fits whole in this window. Edit the constraints above or keep the day clear.'}</p>`
             }
           </div>`;
       }
@@ -14124,7 +14289,7 @@
         <h3 id="ai-win-h">Fit a constrained window</h3>
         <p class="ai-note">Describe your window in English or Arabic (for example: “I have half an hour before Maghrib. Keep the call fixed and help me start the report.”). Feasibility runs locally.</p>
         <label class="sr-only" for="ai-window-prompt">Describe your available window and constraints</label>
-        <textarea id="ai-window-prompt" class="ai-textarea" rows="3" placeholder="I have 30 min before Maghrib. Keep the call fixed and help me start the report.">${esc(prompt)}</textarea>
+        <textarea id="ai-window-prompt" class="ai-textarea" rows="3" dir="auto" placeholder="I have 30 min before Maghrib. Keep the call fixed and help me start the report.">${esc(prompt)}</textarea>
         <div class="ai-row">
           <button type="button" class="pl-btn primary sm" data-act="ai-run-window">Check feasibility</button>
           <button type="button" class="pl-btn secondary sm" data-act="ai-followup-sheet">Draft follow-up</button>
@@ -14135,10 +14300,16 @@
 
       <section class="ai-sec" aria-labelledby="ai-pers-h">
         <h3 id="ai-pers-h">Personalization &amp; learned routing</h3>
-        <p class="ai-note">Choose whether edits teach default business units and windows. Learned tokens never infer availability or staff performance.</p>
+        <p class="ai-note">Choose whether edits teach default business units and windows, or turn individual assistance pilots off independently. Learned tokens never infer availability or staff performance.</p>
         <div class="ai-row">
           <button type="button" class="pl-btn secondary sm" data-act="ai-toggle-learning" aria-pressed="${prefs.learningEnabled !== false}">
             Learn from my edits: ${prefs.learningEnabled !== false ? 'On' : 'Off'}
+          </button>
+          <button type="button" class="pl-btn ghost sm" data-act="ai-toggle-pilot" data-pilot="pilot1" aria-pressed="${prefs.pilot1Enabled !== false}">
+            Window fit: ${prefs.pilot1Enabled !== false ? 'On' : 'Off'}
+          </button>
+          <button type="button" class="pl-btn ghost sm" data-act="ai-toggle-pilot" data-pilot="pilot2" aria-pressed="${prefs.pilot2Enabled !== false}">
+            Bilingual capture: ${prefs.pilot2Enabled !== false ? 'On' : 'Off'}
           </button>
           ${learned.length ? `<button type="button" class="pl-btn ghost sm" data-act="ai-clear-learned">Forget all (${learned.length})</button>` : ''}
         </div>
@@ -14158,6 +14329,7 @@
       <section class="ai-sec" aria-labelledby="ai-priv-h">
         <h3 id="ai-priv-h">External AI boundary</h3>
         <p class="ai-note">Off by default. When enabled, Break down shares only: ${esc(sharePreview.sharedFields.join(', '))}. Excluded: ${esc(sharePreview.excludedFields.join(', '))}.</p>
+        <div class="ai-preview-box" dir="auto"><strong>Redacted payload preview:</strong> ${esc(sharePreview.redactedText || 'Empty')}</div>
         <div class="ai-row">
           <button type="button" class="pl-btn ${prefs.optIn ? 'secondary' : 'primary'} sm" data-act="ai-toggle-optin" aria-pressed="${Boolean(prefs.optIn)}">
             ${prefs.optIn ? 'Turn off external AI sharing' : 'Opt in to external AI breakdown'}
@@ -14259,13 +14431,35 @@
         return true;
       case 'ai-from-capture': {
         const txt = document.getElementById('capture-input')?.value?.trim() || state.draft?.text || '';
-        state.aiAssist = { prompt: txt, chosenFixedId: '', chosenTargetId: '', result: null };
+        state.aiAssist = { prompt: txt, chosenFixedId: '', chosenTargetId: '', overrideAllowanceMin: 0, overrideAnchor: '', result: null };
         plOpenAiAssistSheet(txt);
         return true;
       }
       case 'ai-run-window': {
         const txt = document.getElementById('ai-window-prompt')?.value?.trim() || '';
-        state.aiAssist = { prompt: txt, chosenFixedId: '', chosenTargetId: '', result: null };
+        state.aiAssist = { prompt: txt, chosenFixedId: '', chosenTargetId: '', overrideAllowanceMin: 0, overrideAnchor: '', result: null };
+        plOpenAiAssistSheet(txt);
+        return true;
+      }
+      case 'ai-update-constraints': {
+        const cur = state.aiAssist || { prompt: '' };
+        const txt = document.getElementById('ai-window-prompt')?.value?.trim() || cur.prompt || '';
+        const rawMin = Number(document.getElementById('ai-con-min')?.value);
+        if (!Number.isFinite(rawMin) || rawMin < 5 || rawMin > 240) {
+          showToast('Enter an allowance between 5 and 240 minutes.');
+          return true;
+        }
+        const anchor = document.getElementById('ai-con-anchor')?.value || 'none';
+        const fixedId = document.getElementById('ai-con-fixed')?.value || '__none__';
+        const targetId = document.getElementById('ai-con-target')?.value || '__none__';
+        state.aiAssist = {
+          ...cur,
+          prompt: txt,
+          overrideAllowanceMin: Math.round(rawMin),
+          overrideAnchor: anchor,
+          chosenFixedId: fixedId,
+          chosenTargetId: targetId
+        };
         plOpenAiAssistSheet(txt);
         return true;
       }
@@ -14288,6 +14482,9 @@
         if (!res || !res.ok || !res.constraints) return true;
         closeActiveSheet({ restoreFocus: false });
         plFitPropose(res.constraints.allowanceMin, {
+          chosenId: res.constraints.targetId || '',
+          anchorEndMs: Number(res.constraints.anchorEndMs || 0),
+          fixed: Array.isArray(res.constraints.fixedIntervals) ? res.constraints.fixedIntervals : [],
           excludeIds: res.constraints.fixedId ? [res.constraints.fixedId] : []
         });
         renderPlanningView();
@@ -14298,7 +14495,13 @@
         const res = state.aiAssist?.result;
         if (!A || !res || !res.ok || !res.firstStep) return true;
         const title = document.getElementById('ai-step-title')?.value?.trim() || res.firstStep.title;
-        const estMin = Math.max(5, Math.min(180, Math.round(Number(document.getElementById('ai-step-min')?.value || res.firstStep.estMin))));
+        const rawMinVal = document.getElementById('ai-step-min')?.value;
+        const parsedMin = rawMinVal === '' || rawMinVal == null ? Number(res.firstStep.estMin) : Number(rawMinVal);
+        if (!Number.isFinite(parsedMin) || parsedMin < 5 || parsedMin > 180) {
+          showToast('Enter a valid duration between 5 and 180 minutes.');
+          return true;
+        }
+        const estMin = Math.round(parsedMin);
         const checked = A.validateProposal(
           { firstStep: { ...res.firstStep, title, estMin } },
           { reminders: state.reminders, deletedIds: state.deletedIds, lockedIds: [...plReviewLockedIds()], todayIso: todayIso() }
@@ -14308,9 +14511,12 @@
           return true;
         }
         const parent = state.reminders.find((r) => r.id === checked.proposal.firstStep.parentId);
+        const safeCat = ['payments', 'verify', 'shipping', 'people'].includes(parent?.category)
+          ? 'work'
+          : parent?.category || 'work';
         const created = materializePlannedItem({
           title: checked.proposal.firstStep.title,
-          category: parent?.category === 'payments' || parent?.category === 'verify' ? 'work' : parent?.category || 'work',
+          category: safeCat,
           buId: parent?.buId || '',
           planDate: checked.proposal.firstStep.planDate || todayIso(),
           horizon: 'today',
@@ -14325,6 +14531,51 @@
         renderAll();
         syncAll().catch(() => {});
         showToast(`Added first step (${created.estMin}m). “${parent?.title || 'Parent plan'}” stays intact.`);
+        return true;
+      }
+      case 'ai-edit-multi': {
+        const idx = Number(btn.getAttribute('data-idx'));
+        if (Number.isInteger(idx) && idx >= 0) plOpenMultiDraftEditSheet(idx);
+        return true;
+      }
+      case 'ai-save-multi': {
+        const idx = Number(btn.getAttribute('data-idx'));
+        const curText = String(state.draft.text || '').trim();
+        if (!Number.isInteger(idx) || idx < 0 || !curText) return true;
+        const title = document.getElementById('ai-md-title')?.value?.trim() || '';
+        const buId = document.getElementById('ai-md-bu')?.value || '';
+        const planDate = document.getElementById('ai-md-date')?.value || '';
+        const daySlot = document.getElementById('ai-md-slot')?.value || 'morning';
+        const rawEst = Number(document.getElementById('ai-md-est')?.value || 20);
+        if (!title) {
+          showToast('Enter a plan title.');
+          return true;
+        }
+        if (state.draft.multiEditsForText !== curText) {
+          state.draft.multiEditsForText = curText;
+          state.draft.multiEdits = {};
+        }
+        state.draft.multiEdits ||= {};
+        state.draft.multiEdits[idx] = {
+          title,
+          buId,
+          planDate,
+          horizon: planDate ? horizonFromIso(planDate) : 'backlog',
+          daySlot: ['morning', 'afternoon', 'evening'].includes(daySlot) ? daySlot : 'morning',
+          estMin: Number.isFinite(rawEst) ? Math.max(5, Math.min(240, Math.round(rawEst))) : 20
+        };
+        closeActiveSheet({ restoreFocus: false });
+        renderLiveAdvisorDrawer();
+        return true;
+      }
+      case 'ai-toggle-pilot': {
+        if (!A?.setPilotEnabled) return true;
+        const pKey = btn.getAttribute('data-pilot') || '';
+        const curPrefs = plAiPrefs();
+        const curEnabled = pKey === 'pilot1' ? curPrefs.pilot1Enabled !== false : curPrefs.pilot2Enabled !== false;
+        plAiPrefsSave(A.setPilotEnabled(curPrefs, pKey, !curEnabled));
+        plOpenAiAssistSheet(state.aiAssist?.prompt || '');
+        renderLiveAdvisorDrawer();
         return true;
       }
       case 'ai-reject-sug': {
@@ -14356,7 +14607,7 @@
       }
       case 'ai-clear-learned': {
         if (!A) return true;
-        state.learnedRouting = A.clearLearnedRouting(Date.now());
+        state.learnedRouting = A.clearLearnedRouting(state.learnedRouting, Date.now());
         saveLocalState();
         syncAll().catch(() => {});
         plOpenAiAssistSheet(state.aiAssist?.prompt || '');
@@ -14376,12 +14627,33 @@
         plOpenAiFollowUpSheet();
         return true;
       case 'ai-followup-lang': {
+        const nextLang = btn.getAttribute('data-lang') || 'en';
         const sel = {};
+        const selectedIds = [];
         document.querySelectorAll('#sheet-body [data-ai-fu-id]').forEach((cb) => {
-          if (cb.checked) sel[cb.getAttribute('data-ai-fu-id')] = true;
+          const rid = cb.getAttribute('data-ai-fu-id');
+          if (cb.checked && rid) {
+            sel[rid] = true;
+            selectedIds.push(rid);
+          }
         });
-        state.aiFollowUp = { ...(state.aiFollowUp || {}), selected: sel };
-        plOpenAiFollowUpSheet(btn.getAttribute('data-lang') || 'en');
+        let draftText = '';
+        let missingEvidence = false;
+        if (A && state.aiFollowUp?.draftText && selectedIds.length > 0) {
+          const res = A.draftFollowUp({
+            selectedIds,
+            reminders: state.reminders,
+            deletedIds: state.deletedIds,
+            lockedIds: [...plReviewLockedIds()],
+            lang: nextLang
+          });
+          if (res.ok) {
+            draftText = res.draftText;
+            missingEvidence = res.missingEvidence;
+          }
+        }
+        state.aiFollowUp = { ...(state.aiFollowUp || {}), selected: sel, lang: nextLang, draftText, missingEvidence };
+        plOpenAiFollowUpSheet(nextLang);
         return true;
       }
       case 'ai-build-followup': {
@@ -18249,7 +18521,8 @@
   // details, sheets, Evening close choices) goes to Compare versions first, before its own handler runs.
   const PL_REVIEW_SAFE_ACTS = new Set([
     'open-workbench', 'open-row-menu', 'recovery-open', 'recovery-resolve', 'sheet-cancel', 'jump-focus',
-    'pick-next', 'clear-next', 'nav-notice-dismiss', 'digest-edit', 'sync-retry', 'routine-review', 'routine-dismiss'
+    'pick-next', 'clear-next', 'nav-notice-dismiss', 'digest-edit', 'sync-retry', 'routine-review', 'routine-dismiss',
+    'ai-open-source'
   ]);
   function installReviewGuard() {
     document.addEventListener(
@@ -18775,6 +19048,10 @@
       }
       if (e.target.closest('[data-act="ai-from-capture"]')) {
         plHandleAct('ai-from-capture', e.target.closest('[data-act="ai-from-capture"]'));
+        return;
+      }
+      if (e.target.closest('[data-act="ai-edit-multi"]')) {
+        plHandleAct('ai-edit-multi', e.target.closest('[data-act="ai-edit-multi"]'));
         return;
       }
       if (e.target.closest('[data-retry-decompose]')) {
@@ -20216,9 +20493,24 @@
     document.getElementById('sheet-dialog')?.setAttribute('aria-modal', 'true');
     document.getElementById('sheet-dialog')?.setAttribute('aria-labelledby', 'sheet-title-wrap');
 
-    // Sheet-level change events for planning sheets (review, move, date picker).
+    // Sheet-level change events for planning sheets (review, move, date picker, follow-up selection).
     document.getElementById('sheet-body')?.addEventListener('change', (e) => {
       const t = e.target;
+      if (t.hasAttribute?.('data-ai-fu-id')) {
+        const rid = t.getAttribute('data-ai-fu-id');
+        if (rid) {
+          state.aiFollowUp ||= { selected: {}, lang: 'en', draftText: '', missingEvidence: false };
+          state.aiFollowUp.selected ||= {};
+          if (t.checked) state.aiFollowUp.selected[rid] = true;
+          else delete state.aiFollowUp.selected[rid];
+          if (state.aiFollowUp.draftText) {
+            state.aiFollowUp.draftText = '';
+            state.aiFollowUp.missingEvidence = false;
+            document.getElementById('ai-followup-result')?.remove();
+          }
+        }
+        return;
+      }
       if (t.closest?.('#del-studio-form')) dlAssignSummary();
       if (t.hasAttribute?.('data-pick-input') && state.plReview) {
         state.plReview.sel[t.getAttribute('data-pick-input')] = t.checked;
@@ -21286,6 +21578,12 @@
       // previous owner's data under the new sign-in.
       if (e.key === PAIR_STORE_KEY || e.key === LIVE_OWNER_KEY) {
         location.reload();
+        return;
+      }
+      if (e.key === AI_PREFS_KEY) {
+        plAiPrefsCache = null;
+        if (state.sheet?.kind === 'ai_assist') plOpenAiAssistSheet(state.aiAssist?.prompt || '');
+        requestBackgroundRender();
         return;
       }
       if (

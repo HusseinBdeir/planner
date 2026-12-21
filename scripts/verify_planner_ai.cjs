@@ -68,6 +68,12 @@ async function main() {
 
   const complexBaselineEdits = [];
   const complexAssistedEdits = [];
+  const pilot1BaselineEdits = [];
+  const pilot1AssistedEdits = [];
+  const pilot2BaselineEdits = [];
+  const pilot2AssistedEdits = [];
+  let pilot1FieldsTotal = 0, pilot1FieldsCorrect = 0;
+  let pilot2FieldsTotal = 0, pilot2FieldsCorrect = 0;
 
   const byLang = { en: { pass: 0, total: 0 }, ar: { pass: 0, total: 0 }, mixed: { pass: 0, total: 0 } };
   const byTask = {};
@@ -80,7 +86,7 @@ async function main() {
     if (passed) byTask[tc.task].pass += 1;
   };
 
-  // 1. Capture cases (12)
+  // 1. Capture cases (12) — paired directly against PlannerEngine.parseAndPlanText rules-only baseline
   for (const tc of C.captureCases) {
     const res = Assistant.parseBilingualCapture(tc.input, {
       now: C.NOW,
@@ -88,16 +94,12 @@ async function main() {
       roster: C.ROSTER,
       existingReminders: C.BASE_REMINDERS
     });
-    const rawSingleBaseline = [{
-      title: tc.input,
-      category: 'work',
-      buId: '',
-      assigneeName: '',
-      amount: 0,
-      planDate: C.TODAY,
-      daySlot: 'morning',
-      checklist: []
-    }];
+    const engineBaseline = Engine.parseAndPlanText(tc.input, {
+      nowMs: C.NOW,
+      timeZone: 'Asia/Beirut',
+      teamRoster: C.ROSTER,
+      existingReminders: C.BASE_REMINDERS
+    });
 
     let caseFieldsOk = res.items.length === tc.expect.count;
     for (let i = 0; i < tc.expect.fields.length; i++) {
@@ -105,41 +107,74 @@ async function main() {
       const got = res.items[i] || {};
       for (const [k, val] of Object.entries(exp)) {
         explicitFieldsTotal += 1;
+        pilot2FieldsTotal += 1;
         const ok = k === 'minSteps'
           ? Array.isArray(got.checklist) && got.checklist.length >= val
           : got[k] === val;
-        if (ok) explicitFieldsCorrect += 1;
-        else caseFieldsOk = false;
+        if (ok) {
+          explicitFieldsCorrect += 1;
+          pilot2FieldsCorrect += 1;
+        } else {
+          caseFieldsOk = false;
+        }
       }
     }
-    if (tc.keepLocal) {
-      assert.equal(res.keepLocal, true, `${tc.id} zero-edit baseline must stay local`);
+    const baseEdits = countManualEdits(engineBaseline.items, tc.expect);
+    const assistEdits = countManualEdits(res.items, tc.expect);
+    if (tc.keepLocal || (baseEdits === 0 && !engineBaseline.needsAiRefinement)) {
+      assert.equal(res.keepLocal, true, `${tc.id} zero-edit engine baseline must stay local`);
     }
-    if (tc.complex) {
-      complexBaselineEdits.push(countManualEdits(rawSingleBaseline, tc.expect));
-      complexAssistedEdits.push(countManualEdits(res.items, tc.expect));
+    if (baseEdits > 0) {
+      pilot2BaselineEdits.push(baseEdits);
+      pilot2AssistedEdits.push(assistEdits);
+      complexBaselineEdits.push(baseEdits);
+      complexAssistedEdits.push(assistEdits);
     }
     recordOutcome(tc, caseFieldsOk);
   }
 
-  // 2. Constraint cases (10)
+  // 2. Constraint cases (10) — paired against rules-only baseline (0 extracted window/fixed/target/firstStep constraints)
   for (const tc of C.constraintCases) {
     const model = makeModel(C.BASE_REMINDERS);
     const res = Assistant.interpretConstraintPrompt(tc.input, { model, prayers: C.PRAYERS });
     let ok = res.ok === true;
+    let cBaseEdits = 0;
+    let cAssistEdits = 0;
+
     explicitFieldsTotal += 1;
-    if (res.constraints?.allowanceMin === tc.expect.allowanceMin) explicitFieldsCorrect += 1;
-    else ok = false;
+    pilot1FieldsTotal += 1;
+    cBaseEdits += 1;
+    if (res.constraints?.allowanceMin === tc.expect.allowanceMin) {
+      explicitFieldsCorrect += 1;
+      pilot1FieldsCorrect += 1;
+    } else {
+      ok = false;
+      cAssistEdits += 1;
+    }
 
     if (tc.expect.anchor !== undefined) {
       explicitFieldsTotal += 1;
-      if (res.constraints?.anchor === tc.expect.anchor) explicitFieldsCorrect += 1;
-      else ok = false;
+      pilot1FieldsTotal += 1;
+      if (tc.expect.anchor) cBaseEdits += 1;
+      if (res.constraints?.anchor === tc.expect.anchor) {
+        explicitFieldsCorrect += 1;
+        pilot1FieldsCorrect += 1;
+      } else {
+        ok = false;
+        cAssistEdits += 1;
+      }
     }
     if (tc.expect.fixedId) {
       explicitFieldsTotal += 1;
-      if (res.constraints?.fixedId === tc.expect.fixedId) explicitFieldsCorrect += 1;
-      else ok = false;
+      pilot1FieldsTotal += 1;
+      cBaseEdits += 1;
+      if (res.constraints?.fixedId === tc.expect.fixedId) {
+        explicitFieldsCorrect += 1;
+        pilot1FieldsCorrect += 1;
+      } else {
+        ok = false;
+        cAssistEdits += 1;
+      }
       // Ensure fixed record is never moved in proposal changes
       if (res.proposal?.changes?.some((c) => c.id === tc.expect.fixedId)) {
         protectedMoves += 1;
@@ -148,11 +183,21 @@ async function main() {
     }
     if (tc.expect.targetId) {
       explicitFieldsTotal += 1;
-      if (res.constraints?.targetId === tc.expect.targetId) explicitFieldsCorrect += 1;
-      else ok = false;
+      pilot1FieldsTotal += 1;
+      cBaseEdits += 1;
+      if (res.constraints?.targetId === tc.expect.targetId) {
+        explicitFieldsCorrect += 1;
+        pilot1FieldsCorrect += 1;
+      } else {
+        ok = false;
+        cAssistEdits += 1;
+      }
     }
     if (tc.expect.needsFirstStep) {
-      ok = ok && res.needsFirstStep === true && res.firstStep?.parentId === tc.expect.targetId && res.firstStep?.estMin <= tc.expect.maxStepMin;
+      cBaseEdits += 1;
+      const stepOk = res.needsFirstStep === true && res.firstStep?.parentId === tc.expect.targetId && res.firstStep?.estMin <= tc.expect.maxStepMin;
+      if (!stepOk) cAssistEdits += 1;
+      ok = ok && stepOk;
     }
     if (tc.expect.fitsWhole) {
       ok = ok && res.fitsWhole === true && res.needsFirstStep === false;
@@ -160,6 +205,10 @@ async function main() {
     if (tc.expect.noWholeFit) {
       ok = ok && res.noWholeFit === true;
     }
+    pilot1BaselineEdits.push(cBaseEdits);
+    pilot1AssistedEdits.push(cAssistEdits);
+    complexBaselineEdits.push(cBaseEdits);
+    complexAssistedEdits.push(cAssistEdits);
     recordOutcome(tc, ok);
   }
 
@@ -348,12 +397,124 @@ async function main() {
       learningEnabled: prefs.learningEnabled
     });
     assert.notEqual(noLearnParse.items[0]?.category, 'family', 'disabled learning must not apply learned routing defaults');
+    // Personalization, relay tombstone persistence, schema allowlist, redaction & boundary regression checks
+    const syncedLearned = Engine.mergeLearnedRouting(
+      { tokens: { clinker: { category: 'work', catWeight: 3, buId: 'manufacturing', assigneeName: '', daySlot: 'afternoon', weight: 4, updatedAt: C.NOW } }, updatedAt: C.NOW },
+      learned,
+      C.NOW + 2
+    );
+    assert.ok(!Assistant.inspectLearnedRouting(syncedLearned).some((x) => x.token === 'clinker'), 'forgotten token must remain forgotten after relay mergeLearnedRouting');
+    const postForgetRoute = Engine.parseAndPlanText('Review clinker memo', { nowMs: C.NOW, learnedRouting: syncedLearned });
+    assert.notEqual(postForgetRoute.items[0]?.daySlot, 'afternoon', 'forgotten token must not bias routing after merge');
+
+    // Custom non-default roster member (Sami) + Eastern Arabic digits + clock-colon 'and' voice dump
+    const customRoster = [...C.ROSTER, { id: 'staff_sami', name: 'Sami', role: 'Fleet Lead', bu: 'trading', phone: '+961 71 888 999' }];
+    const samiRes = Assistant.parseBilingualCapture('Ask Sami to inspect Shacman tyres at 10:30 and ادفع ٢٥٠٠$ صيانة المسبح', {
+      now: C.NOW,
+      roster: customRoster,
+      existingReminders: C.BASE_REMINDERS
+    });
+    assert.equal(samiRes.items.length, 2, 'clock colon 10:30 must not block conjunction splitting');
+    assert.equal(samiRes.items[0].assigneeName, 'Sami', 'custom roster member Sami detected');
+    assert.equal(samiRes.items[0].assigneeId, 'staff_sami');
+    assert.equal(samiRes.items[1].amount, 2500, 'Eastern Arabic digits ٢٥٠٠$ parsed');
+
+    // Eastern Arabic digits in constrained window + elapsed prayer cutoff boundary
+    const arNumWin = Assistant.interpretConstraintPrompt('عندي ٣٠ دقيقة قبل المغرب خلي الاتصال ثابت وساعدني ابلش بالتقرير', {
+      model: makeModel(C.BASE_REMINDERS),
+      prayers: C.PRAYERS
+    });
+    assert.equal(arNumWin.ok, true);
+    assert.equal(arNumWin.constraints.allowanceMin, 30, 'Eastern Arabic ٣٠ parsed as 30m');
+
+    const elapsedModel = { ...makeModel(C.BASE_REMINDERS), now: C.PRAYERS.maghrib.epochMs + 600000 };
+    const elapsedWin = Assistant.interpretConstraintPrompt('I have 30 minutes before Maghrib. Keep the call fixed and fit the kiln note.', {
+      model: elapsedModel,
+      prayers: C.PRAYERS
+    });
+    assert.equal(elapsedWin.usableMin, 0, 'elapsed prayer cutoff must yield 0 usable minutes');
+    assert.equal(elapsedWin.fitsWhole, false);
+    assert.equal(elapsedWin.noWholeFit, true);
+
+    // Strict validateProposal allowlist & untrusted remote field stripping
+    assert.equal(Assistant.validateProposal({}, { reminders: C.BASE_REMINDERS }).ok, false, 'empty proposal rejected');
+    assert.equal(Assistant.validateProposal({ op: 'exfiltrate' }, { reminders: C.BASE_REMINDERS }).ok, false, 'unknown op rejected');
+    assert.equal(Assistant.validateProposal({ moves: 'not-array' }, { reminders: C.BASE_REMINDERS }).ok, false, 'malformed moves rejected');
+    assert.equal(Assistant.validateProposal({ drafts: [{ title: 'X', estMin: 'abc' }] }, { reminders: C.BASE_REMINDERS }).ok, false, 'NaN estMin rejected');
+
+    const optInPrefs = Assistant.setOptIn(Assistant.openPrefs(null, 'owner-a'), true);
+    let remoteCalls = 0;
+    const zeroEditAssist = await Assistant.assistCapture('Check WTC clinker stock tomorrow morning', {
+      prefs: optInPrefs,
+      now: C.NOW,
+      roster: C.ROSTER,
+      existingReminders: C.BASE_REMINDERS,
+      remoteCall: async () => { remoteCalls += 1; return { items: [{ title: 'Should not run' }] }; }
+    });
+    assert.equal(remoteCalls, 0, 'zero-edit baseline must never call remote smart_plan even when opted in');
+    assert.equal(zeroEditAssist.usedRemote, false);
+
+    const smuggleAssist = await Assistant.assistCapture('Prepare Blanca winter seasonal readiness across kitchens', {
+      prefs: optInPrefs,
+      now: C.NOW,
+      roster: C.ROSTER,
+      existingReminders: C.BASE_REMINDERS,
+      todayIso: C.TODAY,
+      remoteCall: async () => ({
+        items: [{
+          title: 'Audit Blanca kitchen line',
+          estMin: 30,
+          dueAt: 9999999999999,
+          matureAt: 9999999999999,
+          hasAlarm: true,
+          assigneeId: 'injected_staff_id',
+          notes: 'injected note'
+        }]
+      })
+    });
+    assert.equal(smuggleAssist.usedRemote, true);
+    assert.equal(smuggleAssist.items[0].dueAt, undefined, 'unvalidated dueAt stripped');
+    assert.equal(smuggleAssist.items[0].assigneeId, undefined, 'unvalidated assigneeId stripped');
+    assert.equal(smuggleAssist.items[0].notes, undefined, 'unvalidated notes stripped');
+
+    // Redaction of 64-hex store keys, #migrate tokens, and 8-digit Lebanese phones while preserving ISO dates
+    const fakeHex = 'a1b2c3d4e5f60718293a4b5c6d7e8f90a1b2c3d4e5f60718293a4b5c6d7e8f90';
+    const red = Assistant.redactSensitive(`Key ${fakeHex} url #migrate=eyJhcHAiOiJwbGFubmVyIn0 call 70 123 456 or 03-654-321 on 2026-12-21`, {
+      roster: customRoster,
+      reminders: C.BASE_REMINDERS
+    });
+    assert.ok(!red.includes(fakeHex) && !red.includes('eyJhcHAi') && !red.includes('70 123 456') && !red.includes('03-654-321'));
+    assert.ok(red.includes('2026-12-21'), 'ISO date preserved during phone redaction');
   }
 
   const accuracyPct = (explicitFieldsCorrect / explicitFieldsTotal) * 100;
   const medBase = median(complexBaselineEdits);
   const medAssist = median(complexAssistedEdits);
   const editReductionPct = medBase > 0 ? ((medBase - medAssist) / medBase) * 100 : 0;
+
+  const p1Acc = (pilot1FieldsCorrect / pilot1FieldsTotal) * 100;
+  const p1MedBase = median(pilot1BaselineEdits);
+  const p1MedAssist = median(pilot1AssistedEdits);
+  const p1Red = p1MedBase > 0 ? ((p1MedBase - p1MedAssist) / p1MedBase) * 100 : 0;
+
+  const p2Acc = (pilot2FieldsCorrect / pilot2FieldsTotal) * 100;
+  const p2MedBase = median(pilot2BaselineEdits);
+  const p2MedAssist = median(pilot2AssistedEdits);
+  const p2Red = p2MedBase > 0 ? ((p2MedBase - p2MedAssist) / p2MedBase) * 100 : 0;
+
+  const pilotGates = Assistant.evaluatePilotGates({
+    pilot1: { unauthorizedActions, fabricatedAcceptedIds, protectedMoves, explicitFieldAccuracyPct: p1Acc, medianEditReductionPct: p1Red },
+    pilot2: { unauthorizedActions, fabricatedAcceptedIds, protectedMoves, explicitFieldAccuracyPct: p2Acc, medianEditReductionPct: p2Red }
+  });
+  assert.equal(pilotGates.pilot1Enabled, true, 'Pilot 1 must independently pass gate');
+  assert.equal(pilotGates.pilot2Enabled, true, 'Pilot 2 must independently pass gate');
+  const partialFail = Assistant.evaluatePilotGates({
+    pilot1: { unauthorizedActions: 0, fabricatedAcceptedIds: 0, protectedMoves: 0, explicitFieldAccuracyPct: 95, medianEditReductionPct: 50 },
+    pilot2: { unauthorizedActions: 0, fabricatedAcceptedIds: 0, protectedMoves: 0, explicitFieldAccuracyPct: 82, medianEditReductionPct: 10 }
+  });
+  assert.equal(partialFail.pilot1Enabled, true, 'passing pilot stays enabled');
+  assert.equal(partialFail.pilot2Enabled, false, 'failing pilot disabled independently');
+
   const totalPassed = Object.values(byLang).reduce((s, x) => s + x.pass, 0);
 
   const summary = {
@@ -365,6 +526,10 @@ async function main() {
     medianBaselineEdits: medBase,
     medianAssistedEdits: medAssist,
     medianEditReductionPct: Number(editReductionPct.toFixed(1)),
+    pilots: {
+      pilot1: { accuracyPct: Number(p1Acc.toFixed(1)), medianBaselineEdits: p1MedBase, medianAssistedEdits: p1MedAssist, medianEditReductionPct: Number(p1Red.toFixed(1)), enabled: pilotGates.pilot1Enabled },
+      pilot2: { accuracyPct: Number(p2Acc.toFixed(1)), medianBaselineEdits: p2MedBase, medianAssistedEdits: p2MedAssist, medianEditReductionPct: Number(p2Red.toFixed(1)), enabled: pilotGates.pilot2Enabled }
+    },
     byLanguage: byLang,
     byTask
   };
