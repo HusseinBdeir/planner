@@ -933,7 +933,7 @@
         clauses.push(seg);
       } else {
         const subParts = seg
-          .split(/\s+\band\s+(?=(?:check|ask|tell|have|call|pay|wire|transfer|verify|prepare|inspect|review|send)\b)|(?:،|\s+و)\s*(?=(?:قول|قل|خلي|خلّي|ادفع|حول|حوّل|تأكد|تاكد|تحقق|شيك|شيّك|اتصل|كلم|كلّم|احكي|ابعث|ابعت|راجع|افحص|فحص|جهز|حضّر)(?:\s|$))/i)
+          .split(/(?:\s+\band\s+|(?:،|\s+و)\s*)(?=(?:(?:check|ask|tell|have|call|pay|wire|transfer|verify|prepare|inspect|review|send)\b|(?:قول|قل|خلي|خلّي|ادفع|دفع|حول|حوّل|تأكد|تاكد|تحقق|شيك|شيّك|اتصل|كلم|كلّم|احكي|ابعث|ابعت|راجع|افحص|فحص|جهز|حضّر)(?:\s|$)))/i)
           .map((s) => s.trim())
           .filter(Boolean);
         clauses.push(...subParts);
