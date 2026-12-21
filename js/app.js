@@ -6649,9 +6649,10 @@
     } catch {}
   }
 
-  // Reloads state from localStorage after another same-origin tab updated storage, without recording stale in-memory state over RECOVERY_KEY.
+  // Reloads state from localStorage after another same-origin tab updated storage, without recording stale in-memory
+  // state over RECOVERY_KEY or discarding an unsaved in-memory edit when storage is full.
   function plSyncTabFromStorage() {
-    if (plOwnerBlocked) return;
+    if (plOwnerBlocked || plStorageError) return;
     loadLocalState();
     plActivityLoad();
     plRoutines = null;
