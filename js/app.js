@@ -7270,15 +7270,17 @@
               syncMergingIncoming = false;
             }
             plJournal = R.record(plJournal, plLedgerSnapshot(), Date.now());
+            plJournalSave();
           } else {
             const reviewBefore = plJournal.review.length;
             plJournal = R.incoming(plJournal, remote, Date.now(), ownerAtStart);
             if (plJournal.review.length > reviewBefore) {
               plActivityLog(`${plJournal.review.length - reviewBefore} change${plJournal.review.length - reviewBefore === 1 ? '' : 's'} need review: edited here and on another device`);
             }
+            // Persist RECOVERY_KEY before plAdoptJournalView writes STORAGE_KEY so cross-tab storage listeners always see the updated journal.
+            plJournalSave();
             plAdoptJournalView();
           }
-          plJournalSave();
           plSyncLastError = '';
         } else if (docs.personal_ledger) {
           syncMergingIncoming = true;
