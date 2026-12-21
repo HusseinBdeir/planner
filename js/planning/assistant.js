@@ -998,7 +998,11 @@
           ? `${items[0].title} (${items[0].buTag || items[0].category} · ${items[0].timingLabel || items[0].daySlot || 'morning'})`
           : `${items.length} plans ready: ${items.map((it) => it.title).slice(0, 3).join('; ')}`;
 
-    const keepLocal = !anyNeedsRefine && ambiguities.length === 0;
+    const isSingleOpenGoal =
+      items.length === 1 &&
+      anyNeedsRefine &&
+      (!Array.isArray(items[0].checklist) || items[0].checklist.length === 0);
+    const keepLocal = !isSingleOpenGoal && ambiguities.length === 0;
     return {
       items,
       summary,
