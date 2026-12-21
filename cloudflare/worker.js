@@ -40,15 +40,37 @@ function applySecurityHeaders(headers, pathname) {
 
 export default {
   async fetch(request, env) {
-    if (request.method !== 'GET' && request.method !== 'HEAD') {
-      return new Response('Method Not Allowed', { status: 405 });
-    }
     const url = new URL(request.url);
     let rawPath;
     try {
       rawPath = decodeURIComponent(url.pathname);
     } catch {
       return new Response('Bad Request', { status: 400, headers: { 'X-Content-Type-Options': 'nosniff' } });
+    }
+    if (request.method === 'POST' && rawPath === '/share-target') {
+      let draft = '';
+      try {
+        const form = await request.formData();
+        const parts = ['share_title', 'ingest', 'share_url']
+          .map((k) => form.get(k))
+          .filter((v) => typeof v === 'string' && v.trim())
+          .map((v) => v.trim());
+        draft = [...new Set(parts)].join(' ').slice(0, 1500);
+      } catch {}
+      const dest = new URL('/?tab=planning&capture=1', url.origin);
+      if (draft) dest.hash = 'planner-share=' + encodeURIComponent(new URLSearchParams({ draft }).get('draft'));
+      return new Response(null, {
+        status: 303,
+        headers: {
+          Location: dest.href,
+          'Cache-Control': 'no-store',
+          'X-Content-Type-Options': 'nosniff',
+          'Referrer-Policy': 'no-referrer',
+        },
+      });
+    }
+    if (request.method !== 'GET' && request.method !== 'HEAD') {
+      return new Response('Method Not Allowed', { status: 405 });
     }
     const pathname = rawPath === '/' ? '/index.html' : rawPath;
     if (!isAllowedPath(pathname)) {

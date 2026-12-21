@@ -384,10 +384,13 @@ self.addEventListener('notificationclick', (event) => {
 const shellByPath = new Map(APP_SHELL.map((file) => [new URL(file, self.registration.scope).pathname, file]));
 const sharePath = new URL('./share-target', self.registration.scope).pathname;
 async function openSharedDraft(request) {
-  const form = await request.formData();
-  const parts = ['share_title', 'ingest', 'share_url']
-    .map((k) => form.get(k)).filter((v) => typeof v === 'string' && v.trim()).map((v) => v.trim());
-  const draft = [...new Set(parts)].join(' ').slice(0, 1500);
+  let draft = '';
+  try {
+    const form = await request.formData();
+    const parts = ['share_title', 'ingest', 'share_url']
+      .map((k) => form.get(k)).filter((v) => typeof v === 'string' && v.trim()).map((v) => v.trim());
+    draft = [...new Set(parts)].join(' ').slice(0, 1500);
+  } catch {}
   const dest = new URL('./?tab=planning&capture=1', self.registration.scope);
   // URLSearchParams normalizes any unpaired surrogate at the size limit.
   if (draft) dest.hash = 'planner-share=' + encodeURIComponent(new URLSearchParams({ draft }).get('draft'));
