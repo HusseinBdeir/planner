@@ -1380,7 +1380,7 @@
     };
   }
 
-  function loadLocalState() {
+  function loadLocalState(skipSave = false) {
     // Blocked sign-in change: live storage still holds the previous owner's data and is never read into view.
     if (plOwnerBlocked) return;
     try {
@@ -1420,12 +1420,12 @@
       try {
         const raw = JSON.parse(localStorage.getItem(STORAGE_KEY) || 'null');
         if (raw && typeof raw === 'object') {
-          mergeIncomingLedger(raw, false);
+          mergeIncomingLedger(raw, false, skipSave);
         }
         // Also merge any items saved in theo_personal_ledger_v1 on same origin (removed on quota error in saveLocalState)
         const legacy = JSON.parse(localStorage.getItem(LEGACY_LEDGER_KEY) || 'null');
         if (legacy && typeof legacy === 'object') {
-          mergeIncomingLedger(legacy, false);
+          mergeIncomingLedger(legacy, false, skipSave);
         }
       } finally {
         syncMergingIncoming = prevMerging;
@@ -6651,7 +6651,8 @@
   // state over RECOVERY_KEY, discarding an unsaved in-memory edit when storage is full, or dropping an active in-flight PATCH ticket.
   function plSyncTabFromStorage() {
     if (plOwnerBlocked || plStorageError || (syncInFlight && plJournal?.active)) return;
-    loadLocalState();
+    const readOnlySync = !isHeadlessQuarantine() && isStoreKeyShape(CLOUD_KEY);
+    loadLocalState(readOnlySync);
     plActivityLoad();
     plRoutines = null;
     if (window.PlannerRecovery && isStoreKeyShape(CLOUD_KEY)) {
@@ -6660,7 +6661,7 @@
         if (saved && saved.v === 1 && saved.owner === plFitOwnerTag()) {
           plJournal = window.PlannerRecovery.open(saved, { owner: saved.owner, deviceId: saved.deviceId });
           plLockCache = { j: null, ids: new Set() };
-          plAdoptJournalView();
+          plAdoptJournalView(true);
         } else {
           plJournal = null;
           plLockCache = { j: null, ids: new Set() };
@@ -6731,7 +6732,7 @@
   }
 
   // The local view becomes the journal's view: confirmed base, remote changes and this device's pending edits.
-  function plAdoptJournalView() {
+  function plAdoptJournalView(skipSave = false) {
     if (!plJournal || !window.PlannerRecovery) return;
     const cur = window.PlannerRecovery.current(plJournal);
     const del = new Set([...(Array.isArray(cur.deletedIds) ? cur.deletedIds : []), ...PURGED_DEMO_IDS]);
@@ -6749,7 +6750,7 @@
       if (cur.notifPrefs) state.notifPrefs = normalizeNotifPrefs(cur.notifPrefs);
       if (cur.learnedRouting && typeof cur.learnedRouting === 'object') state.learnedRouting = cur.learnedRouting;
       // Stored only when the view actually changed: a confirmed echo leaves storage exactly as it was.
-      if (JSON.stringify(plLedgerSnapshot()) !== before) saveLocalState();
+      if (!skipSave && JSON.stringify(plLedgerSnapshot()) !== before) saveLocalState();
     } finally {
       syncMergingIncoming = false;
     }
