@@ -399,13 +399,16 @@ async function main() {
     assert.notEqual(noLearnParse.items[0]?.category, 'family', 'disabled learning must not apply learned routing defaults');
     // Personalization, relay tombstone persistence, schema allowlist, redaction & boundary regression checks
     const syncedLearned = Engine.mergeLearnedRouting(
-      { tokens: { clinker: { category: 'work', catWeight: 3, buId: 'manufacturing', assigneeName: '', daySlot: 'afternoon', weight: 4, updatedAt: C.NOW } }, updatedAt: C.NOW },
+      { tokens: { clinker: { category: 'work', catWeight: 3, buId: 'manufacturing', assigneeName: '', daySlot: 'evening', weight: 4, updatedAt: C.NOW } }, updatedAt: C.NOW },
       learned,
       C.NOW + 2
     );
     assert.ok(!Assistant.inspectLearnedRouting(syncedLearned).some((x) => x.token === 'clinker'), 'forgotten token must remain forgotten after relay mergeLearnedRouting');
-    const postForgetRoute = Engine.parseAndPlanText('Review clinker memo', { nowMs: C.NOW, learnedRouting: syncedLearned });
-    assert.notEqual(postForgetRoute.items[0]?.daySlot, 'afternoon', 'forgotten token must not bias routing after merge');
+    const forgottenCustom = Assistant.forgetLearnedToken(seededLearn, 'customtok', C.NOW + 5);
+    const mergedCustom = Engine.mergeLearnedRouting(seededLearn, forgottenCustom, C.NOW + 6);
+    const postForgetRoute = Engine.parseAndPlanText('Review customtok memo', { nowMs: C.NOW, learnedRouting: mergedCustom });
+    assert.equal(postForgetRoute.items[0]?.buId, '', 'forgotten token must not bias BU routing after merge');
+    assert.notEqual(postForgetRoute.items[0]?.daySlot, 'evening', 'forgotten token must not bias slot routing after merge');
 
     // Custom non-default roster member (Sami) + Eastern Arabic digits + clock-colon 'and' voice dump
     const customRoster = [...C.ROSTER, { id: 'staff_sami', name: 'Sami', role: 'Fleet Lead', bu: 'trading', phone: '+961 71 888 999' }];
