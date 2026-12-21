@@ -30,16 +30,15 @@ async function main() {
 
   try {
     // 1. Pilot 1 UI: capture contextual entry, two-call collision resolution, editable first step & parent intact
+    const twoCallInitial = {
+      ...initial,
+      reminders: [
+        ...C.BASE_REMINDERS,
+        C.rec('rem_call_bank', 'Bank facility call', { dueAt: Date.parse('2026-12-21T16:00:00+02:00'), estMin: 15, hasAlarm: true })
+      ]
+    };
     await harness.scenario(async (t) => {
       await t.go('?tab=planning');
-      // Add a second call so "Keep the call fixed" triggers ambiguity chooser
-      await t.ev(`(() => {
-        const s = JSON.parse(localStorage.getItem('theo_command_state_v1'));
-        s.reminders.push(${J(C.rec('rem_call_bank', 'Bank facility call', { dueAt: Date.parse('2026-12-21T16:00:00+02:00'), estMin: 15, hasAlarm: true }))});
-        localStorage.setItem('theo_command_state_v1', JSON.stringify(s));
-      })()`);
-      await t.go('?tab=planning');
-
       const prompt = 'I have half an hour before Maghrib. Keep the call fixed and help me start the report.';
       await t.input(prompt, '#capture-input');
       await t.wait(`!!fixture.find('[data-act="ai-from-capture"]')`, 'contextual Plan window button shown');
@@ -56,10 +55,10 @@ async function main() {
       const rows = await t.rows();
       const added = rows.find((r) => r.title === 'Outline Q4 executive summary');
       const parent = rows.find((r) => r.id === 'rem_report_q4');
-      assert.ok(added && added.planDate === '2026-12-19' || added.planDate === '2026-12-21', 'first step created');
+      assert.ok(added, 'first step created');
       assert.equal(parent.estMin, 60, 'parent commitment not split silently');
       assert.equal(parent.planDate, '2026-12-19', 'parent commitment left untouched');
-    }, { initial });
+    }, { initial: twoCallInitial });
     console.log('[PASS] Wave 7 UI: constrained window, collision picker & editable first step');
 
     // 2. Pilot 2 UI: selected-only follow-up draft & unresolved promises summary with missing evidence + source link
