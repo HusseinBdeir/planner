@@ -28,6 +28,27 @@ async function main() {
     updatedAt: C.NOW - 3600000
   };
 
+  const freezeClock = async (t) => {
+    await t.S('Page.addScriptToEvaluateOnNewDocument', {
+      source: `(() => {
+        const RealDate = Date;
+        const base = ${C.NOW};
+        const t0 = performance.now();
+        const now = () => Math.round(base + (performance.now() - t0));
+        function MockDate(...args) {
+          if (!(this instanceof MockDate)) return new RealDate(now()).toString();
+          return args.length === 0 ? new RealDate(now()) : new RealDate(...args);
+        }
+        MockDate.prototype = RealDate.prototype;
+        Object.setPrototypeOf(MockDate, RealDate);
+        MockDate.now = now;
+        MockDate.parse = RealDate.parse;
+        MockDate.UTC = RealDate.UTC;
+        window.Date = MockDate;
+      })()`
+    });
+  };
+
   try {
     // 1. Pilot 1 UI: capture contextual entry, two-call collision resolution, editable first step & parent intact
     const twoCallInitial = {
@@ -38,6 +59,7 @@ async function main() {
       ]
     };
     await harness.scenario(async (t) => {
+      await freezeClock(t);
       await t.go('?tab=planning');
       const prompt = 'I have half an hour before Maghrib. Keep the call fixed and help me start the report.';
       await t.input(prompt, '#capture-input');
@@ -61,7 +83,7 @@ async function main() {
 
       // Whole-fit target handoff (con-04): Review in Today proposal must propose rem_kiln_note (15m), not rem_cabana_quote (20m)
       await t.click('[data-act="ai-assist"]');
-      await t.input('I have 20 minutes before Maghrib. Keep the call fixed and fit the kiln note.', '#ai-window-prompt');
+      await t.input('I have 20 minutes before Maghrib. Keep the supplier call fixed and fit the kiln note.', '#ai-window-prompt');
       await t.click('[data-act="ai-run-window"]');
       await t.wait(`!!fixture.find('[data-act="ai-apply-whole"]')`, 'whole-fit handoff button rendered');
       await t.click('[data-act="ai-apply-whole"]');
@@ -72,6 +94,7 @@ async function main() {
 
     // 2. Pilot 2 UI: selected-only follow-up draft & unresolved promises summary with missing evidence + source link
     await harness.scenario(async (t) => {
+      await freezeClock(t);
       await t.go('?tab=delegated');
       await t.click('#btn-manage-roster');
       await t.click('[data-act="ai-followup-sheet"]');
@@ -108,6 +131,7 @@ async function main() {
 
     // 3. Personalization & Opt-in Data Boundary UI: default off (zero smart_plan calls), forget learned token, toggle learning, offline fallback
     await harness.scenario(async (t) => {
+      await freezeClock(t);
       await t.go('?tab=planning');
       const smartCallsBefore = t.relay.calls.filter((c) => c.op === 'smart_plan').length;
       await t.input('Prepare Blanca seasonal kitchen audit across resorts', '#capture-input');
