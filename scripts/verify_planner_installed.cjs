@@ -495,18 +495,24 @@ ui['park-flow'] = async t => {
   await t.click('#sheet-close-btn');
   await t.wait(`!fixture.find('#sheet-backdrop')`, 'closed routines sheet');
 
-  // 1st explicit deferral: Move today -> tomorrow (2026-12-20)
+  // 1st explicit deferral via Tasks Move sheet: today -> tomorrow (2026-12-20)
+  await t.click('#cmd-bottom-dock [data-tab="tasks"]');
   await t.click('[data-act="open-move"][data-id="private-a"]');
   await t.click('[data-act="move-pick-date"][data-move-date="2026-12-20"]');
   await t.click('#pl-move-apply');
   await t.wait(`fixture.rows().find(r => r.id === 'private-a')?.planDate === '2026-12-20'`, 'first deferral applied');
+  await t.click('#cmd-bottom-dock [data-tab="planning"]');
   assert.ok(!await t.ev(`!!fixture.find('.rt-suggest[data-rule="park"]')`), 'no park prompt after 1 deferral');
 
-  // 2nd explicit deferral from Tasks view: Move 2026-12-20 -> 2026-12-22
+  // 2nd explicit deferral via Plan Details date change (also with alarm time set): 2026-12-20 -> 2026-12-22
   await t.click('#cmd-bottom-dock [data-tab="tasks"]');
-  await t.click('[data-act="open-move"][data-id="private-a"]');
-  await t.click('[data-act="move-pick-date"][data-move-date="2026-12-22"]');
-  await t.click('#pl-move-apply');
+  await t.click('[data-act="open-workbench"][data-id="private-a"]');
+  await t.ev(`(() => {
+    const d = fixture.find('#wb-plan-date'), tm = fixture.find('#wb-plan-time');
+    d.value = '2026-12-22'; d.dispatchEvent(new Event('change', { bubbles: true }));
+    if (tm) { tm.value = '10:30'; tm.dispatchEvent(new Event('change', { bubbles: true })); }
+  })()`);
+  await t.click('[data-wb-submit="save"]');
   await t.wait(`fixture.rows().find(r => r.id === 'private-a')?.planDate === '2026-12-22'`, 'second deferral applied');
   await t.click('#cmd-bottom-dock [data-tab="planning"]');
   await t.wait(`!!fixture.find('.rt-suggest[data-rule="park"]')`, 'park routine prompted after 2nd deferral');
