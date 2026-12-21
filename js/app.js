@@ -2429,6 +2429,7 @@
 
   function recordRoutingCorrection(beforeSnapshot, afterItem) {
     if (!window.PlannerEngine?.learnFromUserCorrection || !afterItem || !afterItem.title) return;
+    if (typeof plAiPrefs === 'function' && plAiPrefs().learningEnabled === false) return;
     state.learnedRouting = window.PlannerEngine.learnFromUserCorrection(
       state.learnedRouting,
       beforeSnapshot,
@@ -2471,13 +2472,42 @@
       };
     }
 
+    const effectiveLearned =
+      typeof plAiPrefs === 'function' && plAiPrefs().learningEnabled === false
+        ? { tokens: {}, updatedAt: 0 }
+        : state.learnedRouting;
+
+    if (
+      window.PlannerAssistant?.parseBilingualCapture &&
+      (/[;؛]/.test(cleanText) || (cleanText.includes(':') && !/^\d{1,2}:\d{2}$/.test(cleanText)))
+    ) {
+      const bi = window.PlannerAssistant.parseBilingualCapture(cleanText, {
+        now: Date.now(),
+        timeZone: state.prayerConfig?.timeZone || 'Asia/Beirut',
+        roster: state.teamRoster,
+        existingReminders: state.reminders,
+        learnedRouting: effectiveLearned,
+        learningEnabled: typeof plAiPrefs !== 'function' || plAiPrefs().learningEnabled !== false
+      });
+      if (Array.isArray(bi.items) && bi.items.length > 0) {
+        if (bi.items.length === 1) applySingleDraftOverrides(bi.items[0], overrides);
+        return {
+          items: bi.items,
+          summary: `${bi.items.length} plan${bi.items.length === 1 ? '' : 's'}`,
+          needsAiRefinement: Boolean(bi.needsAiRefinement),
+          highlights: bi.highlights,
+          ambiguities: bi.ambiguities
+        };
+      }
+    }
+
     const res = window.PlannerEngine
       ? window.PlannerEngine.parseAndPlanText(cleanText, {
           nowMs: Date.now(),
           timeZone: state.prayerConfig?.timeZone || 'Asia/Beirut',
           prayerTimesByIso: buildAppPrayerTimesMap(8),
           teamRoster: state.teamRoster,
-          learnedRouting: state.learnedRouting,
+          learnedRouting: effectiveLearned,
           existingReminders: state.reminders,
           selectedPlanDate: selIso,
           ...overrides
@@ -5405,30 +5435,60 @@
     let nextItems = null;
     let usedAi = false;
     const ownerEp = plOwnerEpoch;
+    const A7 = window.PlannerAssistant;
+    const aiPrefs = typeof plAiPrefs === 'function' ? plAiPrefs() : { optIn: false, learningEnabled: true };
+    const allowRemote = Boolean(aiPrefs.optIn || window.__PLANNER_ALLOW_PAIR_MOCK_FETCH);
     try {
       if (
+        allowRemote &&
         CLOUD_URL &&
         CLOUD_KEY &&
         (!isHeadlessQuarantine() || window.__PLANNER_ALLOW_PAIR_MOCK_FETCH)
       ) {
-        const ctrl = new AbortController();
-        const t = setTimeout(() => ctrl.abort(), 5000);
-        const res = await fetch(CLOUD_URL, {
-          method: 'POST',
-          headers: { 'Content-Type': 'text/plain;charset=UTF-8' },
-          body: JSON.stringify({
-            key: CLOUD_KEY,
-            op: 'smart_plan',
-            mode: 'decompose',
-            text: rawText
-          }),
-          signal: ctrl.signal
-        }).finally(() => clearTimeout(t));
-        if (res.ok) {
-          const data = await res.json().catch(() => null);
-          if (data?.ok && Array.isArray(data.items) && data.items.length > 0) {
-            nextItems = data.items;
-            usedAi = Boolean(data.usedAi);
+        const share = A7
+          ? A7.prepareSharePayload({
+              prefs: { ...aiPrefs, optIn: true },
+              kind: 'capture',
+              text: rawText,
+              selectedIds: [],
+              reminders: state.reminders,
+              roster: state.teamRoster
+            })
+          : { ok: true, payload: { op: 'smart_plan', mode: 'decompose', text: rawText } };
+        if (share.ok && share.payload) {
+          const ctrl = new AbortController();
+          const t = setTimeout(() => ctrl.abort(), 5000);
+          const res = await fetch(CLOUD_URL, {
+            method: 'POST',
+            headers: { 'Content-Type': 'text/plain;charset=UTF-8' },
+            body: JSON.stringify({
+              key: CLOUD_KEY,
+              op: 'smart_plan',
+              mode: 'decompose',
+              text: share.payload.text
+            }),
+            signal: ctrl.signal
+          }).finally(() => clearTimeout(t));
+          if (res.ok) {
+            const data = await res.json().catch(() => null);
+            if (data?.ok && Array.isArray(data.items) && data.items.length > 0) {
+              if (A7) {
+                const checked = A7.validateProposal(
+                  { drafts: data.items },
+                  { reminders: state.reminders, deletedIds: state.deletedIds, lockedIds: [...plReviewLockedIds()], todayIso: todayIso() }
+                );
+                if (checked.ok && Array.isArray(checked.proposal.drafts) && checked.proposal.drafts.length > 0) {
+                  nextItems = data.items.slice(0, checked.proposal.drafts.length).map((orig, idx) => ({
+                    ...orig,
+                    ...checked.proposal.drafts[idx]
+                  }));
+                  usedAi = Boolean(data.usedAi);
+                }
+              } else {
+                nextItems = data.items;
+                usedAi = Boolean(data.usedAi);
+              }
+            }
           }
         }
       }
@@ -6172,14 +6232,15 @@
   const ROUTINES_KEY = 'theo_cmd_routines_v1';
   const ACTIVITY_KEY = 'theo_cmd_activity_v1';
   const CAPTURE_PREV_KEY = 'theo_cmd_capture_prev_v1';
+  const AI_PREFS_KEY = 'theo_cmd_ai_prefs_v1';
 
-  // Every key that holds one owner's data or unfinished work (drafts, close choices, focus timer, apply receipt).
+  // Every key that holds one owner's data or unfinished work (drafts, close choices, focus timer, apply receipt, AI prefs).
   function plOwnerScopedKeys() {
     return [
       STORAGE_KEY, LEGACY_LEDGER_KEY, CAPTURE_DRAFT_KEY, CAPTURE_PREV_KEY, NOTIF_INBOX_KEY, NOTIF_CHECKED_KEY,
       NOTIF_PREFS_KEY, CLOUD_PUSH_DEVS_KEY, TASK_SCHED_KEY, TASK_ALERTED_KEY, PRAYER_SCHED_KEY, PRAYER_ALERTED_KEY,
       FIT_DEFER_KEY, FIT_RECEIPT_KEY, PLAN_PREFS_KEY, TK_VIEWS_KEY, FOCUS_KEY, EC_DRAFT_KEY, RECOVERY_KEY,
-      ROUTINES_KEY, ACTIVITY_KEY, PLANNER_MIGRATE_META_KEY
+      ROUTINES_KEY, ACTIVITY_KEY, PLANNER_MIGRATE_META_KEY, AI_PREFS_KEY
     ];
   }
 
@@ -6442,6 +6503,9 @@
     plLastNav = { sig: '', at: 0 };
     plJournal = null;
     plRoutines = null;
+    plAiPrefsCache = null;
+    state.aiAssist = null;
+    state.aiFollowUp = null;
     for (const id of ['capture-input', 'tk-search', 'pl-done-search']) {
       const el = document.getElementById(id);
       if (el) el.value = '';
@@ -6655,6 +6719,7 @@
     loadLocalState(readOnlySync);
     plActivityLoad();
     plRoutines = null;
+    plAiPrefsCache = null;
     if (window.PlannerRecovery && isStoreKeyShape(CLOUD_KEY)) {
       try {
         const saved = JSON.parse(localStorage.getItem(RECOVERY_KEY) || 'null');
@@ -7654,8 +7719,10 @@
     const isDecomposed = Boolean(
       state.draft.decomposedItems && state.draft.decomposedForText === text
     );
+    const isWindowPrompt = typeof plLooksLikeWindowConstraint === 'function' && plLooksLikeWindowConstraint(text);
     const headTools = `
       <div class="adv-head-tools">
+        ${isWindowPrompt ? '<button type="button" class="adv-tool-btn" data-act="ai-from-capture">Plan window</button>' : ''}
         ${
           isDecomposed
             ? `<button type="button" class="adv-tool-btn" data-retry-decompose="1"${state.aiDecomposeBusy ? ' disabled' : ''}>Retry</button>
@@ -10816,6 +10883,7 @@
       plMenuItem({ icon: 'list', label: 'Review earlier plans', hint: String(n), attrs: { 'data-act': 'open-earlier-review' }, disabled: !n }),
       plMenuItem({ icon: 'top', label: 'Pull top 3 earlier', hint: 'Preview', attrs: { 'data-act': 'preview-pull-top3' }, disabled: !n }),
       plMenuItem({ icon: 'park', label: 'Park earlier older than 7 days', hint: 'Preview', attrs: { 'data-act': 'preview-park-stale' }, disabled: !n }),
+      plMenuItem({ icon: 'clock', label: 'Plan a constrained window', hint: 'Assistant', attrs: { 'data-act': 'ai-assist' } }),
       '<div class="pl-menu-sep" role="separator"></div>',
       plMenuItem({ icon: 'calendar', label: 'All dates', hint: String(model.total), attrs: { 'data-plan-date': 'all' } }),
       plMenuItem({ icon: 'moon', label: 'Evening close', attrs: { 'data-open-evening-close': '1' } }),
@@ -12630,7 +12698,10 @@
       people.length ? '<div class="pl-menu-sep" role="separator"></div>' : '',
       plMenuItem({ icon: 'edit', label: 'Manage roster', hint: String(state.teamRoster.length), attrs: { 'data-act': 'dl-team-roster' } }),
       plMenuItem({ icon: 'plus', label: 'Add a person', attrs: { 'data-act': 'dl-team-add' } }),
-      plMenuItem({ icon: 'list', label: 'Register: every assignment by person', attrs: { 'data-act': 'dl-open-register' } })
+      plMenuItem({ icon: 'list', label: 'Register: every assignment by person', attrs: { 'data-act': 'dl-open-register' } }),
+      '<div class="pl-menu-sep" role="separator"></div>',
+      plMenuItem({ icon: 'edit', label: 'Draft selected follow-up', attrs: { 'data-act': 'ai-followup-sheet' } }),
+      plMenuItem({ icon: 'verify', label: 'Unresolved promises summary', attrs: { 'data-act': 'ai-promises-sheet' } })
     ].join('');
   }
 
@@ -13476,9 +13547,11 @@
     const on = RT_IDS.filter((id) => rules[id]?.enabled && !rules[id].paused).length;
     const paused = RT_IDS.filter((id) => rules[id]?.enabled && rules[id].paused).length;
     const sum = on ? `${on} on` : paused ? `${paused} paused` : 'Off';
+    const aiSum = typeof plAiPrefs === 'function' && plAiPrefs().optIn ? 'Opted in' : 'Local';
     return `
       <div class="pl-routines-row">
         <button type="button" class="pl-link-btn pl-routines-btn" data-act="routines" aria-haspopup="dialog">${plIcon('clock', 'sm')}<span>Routines</span><span class="pl-routines-sum">${esc(sum)}</span></button>
+        <button type="button" class="pl-link-btn pl-routines-btn" data-act="ai-assist" aria-haspopup="dialog">${plIcon('tools', 'sm')}<span>Assistant</span><span class="pl-routines-sum">${esc(aiSum)}</span></button>
         ${plInstallOfferHtml()}
       </div>`;
   }
@@ -13903,6 +13976,461 @@
         } catch {}
         renderPlanningView();
         return true;
+      default:
+        return w7HandleAct(act, btn);
+    }
+  }
+
+  /* ============================================================================
+     WAVE 7: LANGUAGE ASSISTANCE, SELECTED FOLLOW-UPS, PROMISES & PERSONALIZATION
+     ============================================================================ */
+  let plAiPrefsCache = null;
+
+  function plAiPrefs() {
+    const A = window.PlannerAssistant;
+    if (!A) return { v: 1, owner: 'unpaired', optIn: false, learningEnabled: true, rejected: [] };
+    const owner = plFitOwnerTag();
+    if (!plAiPrefsCache || plAiPrefsCache.owner !== owner) {
+      let saved = null;
+      try {
+        saved = JSON.parse(localStorage.getItem(AI_PREFS_KEY) || 'null');
+      } catch {}
+      plAiPrefsCache = A.openPrefs(saved, owner);
+    }
+    return plAiPrefsCache;
+  }
+
+  function plAiPrefsSave(next) {
+    if (!next || plOwnerBlocked) return;
+    plAiPrefsCache = next;
+    try {
+      localStorage.setItem(AI_PREFS_KEY, JSON.stringify(next));
+    } catch {
+      plStorageError = true;
+    }
+  }
+
+  function plLooksLikeWindowConstraint(text) {
+    const s = String(text || '');
+    if (s.length < 12) return false;
+    const hasWindow = /\b(?:i\s+have|half\s+(?:an\s+)?hour|quarter\s+hour|\d+\s*(?:minutes?|mins?|min))\b|(?:عندي|معي)\s*(?:نص\s*ساعة|ربع\s*ساعة|\d+\s*(?:دقيقة|دقائق|دقايق|min))/i.test(s);
+    const hasConstraint = /\b(?:keep\s+.+\s+fixed|help\s+me\s+start|before\s+(?:maghrib|dohor|dhuhr))\b|(?:خلي|خلّي).+(?:ثابت|ثابتة)|قبل\s*(?:المغرب|الظهر)|ساعدني\s*(?:ابلش|أبلش|نبلش)/i.test(s);
+    return hasWindow && hasConstraint;
+  }
+
+  function plRunWindowConstraint(promptText, extra = {}) {
+    const A = window.PlannerAssistant;
+    if (!A) return null;
+    const model = plModel(Date.now());
+    let prayers = {};
+    try {
+      prayers = computeShiaPrayerTimesForDate(model.tIso);
+    } catch {}
+    return A.interpretConstraintPrompt(promptText, {
+      model,
+      prayers,
+      lockedIds: [...plReviewLockedIds()],
+      chosenFixedId: extra.chosenFixedId || '',
+      chosenTargetId: extra.chosenTargetId || ''
+    });
+  }
+
+  function plOpenAiAssistSheet(initialPrompt = '') {
+    const A = window.PlannerAssistant;
+    if (!A) {
+      showToast('Assistant tools are still loading.');
+      return;
+    }
+    const prev = state.aiAssist || {};
+    const prompt = initialPrompt !== '' ? initialPrompt : prev.prompt || '';
+    const result = prompt.trim() ? plRunWindowConstraint(prompt, prev) : null;
+    state.aiAssist = {
+      prompt,
+      chosenFixedId: prev.chosenFixedId || '',
+      chosenTargetId: prev.chosenTargetId || '',
+      result
+    };
+
+    const prefs = plAiPrefs();
+    const learned = A.inspectLearnedRouting(state.learnedRouting);
+    const sharePreview = A.prepareSharePayload({
+      prefs,
+      kind: 'capture',
+      text: prompt || state.draft?.text || 'Sample request',
+      selectedIds: [],
+      reminders: state.reminders,
+      roster: state.teamRoster
+    }).preview;
+
+    let resultHtml = '';
+    if (result) {
+      if (!result.ok) {
+        const cands = Array.isArray(result.candidates) ? result.candidates : [];
+        resultHtml = `
+          <div class="ai-card" id="ai-window-result" role="status">
+            <strong>${esc(result.question || 'More detail needed')}</strong>
+            ${
+              cands.length
+                ? `<div class="ai-row">${cands
+                    .map(
+                      (c) =>
+                        `<button type="button" class="pl-btn secondary sm" data-act="${result.ambiguousRole === 'fixed' ? 'ai-pick-fixed' : 'ai-pick-target'}" data-id="${esc(c.id)}">${esc(c.title)}</button>`
+                    )
+                    .join('')}</div>`
+                : ''
+            }
+          </div>`;
+      } else {
+        const c = result.constraints;
+        const sugKey = `step:${c.targetId || 'window'}`;
+        const rejected = A.isSuggestionRejected(prefs, sugKey, Date.now());
+        resultHtml = `
+          <div class="ai-card" id="ai-window-result" role="status">
+            <strong>${esc(result.interpretation)}</strong>
+            <div class="ai-chips">
+              <span class="ai-chip tabular">Allowance: ${esc(String(c.allowanceMin))}m</span>
+              ${c.boundaryLabel ? `<span class="ai-chip">${esc(c.boundaryLabel)}</span>` : ''}
+              ${c.fixedTitle ? `<span class="ai-chip">Fixed: ${esc(c.fixedTitle)}</span>` : ''}
+              ${c.targetTitle ? `<span class="ai-chip">Target: ${esc(c.targetTitle)}</span>` : ''}
+            </div>
+            ${
+              result.fitsWhole
+                ? `<div class="ai-row"><button type="button" class="pl-btn primary sm" data-act="ai-apply-whole">Review in Today proposal</button></div>`
+                : result.needsFirstStep && result.firstStep && !rejected
+                  ? `
+                  <div class="pl-field">
+                    <label for="ai-step-title">Suggested editable first step (parent stays intact)</label>
+                    <input type="text" id="ai-step-title" class="pl-input" value="${esc(result.firstStep.title)}">
+                  </div>
+                  <div class="pl-field">
+                    <label for="ai-step-min">Minutes</label>
+                    <input type="number" id="ai-step-min" class="pl-input tabular" min="5" max="120" value="${esc(String(result.firstStep.estMin))}">
+                  </div>
+                  <div class="ai-row">
+                    <button type="button" class="pl-btn primary sm" data-act="ai-save-first-step">Add first step draft</button>
+                    <button type="button" class="pl-btn ghost sm" data-act="ai-reject-sug" data-key="${esc(sugKey)}" data-mode="today">Not today</button>
+                    <button type="button" class="pl-btn ghost sm" data-act="ai-reject-sug" data-key="${esc(sugKey)}" data-mode="permanent">Never suggest</button>
+                  </div>`
+                  : rejected
+                    ? `<p class="pl-quiet">Suggestion hidden per your preference.</p>`
+                    : `<p class="pl-quiet">Nothing fits whole in this window. Edit the allowance above or keep the day clear.</p>`
+            }
+          </div>`;
+      }
+    }
+
+    const body = `
+      <section class="ai-sec" aria-labelledby="ai-win-h">
+        <h3 id="ai-win-h">Fit a constrained window</h3>
+        <p class="ai-note">Describe your window in English or Arabic (for example: “I have half an hour before Maghrib. Keep the call fixed and help me start the report.”). Feasibility runs locally.</p>
+        <label class="sr-only" for="ai-window-prompt">Describe your available window and constraints</label>
+        <textarea id="ai-window-prompt" class="ai-textarea" rows="3" placeholder="I have 30 min before Maghrib. Keep the call fixed and help me start the report.">${esc(prompt)}</textarea>
+        <div class="ai-row">
+          <button type="button" class="pl-btn primary sm" data-act="ai-run-window">Check feasibility</button>
+          <button type="button" class="pl-btn secondary sm" data-act="ai-followup-sheet">Draft follow-up</button>
+          <button type="button" class="pl-btn secondary sm" data-act="ai-promises-sheet">Unresolved promises</button>
+        </div>
+        ${resultHtml}
+      </section>
+
+      <section class="ai-sec" aria-labelledby="ai-pers-h">
+        <h3 id="ai-pers-h">Personalization &amp; learned routing</h3>
+        <p class="ai-note">Choose whether edits teach default business units and windows. Learned tokens never infer availability or staff performance.</p>
+        <div class="ai-row">
+          <button type="button" class="pl-btn secondary sm" data-act="ai-toggle-learning" aria-pressed="${prefs.learningEnabled !== false}">
+            Learn from my edits: ${prefs.learningEnabled !== false ? 'On' : 'Off'}
+          </button>
+          ${learned.length ? `<button type="button" class="pl-btn ghost sm" data-act="ai-clear-learned">Forget all (${learned.length})</button>` : ''}
+        </div>
+        ${
+          learned.length
+            ? `<ul class="ai-token-list">${learned
+                .slice(0, 15)
+                .map(
+                  (t) =>
+                    `<li class="ai-token-row"><span><strong>${esc(t.token)}</strong> · ${esc([t.buId, t.category, t.daySlot, t.assigneeName ? `@${t.assigneeName}` : ''].filter(Boolean).join(' · '))}</span><button type="button" class="pl-btn ghost sm" data-act="ai-forget-token" data-token="${esc(t.token)}">Forget</button></li>`
+                )
+                .join('')}</ul>`
+            : '<p class="pl-quiet">No learned routing tokens saved.</p>'
+        }
+      </section>
+
+      <section class="ai-sec" aria-labelledby="ai-priv-h">
+        <h3 id="ai-priv-h">External AI boundary</h3>
+        <p class="ai-note">Off by default. When enabled, Break down shares only: ${esc(sharePreview.sharedFields.join(', '))}. Excluded: ${esc(sharePreview.excludedFields.join(', '))}.</p>
+        <div class="ai-row">
+          <button type="button" class="pl-btn ${prefs.optIn ? 'secondary' : 'primary'} sm" data-act="ai-toggle-optin" aria-pressed="${Boolean(prefs.optIn)}">
+            ${prefs.optIn ? 'Turn off external AI sharing' : 'Opt in to external AI breakdown'}
+          </button>
+        </div>
+      </section>
+    `;
+
+    plOpenSheet('ai_assist', 'Planning assistant', body, {
+      sub: 'Local feasibility first · explicit human approval for every change',
+      focus: '#ai-window-prompt'
+    });
+  }
+
+  function plOpenAiFollowUpSheet(langOverride = '') {
+    const A = window.PlannerAssistant;
+    if (!A) return;
+    const activeDel = state.reminders.filter((r) => r && !r.completed && !r.deleted && (r.isDelegated || r.assigneeName));
+    const prev = state.aiFollowUp || { selected: {}, lang: 'en', draftText: '', missingEvidence: false };
+    const lang = langOverride || prev.lang || 'en';
+    state.aiFollowUp = { ...prev, lang };
+
+    const listHtml = activeDel.length
+      ? `<div class="ai-check-list">${activeDel
+          .map((r) => {
+            const checked = Boolean(state.aiFollowUp.selected[r.id]);
+            const miss = !r.staffUpdatedAt && !r.staffNote ? ' · No staff update yet' : '';
+            return `<label class="ai-check-row"><input type="checkbox" data-ai-fu-id="${esc(r.id)}"${checked ? ' checked' : ''}><span><strong>${esc(r.title)}</strong><br><span class="pl-quiet">@${esc(r.assigneeName || 'Unassigned')}${r.planDate ? ` · ${esc(r.planDate)}` : ''}${esc(miss)}</span></span></label>`;
+          })
+          .join('')}</div>`
+      : '<p class="pl-quiet">No open delegated assignments.</p>';
+
+    const body = `
+      <section class="ai-sec">
+        <h3>Select updates to include</h3>
+        <p class="ai-note">Only checked assignments are included in the draft. Unselected staff items remain excluded, and nothing is sent automatically.</p>
+        ${listHtml}
+        <div class="ai-row">
+          <button type="button" class="pl-btn primary sm" data-act="ai-build-followup"${activeDel.length ? '' : ' disabled'}>Draft from selected</button>
+          <button type="button" class="pl-btn ghost sm" data-act="ai-followup-lang" data-lang="${lang === 'ar' ? 'en' : 'ar'}">${lang === 'ar' ? 'Switch to English' : 'عربي'}</button>
+        </div>
+        ${
+          state.aiFollowUp.draftText
+            ? `<div class="ai-card" id="ai-followup-result">
+                ${state.aiFollowUp.missingEvidence ? '<span class="ai-missing">Missing evidence flagged on one or more selected items.</span>' : ''}
+                <label for="ai-followup-text">Editable follow-up draft</label>
+                <textarea id="ai-followup-text" class="ai-textarea" rows="4" dir="${lang === 'ar' ? 'rtl' : 'ltr'}">${esc(state.aiFollowUp.draftText)}</textarea>
+                <div class="ai-row"><button type="button" class="pl-btn secondary sm" data-act="ai-copy-followup">Copy draft</button></div>
+              </div>`
+            : ''
+        }
+      </section>
+    `;
+    plOpenSheet('ai_followup', 'Draft follow-up', body, {
+      sub: 'Selected items only · review and edit before sharing',
+      focus: '[data-ai-fu-id], [data-act="ai-build-followup"]'
+    });
+  }
+
+  function plOpenAiPromisesSheet() {
+    const A = window.PlannerAssistant;
+    if (!A) return;
+    const summary = A.summarizePromises({ reminders: state.reminders });
+    const rowsHtml = summary.items.length
+      ? `<ul class="ai-promise-list">${summary.items
+          .map(
+            (p) => `
+            <li class="ai-promise-row" data-promise-id="${esc(p.sourceId)}">
+              <div>
+                <strong>${esc(p.title)}</strong>
+                <div class="pl-quiet">@${esc(p.assigneeName)} · ${esc(p.status)}${p.planDate ? ` · ${esc(p.planDate)}` : ''}</div>
+                ${p.staffNote ? `<div class="pl-quiet">Latest note: “${esc(p.staffNote)}”</div>` : ''}
+                ${p.missing.length ? `<div class="ai-missing">Missing: ${esc(p.missing.join(' · '))}</div>` : ''}
+              </div>
+              <button type="button" class="pl-btn secondary sm" data-act="ai-open-source" data-id="${esc(p.sourceId)}">Open source</button>
+            </li>`
+          )
+          .join('')}</ul>`
+      : '<p class="pl-quiet">No unresolved delegated promises.</p>';
+
+    const body = `
+      <section class="ai-sec">
+        <h3>Unresolved promises (${summary.total})</h3>
+        <p class="ai-note">Every entry links directly to its source assignment. Missing updates or unconfirmed share links stay visibly marked.</p>
+        ${rowsHtml}
+      </section>
+    `;
+    plOpenSheet('ai_promises', 'Unresolved promises', body, {
+      sub: summary.withMissingEvidence ? `${summary.withMissingEvidence} with missing evidence` : 'All active delegated commitments',
+      focus: '[data-act="ai-open-source"], #sheet-close-btn'
+    });
+  }
+
+  function w7HandleAct(act, btn) {
+    const A = window.PlannerAssistant;
+    switch (act) {
+      case 'ai-assist':
+        plOpenAiAssistSheet();
+        return true;
+      case 'ai-from-capture': {
+        const txt = document.getElementById('capture-input')?.value?.trim() || state.draft?.text || '';
+        state.aiAssist = { prompt: txt, chosenFixedId: '', chosenTargetId: '', result: null };
+        plOpenAiAssistSheet(txt);
+        return true;
+      }
+      case 'ai-run-window': {
+        const txt = document.getElementById('ai-window-prompt')?.value?.trim() || '';
+        state.aiAssist = { prompt: txt, chosenFixedId: '', chosenTargetId: '', result: null };
+        plOpenAiAssistSheet(txt);
+        return true;
+      }
+      case 'ai-pick-fixed': {
+        const cur = state.aiAssist || { prompt: '' };
+        const txt = document.getElementById('ai-window-prompt')?.value?.trim() || cur.prompt || '';
+        state.aiAssist = { ...cur, prompt: txt, chosenFixedId: btn.getAttribute('data-id') || '' };
+        plOpenAiAssistSheet(txt);
+        return true;
+      }
+      case 'ai-pick-target': {
+        const cur = state.aiAssist || { prompt: '' };
+        const txt = document.getElementById('ai-window-prompt')?.value?.trim() || cur.prompt || '';
+        state.aiAssist = { ...cur, prompt: txt, chosenTargetId: btn.getAttribute('data-id') || '' };
+        plOpenAiAssistSheet(txt);
+        return true;
+      }
+      case 'ai-apply-whole': {
+        const res = state.aiAssist?.result;
+        if (!res || !res.ok || !res.constraints) return true;
+        closeActiveSheet({ restoreFocus: false });
+        plFitPropose(res.constraints.allowanceMin, {
+          excludeIds: res.constraints.fixedId ? [res.constraints.fixedId] : []
+        });
+        renderPlanningView();
+        document.querySelector('#pl-fit [data-act="fit-apply"], #pl-fit [data-act="fit-cancel"]')?.focus({ preventScroll: true });
+        return true;
+      }
+      case 'ai-save-first-step': {
+        const res = state.aiAssist?.result;
+        if (!A || !res || !res.ok || !res.firstStep) return true;
+        const title = document.getElementById('ai-step-title')?.value?.trim() || res.firstStep.title;
+        const estMin = Math.max(5, Math.min(180, Math.round(Number(document.getElementById('ai-step-min')?.value || res.firstStep.estMin))));
+        const checked = A.validateProposal(
+          { firstStep: { ...res.firstStep, title, estMin } },
+          { reminders: state.reminders, deletedIds: state.deletedIds, lockedIds: [...plReviewLockedIds()], todayIso: todayIso() }
+        );
+        if (!checked.ok) {
+          showToast('That parent plan changed or is no longer active. Review it first.');
+          return true;
+        }
+        const parent = state.reminders.find((r) => r.id === checked.proposal.firstStep.parentId);
+        const created = materializePlannedItem({
+          title: checked.proposal.firstStep.title,
+          category: parent?.category === 'payments' || parent?.category === 'verify' ? 'work' : parent?.category || 'work',
+          buId: parent?.buId || '',
+          planDate: checked.proposal.firstStep.planDate || todayIso(),
+          horizon: 'today',
+          daySlot: checked.proposal.firstStep.daySlot || 'afternoon',
+          estMin: checked.proposal.firstStep.estMin,
+          priority: 'p3',
+          checklist: []
+        });
+        state.reminders.unshift(created);
+        saveLocalState();
+        closeActiveSheet({ restoreFocus: false });
+        renderAll();
+        syncAll().catch(() => {});
+        showToast(`Added first step (${created.estMin}m). “${parent?.title || 'Parent plan'}” stays intact.`);
+        return true;
+      }
+      case 'ai-reject-sug': {
+        if (!A) return true;
+        const sKey = btn.getAttribute('data-key') || '';
+        const mode = btn.getAttribute('data-mode') === 'permanent' ? 'permanent' : 'today';
+        plAiPrefsSave(A.rejectSuggestion(plAiPrefs(), sKey, mode, Date.now()));
+        plOpenAiAssistSheet(state.aiAssist?.prompt || '');
+        showToast(mode === 'permanent' ? 'Suggestion permanently hidden.' : 'Hidden for today.');
+        return true;
+      }
+      case 'ai-toggle-learning': {
+        if (!A) return true;
+        const nextVal = plAiPrefs().learningEnabled === false;
+        plAiPrefsSave(A.setLearningEnabled(plAiPrefs(), nextVal));
+        plOpenAiAssistSheet(state.aiAssist?.prompt || '');
+        renderLiveAdvisorDrawer();
+        return true;
+      }
+      case 'ai-forget-token': {
+        if (!A) return true;
+        const tok = btn.getAttribute('data-token') || '';
+        state.learnedRouting = A.forgetLearnedToken(state.learnedRouting, tok, Date.now());
+        saveLocalState();
+        syncAll().catch(() => {});
+        plOpenAiAssistSheet(state.aiAssist?.prompt || '');
+        showToast(`Forgot learned routing for “${tok}”.`);
+        return true;
+      }
+      case 'ai-clear-learned': {
+        if (!A) return true;
+        state.learnedRouting = A.clearLearnedRouting(Date.now());
+        saveLocalState();
+        syncAll().catch(() => {});
+        plOpenAiAssistSheet(state.aiAssist?.prompt || '');
+        showToast('Cleared all learned routing tokens.');
+        return true;
+      }
+      case 'ai-toggle-optin': {
+        if (!A) return true;
+        const nextOpt = !plAiPrefs().optIn;
+        plAiPrefsSave(A.setOptIn(plAiPrefs(), nextOpt));
+        plOpenAiAssistSheet(state.aiAssist?.prompt || '');
+        renderPlanningView();
+        showToast(nextOpt ? 'External AI breakdown enabled (minimized & redacted).' : 'External AI sharing turned off.');
+        return true;
+      }
+      case 'ai-followup-sheet':
+        plOpenAiFollowUpSheet();
+        return true;
+      case 'ai-followup-lang': {
+        const sel = {};
+        document.querySelectorAll('#sheet-body [data-ai-fu-id]').forEach((cb) => {
+          if (cb.checked) sel[cb.getAttribute('data-ai-fu-id')] = true;
+        });
+        state.aiFollowUp = { ...(state.aiFollowUp || {}), selected: sel };
+        plOpenAiFollowUpSheet(btn.getAttribute('data-lang') || 'en');
+        return true;
+      }
+      case 'ai-build-followup': {
+        if (!A) return true;
+        const sel = {};
+        const selectedIds = [];
+        document.querySelectorAll('#sheet-body [data-ai-fu-id]').forEach((cb) => {
+          const rid = cb.getAttribute('data-ai-fu-id');
+          if (cb.checked && rid) {
+            sel[rid] = true;
+            selectedIds.push(rid);
+          }
+        });
+        const lang = state.aiFollowUp?.lang || 'en';
+        const res = A.draftFollowUp({
+          selectedIds,
+          reminders: state.reminders,
+          deletedIds: state.deletedIds,
+          lockedIds: [...plReviewLockedIds()],
+          lang
+        });
+        if (!res.ok) {
+          showToast(res.reason === 'no-selection' ? 'Select at least one assignment first.' : 'Selected assignment changed; review it first.');
+          return true;
+        }
+        state.aiFollowUp = { selected: sel, lang, draftText: res.draftText, missingEvidence: res.missingEvidence };
+        plOpenAiFollowUpSheet(lang);
+        return true;
+      }
+      case 'ai-copy-followup': {
+        const txt = document.getElementById('ai-followup-text')?.value?.trim() || '';
+        if (!txt) return true;
+        navigator.clipboard?.writeText?.(txt).then(
+          () => showToast('Follow-up draft copied. Review recipient before sending.'),
+          () => showToast('Select and copy the text directly.')
+        );
+        return true;
+      }
+      case 'ai-promises-sheet':
+        plOpenAiPromisesSheet();
+        return true;
+      case 'ai-open-source': {
+        const sid = btn.getAttribute('data-id') || '';
+        closeActiveSheet({ restoreFocus: false });
+        state.activeTab = 'delegated';
+        renderAll();
+        openTaskWorkbenchSheet(sid);
+        return true;
+      }
       default:
         return false;
     }
@@ -15164,6 +15692,8 @@
     state.dlShare = null; // closing a preview (Cancel, Escape, Back, backdrop) records nothing
     state.dlDigest = null;
     state.ecDraft = null; // leaving Evening Close moves nothing; its saved choices resume on the next open
+    state.aiAssist = null;
+    state.aiFollowUp = null;
     document.getElementById('sheet-dialog')?.removeAttribute('data-sheet-kind');
     if (
       state.openSheetKind === 'notifications' &&
