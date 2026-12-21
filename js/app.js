@@ -1380,7 +1380,7 @@
     };
   }
 
-  function loadLocalState(skipSave = false) {
+  function loadLocalState() {
     // Blocked sign-in change: live storage still holds the previous owner's data and is never read into view.
     if (plOwnerBlocked) return;
     try {
@@ -1420,13 +1420,12 @@
       try {
         const raw = JSON.parse(localStorage.getItem(STORAGE_KEY) || 'null');
         if (raw && typeof raw === 'object') {
-          mergeIncomingLedger(raw, false, skipSave);
-        } else {
-          // Only consult the legacy mirror when the primary ledger key is absent.
-          const legacy = JSON.parse(localStorage.getItem(LEGACY_LEDGER_KEY) || 'null');
-          if (legacy && typeof legacy === 'object') {
-            mergeIncomingLedger(legacy, false, skipSave);
-          }
+          mergeIncomingLedger(raw, false);
+        }
+        // Also merge any items saved in theo_personal_ledger_v1 on same origin (removed on quota error in saveLocalState)
+        const legacy = JSON.parse(localStorage.getItem(LEGACY_LEDGER_KEY) || 'null');
+        if (legacy && typeof legacy === 'object') {
+          mergeIncomingLedger(legacy, false);
         }
       } finally {
         syncMergingIncoming = prevMerging;
@@ -6652,7 +6651,7 @@
   // state over RECOVERY_KEY, discarding an unsaved in-memory edit when storage is full, or dropping an active in-flight PATCH ticket.
   function plSyncTabFromStorage() {
     if (plOwnerBlocked || plStorageError || (syncInFlight && plJournal?.active)) return;
-    loadLocalState(true);
+    loadLocalState();
     plActivityLoad();
     plRoutines = null;
     if (window.PlannerRecovery && isStoreKeyShape(CLOUD_KEY)) {
