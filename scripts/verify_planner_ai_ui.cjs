@@ -104,7 +104,12 @@ async function main() {
       await t.click('[data-act="ai-forget-token"][data-token="clinker"]');
       await t.wait(`!fixture.find('[data-act="ai-forget-token"][data-token="clinker"]')`, 'learned token forgotten');
       await t.click('[data-act="ai-toggle-learning"]');
-      await t.wait(`/Learn from my edits:\s*Off/i.test(fixture.text('[data-act="ai-toggle-learning"]'))`, 'learning disabled');
+      await t.wait(`/Learn from my edits:\\s*Off/i.test(fixture.text('[data-act="ai-toggle-learning"]'))`, 'learning disabled');
+      await t.input('I have half an hour before Maghrib. Keep the call fixed and help me start the report.', '#ai-window-prompt');
+      await t.click('[data-act="ai-run-window"]');
+      await t.wait(`!!fixture.find('[data-act="ai-reject-sug"][data-mode="permanent"]')`, 'first-step suggestion reject controls rendered');
+      await t.click('[data-act="ai-reject-sug"][data-mode="permanent"]');
+      await t.wait(`/Suggestion hidden per your preference/i.test(fixture.text('#ai-window-result'))`, 'permanent suggestion rejection persisted in UI');
       await t.click('#sheet-close-btn');
       await t.wait(`!fixture.find('#sheet-backdrop')`, 'closed assistant sheet');
 
