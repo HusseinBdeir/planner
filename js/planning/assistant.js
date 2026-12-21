@@ -356,14 +356,15 @@
     return { ok: true, proposal: out };
   }
 
-  // Bilingual keyword groups for matching natural-language record references
+  // Bilingual keyword groups for matching natural-language record references (one concept hit per group)
   const SYNONYM_GROUPS = [
     ['call', 'phone', 'اتصال', 'مكالمة', 'تلفون'],
-    ['report', 'board', 'تقرير', 'تقارير'],
+    ['report', 'reports', 'تقرير', 'تقارير'],
     ['audit', 'vat', 'ضريبة', 'تدقيق'],
     ['quote', 'pricing', 'عرض', 'تسعير', 'سعر'],
-    ['kiln', 'note', 'furnace', 'plant', 'مجبل', 'ملاحظة', 'فرن'],
-    ['cabana', 'beach', 'chalet', 'شاليه', 'بلانكا', 'كابانا'],
+    ['kiln', 'furnace', 'مجبل', 'فرن'],
+    ['note', 'notes', 'ملاحظة', 'ملاحظات'],
+    ['cabana', 'chalet', 'شاليه', 'كابانا'],
     ['budget', 'موازنة', 'ميزانية'],
     ['supplier', 'مورد']
   ];
@@ -374,7 +375,8 @@
     'خلي', 'خلّي', 'ثابت', 'ثابتة', 'وساعدني', 'ساعدني', 'ابلش', 'أبلش', 'نبلش', 'بلش', 'خلص', 'وخلص', 'في', 'على', 'بـ', 'بالـ'
   ]);
 
-  function expandQueryTokens(phrase) {
+  // Returns an array of concept token-sets (each user query word maps to one concept group so bilingual titles don't double-count)
+  function expandQueryConcepts(phrase) {
     const norm = Engine && Engine.normalizeSpeechTranscript
       ? Engine.normalizeSpeechTranscript(phrase)
       : String(phrase || '');
@@ -385,20 +387,28 @@
       .map((t) => t.replace(/^(?:ال|بال|وال|لل|ب)/, ''))
       .filter((t) => t.length >= 2 && !STOP_REF_WORDS.has(t));
 
-    const expanded = new Set(rawTokens);
+    const concepts = [];
+    const seenKey = new Set();
     for (const tok of rawTokens) {
+      let group = [tok];
       for (const grp of SYNONYM_GROUPS) {
         if (grp.some((w) => w === tok || (tok.length >= 3 && (w.includes(tok) || tok.includes(w))))) {
-          for (const w of grp) expanded.add(w);
+          group = grp;
+          break;
         }
       }
+      const key = group[0];
+      if (!seenKey.has(key)) {
+        seenKey.add(key);
+        concepts.push(group);
+      }
     }
-    return [...expanded];
+    return concepts;
   }
 
   function matchRecordsByPhrase(phrase, activeRecords) {
-    const tokens = expandQueryTokens(phrase);
-    if (!tokens.length) return [];
+    const concepts = expandQueryConcepts(phrase);
+    if (!concepts.length) return [];
     const scored = [];
     for (const r of activeRecords) {
       if (!r || isInactiveRecord(r)) continue;
@@ -408,16 +418,16 @@
         .split(/\s+/)
         .map((t) => t.replace(/^(?:ال|بال|وال|لل|ب)/, ''));
       let hits = 0;
-      for (const tok of tokens) {
-        if (hay.includes(tok) || hayNorm.some((w) => w === tok || (tok.length >= 3 && w.includes(tok)))) {
-          hits += 1;
-        }
+      for (const group of concepts) {
+        const matchedConcept = group.some(
+          (tok) => hay.includes(tok) || hayNorm.some((w) => w === tok || (tok.length >= 3 && w.includes(tok)))
+        );
+        if (matchedConcept) hits += 1;
       }
       if (hits > 0) scored.push({ record: r, hits });
     }
     if (!scored.length) return [];
     const maxHits = Math.max(...scored.map((s) => s.hits));
-    // If multiple distinct records match the user's noun (e.g., two "call" records for "the call"), keep all matches with maxHits so collisions surface cleanly.
     return scored.filter((s) => s.hits === maxHits).map((s) => s.record);
   }
 
@@ -623,23 +633,54 @@
     };
   }
 
-  // Extract inline colon steps when a clause inside a multi-clause dump has "goal: step 1, step 2, step 3"
-  function enrichColonChecklist(item) {
-    if (Array.isArray(item.checklist) && item.checklist.length > 0) return item;
-    const raw = String(item.raw || item.title || '');
+  // Pre-extract inline "goal: step 1, step 2, step 3" before splitting verbs so action-verb checklist items stay attached to their parent task
+  function splitColonChecklistClause(clause) {
+    const raw = String(clause || '').trim();
     const colonIdx = raw.indexOf(':');
-    if (colonIdx < 4 || colonIdx >= raw.length - 4) return item;
+    if (colonIdx < 4 || colonIdx >= raw.length - 4) return { head: raw, checklist: null };
     const head = raw.slice(0, colonIdx).trim();
     const tail = raw.slice(colonIdx + 1).trim();
-    // Ignore clock times like 10:30
-    if (/\d$/.test(head) && /^\d/.test(tail)) return item;
-    const parts = tail.split(/\s*(?:,|،|and\s+|و\s+)\s*/i).map((s) => cleanText(s, 140)).filter((s) => s.length >= 3);
-    if (parts.length < 2) return item;
+    if (/\d$/.test(head) && /^\d/.test(tail)) return { head: raw, checklist: null };
+    const parts = tail
+      .split(/\s*(?:,|،)\s*/)
+      .map((s) => cleanText(s, 140))
+      .filter((s) => s.length >= 3);
+    if (parts.length < 2) return { head: raw, checklist: null };
     return {
-      ...item,
-      title: cleanText(head, 200) || item.title,
+      head,
       checklist: parts.slice(0, 8).map((text, idx) => ({ id: `st_c_${idx}`, text, done: false }))
     };
+  }
+
+  function refineBilingualFields(item, rawClause) {
+    const next = { ...item };
+    const text = String(rawClause || next.raw || next.title || '');
+    // Trailing $ amounts common in Lebanese Arabic/French ("2500$", "1,200$")
+    if (!Number(next.amount)) {
+      const trailUsd = /(?:^|[^\d])(\d{1,3}(?:,\d{3})+|\d+)(?:\.\d+)?\s*\$/i.exec(text);
+      if (trailUsd) {
+        const amt = Number(trailUsd[1].replace(/,/g, ''));
+        if (Number.isFinite(amt) && amt > 0) {
+          next.amount = amt;
+          if (/(?:ادفع|دفع|حول|حوّل|سدد|سدّد|\bpay\b|\btransfer\b|\bwire\b)/i.test(text) && next.category === 'work') {
+            next.category = 'payments';
+          }
+        }
+      }
+    }
+    // Definite-article Arabic domain words & multi-hit BU tie-breaking (e.g. "Blanca pool pump" -> hospitality over generic pump)
+    const hospHits = (text.match(/\b(?:blanca|la\s*una|palms|voile|platinum|resort|pool|cabana|chalet|beach)\b|(?:ال)?(?:بلانكا|بالمز|مسبح|شاليه|منتجع)/gi) || []).length;
+    const mfgHits = (text.match(/\b(?:wtc|bbc|clinker|quarry|crusher|filter\s*press|mixer|concrete|kiln)\b|(?:ال)?(?:مجبل|باطون|ترابة|كسارة|فلتر|خلاط|مزرعة)/gi) || []).length;
+    if (hospHits >= 2 && hospHits > mfgHits) {
+      next.buId = 'hospitality';
+    } else if (!next.buId && /(?:ال)?(?:قابضة|ضريبة|رواتب|معاشات|محاسب|مصرف|بنك)/i.test(text)) {
+      next.buId = 'holding';
+    } else if (!next.buId && /(?:ال)?(?:عقار|عقارات|إيجار|ايجار|تأمين|بوليصة)/i.test(text)) {
+      next.buId = 'realestate_ins';
+    } else if (!next.buId && /(?:ال)?(?:شكمان|كوري|شاحنة|شاحنات|جمرك|قطع\s*غيار)/i.test(text)) {
+      next.buId = 'trading';
+    }
+    return next;
   }
 
   // Pilot 2A: Mixed Arabic + English capture with highlighted people/dates/BUs and namesake collision detection.
@@ -648,30 +689,44 @@
     if (!cleanRaw || !Engine) {
       return { items: [], highlights: { people: [], dates: [], bus: [], amounts: [] }, ambiguities: [], keepLocal: true };
     }
-    // Split on Arabic semicolon ؛ and standard semicolons/newlines cleanly while preserving each segment's colon checklist
     const roster = Array.isArray(ctx.roster) ? ctx.roster : [];
     const rosterNames = [...new Set(roster.map((m) => String(m?.name || '').trim()).filter(Boolean))];
     const effectiveLearned = ctx.learningEnabled === false ? { tokens: {}, updatedAt: 0 } : ctx.learnedRouting;
 
-    const preSplit = cleanRaw
+    const semiSplit = cleanRaw
       .replace(/؛/g, ';')
       .split(/\s*;\s*|\r?\n+/)
       .map((s) => s.trim())
       .filter(Boolean);
 
+    const clauses = [];
+    for (const seg of semiSplit.length > 1 ? semiSplit : [cleanRaw]) {
+      if (seg.includes(':')) {
+        clauses.push(seg);
+      } else {
+        const subParts = seg
+          .split(/\s+\band\s+(?=(?:check|ask|call|pay|verify|prepare|inspect|review|send)\b)/i)
+          .map((s) => s.trim())
+          .filter(Boolean);
+        clauses.push(...subParts);
+      }
+    }
+
     const rawItems = [];
     let anyNeedsRefine = false;
-    for (const clause of preSplit.length > 1 ? preSplit : [cleanRaw]) {
-      const parsed = Engine.parseAndPlanText(clause, {
+    for (const clause of clauses) {
+      const { head, checklist } = splitColonChecklistClause(clause);
+      const parsed = Engine.parseAndPlanText(head, {
         nowMs: ctx.now,
         timeZone: ctx.timeZone || 'Asia/Beirut',
         knownStaff: rosterNames.length ? rosterNames : undefined,
         existingReminders: ctx.existingReminders || [],
         learnedRouting: effectiveLearned
       });
-      if (parsed.needsAiRefinement) anyNeedsRefine = true;
+      if (parsed.needsAiRefinement || checklist) anyNeedsRefine = true;
       for (const it of parsed.items || []) {
-        rawItems.push(enrichColonChecklist(it));
+        const withSteps = checklist && (!it.checklist || !it.checklist.length) ? { ...it, raw: clause, checklist } : it;
+        rawItems.push(refineBilingualFields(withSteps, clause));
       }
     }
 
