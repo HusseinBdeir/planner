@@ -2453,6 +2453,20 @@
       return { items: [], summary: '', needsAiRefinement: false };
     }
     const selIso = captureDefaultIso();
+    const applyMultiEdits = (list) => {
+      if (
+        !Array.isArray(list) ||
+        list.length <= 1 ||
+        state.draft.multiEditsForText !== cleanText ||
+        !state.draft.multiEdits
+      ) {
+        return list;
+      }
+      return list.map((it, idx) => {
+        const patch = state.draft.multiEdits[idx];
+        return patch ? { ...it, ...patch } : it;
+      });
+    };
 
     if (
       state.draft.decomposedItems &&
@@ -2460,7 +2474,7 @@
       state.draft.decomposedItems.length > 0 &&
       state.draft.decomposedForText === cleanText
     ) {
-      const cloned = state.draft.decomposedItems.map((it) => ({ ...it }));
+      const cloned = applyMultiEdits(state.draft.decomposedItems.map((it) => ({ ...it })));
       if (cloned.length === 1) {
         applySingleDraftOverrides(cloned[0], overrides);
       }
@@ -2477,21 +2491,6 @@
       aiPrefs && aiPrefs.learningEnabled === false
         ? { tokens: {}, updatedAt: 0 }
         : state.learnedRouting;
-
-    const applyMultiEdits = (list) => {
-      if (
-        !Array.isArray(list) ||
-        list.length <= 1 ||
-        state.draft.multiEditsForText !== cleanText ||
-        !state.draft.multiEdits
-      ) {
-        return list;
-      }
-      return list.map((it, idx) => {
-        const patch = state.draft.multiEdits[idx];
-        return patch ? { ...it, ...patch } : it;
-      });
-    };
 
     if (window.PlannerAssistant?.parseBilingualCapture && (!aiPrefs || aiPrefs.pilot2Enabled !== false)) {
       const bi = window.PlannerAssistant.parseBilingualCapture(cleanText, {
@@ -2535,6 +2534,8 @@
 
     if (res.items.length === 1) {
       applySingleDraftOverrides(res.items[0], overrides);
+    } else if (res.items.length > 1) {
+      res.items = applyMultiEdits(res.items);
     }
     return res;
   }
@@ -5536,6 +5537,8 @@
     state.draft.decomposedItems = nextItems;
     state.draft.decomposedForText = rawText;
     state.draft.excludedMultiIdx = {};
+    state.draft.multiEdits = null;
+    state.draft.multiEditsForText = '';
     state.aiDecomposeBusy = false;
     renderLiveAdvisorDrawer();
 
@@ -14213,6 +14216,11 @@
         const sugKey = `step:${c.targetId || 'window'}`;
         const rejected = A.isSuggestionRejected(prefs, sugKey, Date.now());
         const matched = Array.isArray(result.matchingRecords) ? result.matchingRecords : [];
+        const optIds = new Set(activeItems.slice(0, 30).map((r) => r.id));
+        const optionPool = [
+          ...activeItems.slice(0, 30),
+          ...activeItems.filter((r) => !optIds.has(r.id) && (r.id === c.fixedId || r.id === c.targetId))
+        ];
         resultHtml = `
           <div class="ai-card" id="ai-window-result" role="status">
             <strong dir="auto">${esc(result.interpretation)}</strong>
@@ -14234,14 +14242,14 @@
                 <label for="ai-con-fixed">Keep fixed</label>
                 <select id="ai-con-fixed" class="pl-input">
                   <option value="__none__"${!c.fixedId ? ' selected' : ''}>None</option>
-                  ${activeItems.slice(0, 30).map((r) => `<option value="${esc(r.id)}"${c.fixedId === r.id ? ' selected' : ''}>${esc(r.title)}</option>`).join('')}
+                  ${optionPool.map((r) => `<option value="${esc(r.id)}"${c.fixedId === r.id ? ' selected' : ''}>${esc(r.title)}</option>`).join('')}
                 </select>
               </div>
               <div class="pl-field">
                 <label for="ai-con-target">Target plan</label>
                 <select id="ai-con-target" class="pl-input">
                   <option value="__none__"${!c.targetId ? ' selected' : ''}>Auto-select best fit</option>
-                  ${activeItems.slice(0, 30).map((r) => `<option value="${esc(r.id)}"${c.targetId === r.id ? ' selected' : ''}>${esc(r.title)} (${esc(String(r.estMin || 20))}m)</option>`).join('')}
+                  ${optionPool.map((r) => `<option value="${esc(r.id)}"${c.targetId === r.id ? ' selected' : ''}>${esc(r.title)} (${esc(String(r.estMin || 20))}m)</option>`).join('')}
                 </select>
               </div>
             </div>
@@ -14562,7 +14570,8 @@
           planDate,
           horizon: planDate ? horizonFromIso(planDate) : 'backlog',
           daySlot: ['morning', 'afternoon', 'evening'].includes(daySlot) ? daySlot : 'morning',
-          estMin: Number.isFinite(rawEst) ? Math.max(5, Math.min(240, Math.round(rawEst))) : 20
+          estMin: Number.isFinite(rawEst) ? Math.max(5, Math.min(240, Math.round(rawEst))) : 20,
+          ...(planDate ? {} : { hasAlarm: false, dueAt: 0, matureAt: 0, isHold: false })
         };
         closeActiveSheet({ restoreFocus: false });
         renderLiveAdvisorDrawer();
@@ -19043,6 +19052,8 @@
         state.draft.decomposedItems = null;
         state.draft.decomposedForText = '';
         state.draft.excludedMultiIdx = {};
+        state.draft.multiEdits = null;
+        state.draft.multiEditsForText = '';
         renderLiveAdvisorDrawer();
         return;
       }
@@ -21582,7 +21593,9 @@
       }
       if (e.key === AI_PREFS_KEY) {
         plAiPrefsCache = null;
-        if (state.sheet?.kind === 'ai_assist') plOpenAiAssistSheet(state.aiAssist?.prompt || '');
+        if (state.openSheetKind === 'pl_ai_assist' && !document.getElementById('sheet-backdrop')?.hidden) {
+          plOpenAiAssistSheet(state.aiAssist?.prompt || '');
+        }
         requestBackgroundRender();
         return;
       }
