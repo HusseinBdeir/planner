@@ -221,17 +221,21 @@
       !(item.local === null && r.local === null && r.id === item.id)) };
     if (choice === 'remote') return next;
     const local = cells(view(j));
-    if (choice === 'copy' && item.kind === 'reminders' && item.local && validId(newId) &&
+    if (choice === 'copy' && (item.kind === 'reminders' || item.kind === 'teamRoster') && item.local && validId(newId) &&
         !keysFor(newId.trim()).some(k => local.has(k))) {
       const r = item.local;
-      const checklist = Array.isArray(r.checklist) ? r.checklist.map(step => object(step)
-        ? { id: step.id, text: step.text ?? step.title, done: !!(step.done || step.completed) } : step) : [];
-      local.set('reminders:' + newId.trim(), { kind: 'reminders', value: { id: newId.trim(),
-        title: r.title, notes: r.notes || '', checklist, priority: r.priority, buId: r.buId,
-        daySlot: r.daySlot, estMin: r.estMin, estSource: r.estSource, amount: r.amount,
-        category: ['people', 'payments', 'shipping', 'verify'].includes(r.category) ? 'work' : r.category,
-        kind: 'parked', horizon: 'backlog', planDate: '', completed: false, hasAlarm: false,
-        dueAt: 0, matureAt: 0, recur: 'none', createdAt: now, updatedAt: now } });
+      if (item.kind === 'teamRoster') {
+        local.set('teamRoster:' + newId.trim(), { kind: 'teamRoster', value: { ...clone(r), id: newId.trim(), updatedAt: now } });
+      } else {
+        const checklist = Array.isArray(r.checklist) ? r.checklist.map(step => object(step)
+          ? { id: step.id, text: step.text ?? step.title, done: !!(step.done || step.completed) } : step) : [];
+        local.set('reminders:' + newId.trim(), { kind: 'reminders', value: { id: newId.trim(),
+          title: r.title, notes: r.notes || '', checklist, priority: r.priority, buId: r.buId,
+          daySlot: r.daySlot, estMin: r.estMin, estSource: r.estSource, amount: r.amount,
+          category: ['people', 'payments', 'shipping', 'verify'].includes(r.category) ? 'work' : r.category,
+          kind: 'parked', horizon: 'backlog', planDate: '', completed: false, hasAlarm: false,
+          dueAt: 0, matureAt: 0, recur: 'none', createdAt: now, updatedAt: now } });
+      }
     } else if (choice === 'local' && item.remote !== null) {
       const updatedAt = Math.max(now, stamp(item.local) + 1, stamp(item.remote) + 1);
       if (item.local === null) for (const k of keysFor(item.id)) local.set(k, null);

@@ -93,12 +93,34 @@
 
   function defer(s, reminder, actionId, now) {
     const rule = s.rules.park, key = seriesKey(reminder);
-    if (!rule?.enabled || rule.paused || !key || !actionId || reminder.deleted || reminder.completed) return s;
+    if (!rule?.enabled || rule.paused || !key || !actionId || reminder.deleted || reminder.completed || reminder.kind === 'parked') return s;
     const events = s.deferrals.find(d => d.key === key)?.events || [];
     if (events.length >= 2 || events.includes(actionId)) return s;
     const deferrals = [...s.deferrals.filter(d => d.key !== key), { key, events: [...events, actionId] }];
     return log({ ...s, deferrals }, 'park', 'deferred', now, events.length + 1);
   }
+
+  function clearDeferrals(s, key, now) {
+    if (!belongs(key, 'park')) return s;
+    const deferrals = s.deferrals.filter(d => d.key !== key);
+    const runs = s.runs.filter(r => r.key !== key);
+    if (deferrals.length === s.deferrals.length && runs.length === s.runs.length) return s;
+    return log({ ...s, deferrals, runs }, 'park', 'parked', now);
+  }
+
+  function inQuietHours(s, now) {
+    if (!s || !s.rules) return false;
+    return ids.some(id => s.rules[id]?.enabled && !s.rules[id]?.paused && s.rules[id]?.quiet && quiet(s.rules[id].quiet, now));
+  }
+
+  const parkEligible = (r, now) => {
+    if (!r || r.deleted || r.completed || r.completedAt || ['done', 'completed', 'verified'].includes(r.status)) return false;
+    if (r.verified || r.verifiedAt || r.delegationStatus === 'verified' || r.kind === 'parked') return false;
+    if (r.isHold || r.matureAt || ['wait', 'payment', 'hold', 'timer'].includes(r.kind) || ['verify', 'shipping', 'payments'].includes(r.category)) return false;
+    if (r.isDelegated || r.assigneeId || r.assigneeName || r.delegationStatus || r.taskToken) return false;
+    if (r.snoozedUntil > now || r.snoozeUntil > now || r.status === 'snoozed') return false;
+    return true;
+  };
 
   function evaluate(s, { model, event, fajrAt, fit = {} }) {
     const { now, tIso } = model;
@@ -130,12 +152,10 @@
       if (outstanding.length) offer('promises', 'promises', outstanding.map(r => r.id));
     }
     if (visit && enabled('park') && state.deferrals.some(d => d.events.length >= 2)) {
-      proposal ||= Proposal.propose({ ...fit, model, allowance: 0 });
-      const eligible = new Set([...proposal.items, ...proposal.exclusions.filter(e =>
-        ['no-fit', 'alternative', 'series', 'needs-estimate'].includes(e.reason))].map(r => r.id));
+      const activePool = Array.isArray(model.active) ? model.active : (model.buckets?.earlier || []);
       for (const d of state.deferrals) {
         if (d.events.length < 2) continue;
-        const members = model.buckets.earlier.filter(r => eligible.has(r.id) && seriesKey(r) === d.key);
+        const members = activePool.filter(r => parkEligible(r, now) && seriesKey(r) === d.key);
         if (members.length) offer('park', d.key, members.map(r => r.id));
       }
     }
@@ -149,5 +169,5 @@
       suggestions: ctx ? evaluate(sample, ctx).suggestions : [] };
   }
 
-  return { open, configure, preview, evaluate, defer, suppress, remove };
+  return { open, configure, preview, evaluate, defer, clearDeferrals, inQuietHours, suppress, remove };
 });
