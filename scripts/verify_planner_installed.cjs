@@ -86,13 +86,25 @@ async function staticOnly(t) {
     assert.equal(name, 'bhf-planner-v' + version);
     assert.ok(!u.search || u.search === '?v=' + version, 'private or stale query in cache ' + u.pathname);
     const file = u.pathname.slice(1) || 'index.html';
-    assert.match(file, /^(?:index\.html|manifest\.json|js\/[\w/]+\.js|css\/[\w-]+\.css|icon[-\w]*\.(?:png|svg))$/);
+    assert.match(file, /^(?:index\.html|manifest\.json|js\/[\w/]+\.js|css\/[\w-]+\.css|icon[-\w]*\.(?:png|svg)|assets\/fonts\/[\w-]+\.woff2)$/);
     assert.equal(hash, crypto.createHash('sha256').update(asset(file)).digest('hex'), 'stale cached bytes for ' + file);
     found.add(file);
   }
   const linked = [...String(asset('index.html')).matchAll(/(?:src|href)=["'](?:\.\/)?((?:js|css)\/[^"'?]+\.(?:css|js))/g)];
   for (const file of ['index.html', 'js/app.js', 'manifest.json', ...linked.map(m => m[1])]) assert.ok(found.has(file), 'offline shell missing ' + file);
+  const fonts = [...String(asset('css/ledger.css')).matchAll(/url\('\.\.\/(assets\/fonts\/[\w-]+\.woff2)'\)/g)].map(m => m[1]);
+  assert.equal(fonts.length, 2, 'the look uses two font files');
+  for (const file of fonts) assert.equal(found.has(file), !t.env.noFonts, 'offline lettering ' + file);
 }
+
+// A font that cannot be fetched must not stop the release from installing or from opening offline.
+ui.fonts = async t => {
+  await online(t);
+  await staticOnly(t);
+  await offline(t);
+  await t.restart();
+  assert.ok(t.env.fromWorker, 'offline launch without the fonts missed the shell');
+};
 
 ui.upgrade = async t => {
   await online(t);
@@ -684,7 +696,7 @@ async function main() {
     ]
   } });
   const options = {
-    upgrade: { prior: true },
+    upgrade: { prior: true }, fonts: { noFonts: true },
     auth: { audit: true },
     signout: { audit: true },
     insets: { standalone: true },

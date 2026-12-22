@@ -61,7 +61,7 @@ assert.ok(!inside(REPO_ROOT, OUT) && !inside(APP_ROOT, OUT), `output must stay o
 const RELAY_HOST = 'theo-edge-relay.husseinbdeir.workers.dev';
 const FONT_HOSTS = ['fonts.googleapis.com', 'fonts.gstatic.com'];
 const STORE_KEY = crypto.createHash('sha256').update('layout-baseline-test-key', 'utf8').digest('hex');
-const MIME = { '.html': 'text/html; charset=utf-8', '.css': 'text/css; charset=utf-8', '.js': 'application/javascript; charset=utf-8', '.json': 'application/json; charset=utf-8', '.png': 'image/png', '.svg': 'image/svg+xml' };
+const MIME = { '.html': 'text/html; charset=utf-8', '.css': 'text/css; charset=utf-8', '.js': 'application/javascript; charset=utf-8', '.json': 'application/json; charset=utf-8', '.png': 'image/png', '.svg': 'image/svg+xml', '.woff2': 'font/woff2' };
 
 // Test clock: every page starts at Saturday 19 Dec 2026, 10:00 in Beirut (the day in the plan's
 // screenshot) and runs in real time from there, so a whole run stays within a few minutes of 10:00.
@@ -95,7 +95,7 @@ const VIEWS = [
 ];
 const FIRST_ACTION_MAX_TOP = 320; // plan: phone first ready action or earlier-plans review starts within 320 CSS px
 const MIN_TOUCH = 44;
-const SINGLE_COLUMN_MAX = 820; // one centred agenda when Day has no useful context
+const SINGLE_COLUMN_MAX = 820; // one readable agenda column when Day has no useful context
 
 // ---------------------------------------------------------------- selector contract
 // One entry per thing the checks touch. Each value is a selector list: the Wave 2 markup (read from
@@ -146,7 +146,7 @@ const SEL = {
   allDateRow: '[data-all-group]', // one group per date in the All dates overview
   goToday: '[data-act="go-today"], .active-date-btn[data-plan-date="all"]',
   upcoming: '#pl-coming [data-plan-date="{date}"], .horizon-day-cell[data-plan-date="{date}"]',
-  nextPrayer: '.pl-prayer-link, .pl-prayer-line',
+  nextPrayer: '.pl-prayer-link, .pl-prayer-line, #btn-prayer-hud', // on a laptop the rail names the next prayer on every screen
   planTools: '[data-act="open-plan-tools"]',
   // Day body
   readyCard: '#pl-ready, .day-outcomes-card:has([data-goto-tasks-filter="ready"])',
@@ -1354,11 +1354,12 @@ flow('day-empty-review', 'An empty day offers review of all 20 earlier plans. Le
   await t.shows({ today: 0, earlier: 20, tuesday: 2 }, 'after Leave for later');
 });
 
-flow('day-no-context', 'With no Earlier or upcoming work, Day keeps one centred column and an editable example', 'blank', async (t, fx, vp) => {
+flow('day-no-context', 'With no Earlier or upcoming work, Day keeps one readable column on the shared left edge and an editable example', 'blank', async (t, fx, vp) => {
   if (vp === 'desktop') {
-    const main = await t.rect('dayMain');
-    const right = VIEWPORTS.desktop.width - (main.x + main.w);
-    t.check(main.w <= SINGLE_COLUMN_MAX && Math.abs(main.x - right) <= 24, `the Day column is ${main.w}px wide at x=${main.x}; expected one centred column of at most ${SINGLE_COLUMN_MAX}px`);
+    const main = await t.rect('#pl-body');
+    // Every page starts on the same left edge beside the rail, so a quiet day must not shift or stretch.
+    const title = await t.rect('dayTitle');
+    t.check(main.w <= SINGLE_COLUMN_MAX && title && Math.abs(main.x - title.x) <= 2, `the Day column is ${main.w}px wide at x=${main.x} under a title at x=${title && title.x}; expected one column of at most ${SINGLE_COLUMN_MAX}px on the title's edge`);
   }
   await t.need('[data-example-text]');
   const example = (await t.attrs('[data-example-text]', ['data-example-text']))[0];
@@ -1492,6 +1493,29 @@ async function openMove(t, v) {
   } else throw new Pending('rowMove');
   return true;
 }
+
+flow('sheet-actions-fit', 'Every action at the foot of New plan and Plan details stays inside the sheet at a full touch size', 'populated', async (t) => {
+  const outside = async (name) => {
+    const bad = await t.ev(`(() => {
+      const box = document.querySelector('#sheet-dialog').getBoundingClientRect();
+      const all = [...document.querySelectorAll('#sheet-dialog .np-footer button')].filter((b) => b.getClientRects().length);
+      if (all.length < 3) return ['only ' + all.length + ' actions'];
+      return all.filter((b) => { const r = b.getBoundingClientRect(); return r.left < box.left || r.right > Math.min(box.right, innerWidth) + 0.5 || r.bottom > innerHeight + 0.5 || r.height < 43.5 || b.scrollWidth > b.clientWidth + 1; })
+        .map((b) => b.textContent.trim() + ' ' + Math.round(b.getBoundingClientRect().right) + ' of ' + Math.round(box.right));
+    })()`);
+    t.check(bad.length === 0, `${name}: ${bad.join(', ')} outside the sheet or cut`);
+  };
+  await t.click('rowOpen', { id: 'p_today_2' });
+  await t.need('detailSave');
+  await outside('Plan details');
+  await t.closeSheet();
+  await t.ev("(() => { const i = document.getElementById('capture-input'); i.focus(); i.value = 'Call Karim tomorrow'; i.dispatchEvent(new Event('input', { bubbles: true })); })()");
+  await sleep(300);
+  await t.ev("document.getElementById('btn-draft-details').click()");
+  await t.need('newPlanTitle');
+  await outside('New plan');
+  await t.closeSheet();
+}, { vps: ['phone', 'desktop', 'narrow'] });
 
 flow('row-move', 'Moving a plan takes at most three actions from its row, says where it went and can be undone', 'populated', async (t) => {
   const v = { id: 'p_today_2' };
@@ -2089,11 +2113,20 @@ async function rowAction(t, key, text, v, rowKey = 'delRow') {
   return t.tap(key, text);
 }
 
-flow('tasks-order', 'Tasks leads with Ready to verify, then active work, then waiting holds, each plan once', 'populated', async (t) => {
+flow('tasks-order', 'Tasks leads with Ready to verify, then active work, with waiting holds after or beside it, each plan once', 'populated', async (t, fx, vp) => {
   await t.tab('tasks');
   const y = await tops(t, 'row', ['p_ready_hold', 'p_del_done', 'p_today_1', 'p_old_1', 'p_ship', 'p_pay']);
   t.check(above(y, ['p_ready_hold', 'p_del_done'], ['p_today_1', 'p_old_1']), 'ready-to-verify items must lead Tasks');
-  t.check(above(y, ['p_today_1', 'p_old_1'], ['p_ship', 'p_pay']), 'active work must come before waiting holds');
+  if (vp === 'desktop') {
+    // On a laptop waiting holds sit in their own column to the right, and still follow active work in reading order.
+    const active = await t.rect('row', { id: 'p_today_1' });
+    const waiting = await t.rect('row', { id: 'p_ship' });
+    const order = await t.attrs('anyRow', ['data-row-id']);
+    t.check(waiting.x >= active.x + active.w && Math.max(order.indexOf('p_today_1'), order.indexOf('p_old_1')) < Math.min(order.indexOf('p_ship'), order.indexOf('p_pay')),
+      'waiting holds must sit beside active work and come after it in reading order');
+  } else {
+    t.check(above(y, ['p_today_1', 'p_old_1'], ['p_ship', 'p_pay']), 'active work must come before waiting holds');
+  }
   const rows = await t.attrs('anyRow', ['data-row-id']);
   t.check(new Set(rows).size === rows.length, `Tasks lists ${rows.length} rows for ${new Set(rows).size} plans`);
 });

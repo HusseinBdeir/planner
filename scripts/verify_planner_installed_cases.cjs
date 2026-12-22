@@ -40,6 +40,7 @@ const cases = {
   recovery: 'Durable operation IDs, lost and delayed acknowledgements, owner scope, same-plan conflict and remote deletion',
   upgrade: 'Activate the new shell over 45.7.0, preserve NAV and unsynced work, retire stale code, open offline',
   cache: 'Only static shell files and designated NAV entries survive. No private query, API, shared text or staff token',
+  fonts: 'A font that cannot be fetched never stops a release from installing or opening offline',
   post: 'A controlled POST redirects locally to the encoded private fragment. Edit and explicitly save once',
   legacy: 'Legacy query becomes a scrubbed editable draft. No upload or write before confirmation',
   offline: 'Save here once, kill the renderer, cold open offline with freshness and draft, reconnect and converge',

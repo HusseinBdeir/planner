@@ -9,6 +9,7 @@ const APP_SHELL = [
   './',
   './index.html',
   './css/command.css?v=45.9.0',
+  './css/ledger.css?v=45.9.0',
   './js/endpoints.js?v=45.9.0',
   './js/planner_engine.js?v=45.9.0',
   './js/planning/snapshot.js?v=45.9.0',
@@ -25,12 +26,19 @@ const APP_SHELL = [
   './icon-512.png?v=45.9.0',
   './icon-512-maskable.png?v=45.9.0'
 ];
+// Lettering is cached for offline use but never decides whether a release installs: a missing font falls back to
+// the system one, while a missing entry above stops the install.
+const FONT_FILES = ['./assets/fonts/archivo-latin.woff2', './assets/fonts/plus-jakarta-sans-latin.woff2'];
 
 self.addEventListener('install', (event) => {
   event.waitUntil(
     caches
       .open(CACHE_NAME)
-      .then((cache) => cache.addAll(APP_SHELL.map((u) => new Request(u, { cache: 'reload' }))))
+      .then((cache) =>
+        cache
+          .addAll(APP_SHELL.map((u) => new Request(u, { cache: 'reload' })))
+          .then(() => Promise.allSettled(FONT_FILES.map((u) => cache.add(new Request(u, { cache: 'reload' })))))
+      )
       .then(() => self.skipWaiting())
   );
 });
@@ -382,7 +390,7 @@ self.addEventListener('notificationclick', (event) => {
 
 // Cache only the release bundle. Never put a URL containing a private
 // draft, staff token or authentication code into the app shell.
-const shellByPath = new Map(APP_SHELL.map((file) => [new URL(file, self.registration.scope).pathname, file]));
+const shellByPath = new Map([...APP_SHELL, ...FONT_FILES].map((file) => [new URL(file, self.registration.scope).pathname, file]));
 const sharePath = new URL('./share-target', self.registration.scope).pathname;
 async function openSharedDraft(request) {
   let draft = '';

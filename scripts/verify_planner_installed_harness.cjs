@@ -96,7 +96,7 @@ async function server(env) {
       return res.end('<!doctype html><title>Isolated setup</title>');
     }
     if (file === 'private.json' || file === 'api/probe') return res.end('fixture');
-    if (req.method !== 'GET' || !/^(?:(?:js|css|assets)\/[\w/-]+|[\w-]+)\.(?:js|html|css|json|svg|png)$/.test(file)) {
+    if (req.method !== 'GET' || !/^(?:(?:js|css|assets)\/[\w/-]+|[\w-]+)\.(?:js|html|css|json|svg|png|woff2)$/.test(file) || (env.noFonts && file.endsWith('.woff2'))) {
       res.writeHead(404); return res.end();
     }
     try {
@@ -188,7 +188,7 @@ async function start() {
     const { browserContextId } = await cdp.send('Target.createBrowserContext');
     const initial = options.initial || ledger;
     const relay = new Relay(initial);
-    Object.assign(env, { prior: !!options.prior, offline: false, errors: [], requests: [], relay });
+    Object.assign(env, { prior: !!options.prior, noFonts: !!options.noFonts, offline: false, errors: [], requests: [], relay });
     let session, target, handler, crashed;
     const S = (m, params = {}) => cdp.send(m, params, session);
     const ev = async expression => {

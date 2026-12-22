@@ -6171,7 +6171,7 @@
             : it.delegationStatus === 'seen'
               ? '👀 Seen'
               : '📨 Open';
-      const priTag = it.priority === 'p1' ? ' [P1 URGENT]' : it.priority === 'p2' ? ' [P2 HIGH]' : '';
+      const priTag = it.priority === 'p1' ? ' [P1 URGENT]' : it.priority === 'p2' ? ' [High]' : '';
       return `*${idx + 1}. ${it.title}*${priTag} (${stLabel})\n   ↳ Status Link: ${link}`;
     });
     const msg =
@@ -8310,7 +8310,17 @@
     bell: '<path d="M12 3.5a5.5 5.5 0 0 0-5.5 5.5v3.2L4.8 15a.7.7 0 0 0 .6 1.1h13.2a.7.7 0 0 0 .6-1.1l-1.7-2.8V9A5.5 5.5 0 0 0 12 3.5z"/><path d="M10 19a2 2 0 0 0 4 0"/>',
     'bell-off': '<path d="M8.2 4.9A5.5 5.5 0 0 1 17.5 9v3.2l1.2 2M6.5 9v3.2L4.8 15a.7.7 0 0 0 .6 1.1H16"/><path d="M10 19a2 2 0 0 0 4 0M3.5 3.5l17 17"/>',
     pin: '<path d="M12 21s6.5-5.6 6.5-11a6.5 6.5 0 0 0-13 0c0 5.4 6.5 11 6.5 11z"/><circle cx="12" cy="10" r="2.4"/>',
-    device: '<rect x="7" y="3" width="10" height="18" rx="2.5"/><path d="M11 17.5h2"/>'
+    device: '<rect x="7" y="3" width="10" height="18" rx="2.5"/><path d="M11 17.5h2"/>',
+    'h-wake': '<path d="M3 18.5h18M6.5 18.5a5.5 5.5 0 0 1 11 0M12 9V4M9.5 6.3L12 3.8l2.5 2.5M4.2 11.6l1.5 1.1M19.8 11.6l-1.5 1.1"/>',
+    'h-work': '<rect x="3.5" y="8" width="17" height="11.5" rx="2"/><path d="M9 8V6a1.5 1.5 0 0 1 1.5-1.5h3A1.5 1.5 0 0 1 15 6v2M3.5 13h17"/>',
+    'h-skills': '<path d="M12 7C10 5.5 7.2 5 3.5 5v13c3.7 0 6.5.5 8.5 2 2-1.5 4.8-2 8.5-2V5c-3.7 0-6.5.5-8.5 2zM12 7v13"/>',
+    'h-fitness': '<path d="M7 7.5v9M4 10v4M17 7.5v9M20 10v4M7 12h10"/>',
+    'h-socializing': '<path d="M4 5.5h11v7.5H8.5L5.5 15.5V13H4zM17.5 9H20v7.5h-1.5V19l-3-2.5H11"/>',
+    'h-videogames': '<path d="M7.5 8h9a4.5 4.5 0 0 1 4.4 5.4l-.5 2.6a2.2 2.2 0 0 1-3.9.9L15.2 15H8.8l-1.3 1.9a2.2 2.2 0 0 1-3.9-.9l-.5-2.6A4.5 4.5 0 0 1 7.5 8zM8.5 10.3v2.8M7.1 11.7h2.8M15 11h.01M17 12.6h.01"/>',
+    'h-series': '<rect x="3.5" y="7.5" width="17" height="11.5" rx="2"/><path d="M8.5 3.5l3.5 4 3.5-4"/>',
+    'h-music': '<path d="M4.5 15.5V13a7.5 7.5 0 0 1 15 0v2.5"/><rect x="3.5" y="14" width="4" height="6" rx="1.6"/><rect x="16.5" y="14" width="4" height="6" rx="1.6"/>',
+    'h-socialmedia': '<rect x="7" y="3" width="10" height="18" rx="2.5"/><path d="M11 17.5h2"/>',
+    'h-adult18': '<path d="M4 4l16 16M10.3 6.2A9.6 9.6 0 0 1 12 6c4 0 7.3 2.7 9 6a13.4 13.4 0 0 1-2.4 3.2M6.6 7.8A13.3 13.3 0 0 0 3 12c1.7 3.3 5 6 9 6 1.4 0 2.7-.3 3.8-.9M10 10.1a2.7 2.7 0 0 0 3.8 3.8"/>'
   };
 
   function plIcon(name, cls = '') {
@@ -8646,7 +8656,7 @@
         ? `<button type="button" class="pl-row-btn dl-next${dlNext.act === 'open-verify' ? ' is-verify' : ''}" data-act="${dlNext.act}" data-id="${id}" aria-label="${esc(dlNext.label)}: ${title}">${esc(dlNext.label)}</button>`
         : futureHold
           ? ''
-          : `<button type="button" class="pl-row-btn" data-act="open-move" data-id="${id}" aria-label="Move ${title}">Move</button>`;
+          : `<button type="button" class="pl-row-btn is-move" data-act="open-move" data-id="${id}" aria-label="Move ${title}"><span>Move</span>${plIcon('move')}</button>`;
     const lead = locked
       ? `<span class="pl-check is-locked" role="img" aria-label="${futureHold ? 'Waiting' : `With ${esc(item.assigneeName)}`}">${plIcon(futureHold ? 'clock' : 'people')}</span>`
       : `<button type="button" class="pl-check" role="checkbox" aria-checked="${done}" data-act="toggle-done" data-id="${id}" aria-label="${done ? 'Reopen' : 'Complete'} ${title}"><span class="pl-check-ring">${plIcon('check')}</span></button>`;
@@ -10397,6 +10407,7 @@
     if (!head) return;
     head.hidden = state.activeTab !== 'planning';
     if (head.hidden) return;
+    head.setAttribute('aria-label', 'Selected date');
     const isAll = state.selectedPlanDate === 'all' && state.planningMode === 'day';
     const iso = plSelectedIso();
     const isToday = !isAll && iso === model.tIso;
@@ -10458,12 +10469,16 @@
   }
 
   // Live alerts while the app is open appear as an inline status line, never as a notice floating over controls.
-  function showInlineNotice(text, opts = {}) {
-    const clean = String(text || '')
+  function plPlainText(text) {
+    return String(text || '')
       .replace(/\p{Extended_Pictographic}️?/gu, '')
       .replace(/\s+[—–]\s+/g, ': ')
       .replace(/\s{2,}/g, ' ')
       .trim();
+  }
+
+  function showInlineNotice(text, opts = {}) {
+    const clean = plPlainText(text);
     if (!clean) return;
     state.plLiveNotice = { text: clean, at: Date.now(), itemId: opts.itemId || '' };
     if (state.activeTab === 'planning' && !isFormControlFocused()) renderPlanningView();
@@ -12481,9 +12496,11 @@
           </section>`
         : '';
     const rowsOf = (list, fn) => (list.length ? { count: list.length, html: `<div class="pl-rows">${list.map(fn).join('')}</div>` } : null);
-    const body = [
+    const doable = [
       section('ready', 'Ready to verify', rowsOf(ready, (r) => plRowHtml(r, now))),
-      section('active', 'Active', rowsOf(work, (r) => plRowHtml(r, now, { showDate: true }))),
+      section('active', 'Active', rowsOf(work, (r) => plRowHtml(r, now, { showDate: true })))
+    ].join('');
+    const parked = [
       section('waiting', 'Waiting', rowsOf(waiting, (r) => tkWaitRowHtml(r, now)), 'Each item says why it waits and when it can be acted on.'),
       someday.length
         ? `<details class="pl-drawer" data-tk-section="someday"${f.cat === 'ideas' ? ' open' : ''}>
@@ -12492,6 +12509,8 @@
           </details>`
         : ''
     ].join('');
+    const aside = plWideLayout() && Boolean(doable) && Boolean(parked);
+    const body = aside ? `<div class="tk-main">${doable}</div><div class="tk-aside">${parked}</div>` : doable + parked;
     const empty = `
       <div class="pl-empty" id="tk-empty">
         <h2>${applied.length || q ? 'Nothing matches' : 'Nothing to finish right now'}</h2>
@@ -12499,14 +12518,23 @@
         ${applied.length || q ? '<button type="button" class="pl-btn secondary sm" data-act="tk-clear-filters">Clear search and filters</button>' : ''}
       </div>
     `;
-    root.innerHTML = `
-      <div class="tk-head">
-        <div class="tk-head-copy">
-          <h1 class="pl-date-title tk-title">Tasks</h1>
-          <p class="tk-sub tabular">${ready.length} ready · ${work.length} active · ${waiting.length} waiting</p>
+    const head = document.getElementById('planning-head');
+    if (head) {
+      head.hidden = false;
+      head.setAttribute('aria-label', 'Tasks');
+      head.innerHTML = `
+        <div class="pl-head-in">
+          <div class="pl-head-main">
+            <h1 class="pl-date-title tk-title">Tasks</h1>
+            <p class="tk-sub tabular">${ready.length} ready · ${work.length} active · ${waiting.length} waiting</p>
+          </div>
+          <div class="pl-head-actions">
+            <button type="button" class="pl-btn ghost sm tk-history" data-act="tk-open-done">Done history${plIcon('right', 'sm')}</button>
+          </div>
         </div>
-        <button type="button" class="pl-btn ghost sm" data-act="tk-open-done">Done history${plIcon('right', 'sm')}</button>
-      </div>
+      `;
+    }
+    root.innerHTML = `
       ${plNavNoticeHtml()}
       <div class="tk-tools">
         <div class="pl-search">
@@ -12530,7 +12558,7 @@
           : ''
       }
       ${tkSavedViewsHtml(applied.length > 0 || Boolean(q), applied.map(([k, v]) => valueLabel(k, v)))}
-      <div class="tk-body" id="tk-body">${body || empty}</div>
+      <div class="tk-body${aside ? ' has-aside' : ''}" id="tk-body">${body || empty}</div>
     `;
     root.setAttribute('data-count-ready', String(ready.length));
     root.setAttribute('data-count-active', String(work.length));
@@ -14897,15 +14925,16 @@
     return n > 0 ? `+${n}` : n < 0 ? `-${Math.abs(n)}` : '0';
   }
 
+  // `tone` colours a choice only when it changed the day. The resting choice (0, Kept) stays quiet.
   const SC_DO_OPTS = [
-    { v: 'none', label: '0%', aria: 'Not done, 0%' },
-    { v: 'half', label: '+5%', aria: 'Half, plus 5%' },
-    { v: 'full', label: '+10%', aria: 'Full, plus 10%' }
+    { v: 'none', label: '0', aria: 'Not done, 0%', tone: 'is-zero' },
+    { v: 'half', label: '+5', aria: 'Half, plus 5%', tone: 'is-gain-half' },
+    { v: 'full', label: '+10', aria: 'Full, plus 10%', tone: 'is-gain-full' }
   ];
   const SC_DONT_OPTS = [
-    { v: 'intact', label: 'Kept', aria: 'Kept, no change' },
-    { v: 'half', label: '-5%', aria: 'Half slip, minus 5%' },
-    { v: 'slip', label: '-10%', aria: 'Slipped, minus 10%' }
+    { v: 'intact', label: 'Kept', aria: 'Kept, no change', tone: 'is-zero' },
+    { v: 'half', label: '\u22125', aria: 'Half slip, minus 5%', tone: 'is-loss-half' },
+    { v: 'slip', label: '\u221210', aria: 'Slipped, minus 10%', tone: 'is-loss-full' }
   ];
 
   // One habit with three labelled, keyboard-selectable choices. `attr` keeps the existing handlers:
@@ -14913,8 +14942,10 @@
   function scHabitRowHtml(group, h, val, attr, prefix, showSub = true) {
     const opts = group === 'do' ? SC_DO_OPTS : SC_DONT_OPTS;
     const nameId = `${prefix}-${group}-${h.id}`;
+    const set = val !== (group === 'do' ? 'none' : 'intact');
     return `
-      <div class="sc-habit">
+      <div class="sc-habit${set ? ' is-set' : ''}">
+        ${plIcon(`h-${h.id}`)}
         <div class="sc-habit-copy">
           <span class="sc-habit-name" id="${nameId}">${esc(h.label)}</span>
           ${showSub ? `<span class="sc-habit-sub">${esc(h.sub)}</span>` : ''}
@@ -14923,7 +14954,7 @@
           ${opts
             .map((o) => {
               const on = val === o.v;
-              return `<button type="button" class="sc-seg-btn${on ? ' is-on' : ''}${o.v === 'none' ? ' is-zero' : ''}" role="radio" aria-checked="${on}" tabindex="${on ? 0 : -1}" ${attr}="${group}:${h.id}:${o.v}" aria-label="${esc(o.aria)}">${on ? plIcon('check', 'sm') : ''}<span class="tabular">${esc(o.label)}</span></button>`;
+              return `<button type="button" class="sc-seg-btn ${o.tone}${on ? ' is-on' : ''}" role="radio" aria-checked="${on}" tabindex="${on ? 0 : -1}" ${attr}="${group}:${h.id}:${o.v}" aria-label="${esc(o.aria)}"><span class="tabular">${esc(o.label)}</span></button>`;
             })
             .join('')}
         </div>
@@ -14933,18 +14964,20 @@
 
   function scHabitListsHtml(rec, attr, prefix, sc, showSub = true, hTag = 'h2') {
     return `
-      <section class="pl-sec sc-group" aria-labelledby="${prefix}-dos-h">
-        <div class="pl-sec-head"><${hTag} id="${prefix}-dos-h">Daily do's</${hTag}><span class="pl-sec-count tabular">+${sc.doEarned}% of 50%</span></div>
-        <div class="pl-rows sc-habits">
-          ${DAILY_DOS.map((d) => scHabitRowHtml('do', d, rec.dos?.[d.id] || 'none', attr, prefix, showSub)).join('')}
-        </div>
-      </section>
-      <section class="pl-sec sc-group" aria-labelledby="${prefix}-donts-h">
-        <div class="pl-sec-head"><${hTag} id="${prefix}-donts-h">Daily don'ts</${hTag}><span class="pl-sec-count tabular">${sc.dontKept}% of 50% kept</span></div>
-        <div class="pl-rows sc-habits">
-          ${DAILY_DONTS.map((dn) => scHabitRowHtml('dont', dn, rec.donts?.[dn.id] || 'intact', attr, prefix, showSub)).join('')}
-        </div>
-      </section>
+      <div class="sc-ledgers">
+        <section class="pl-sec sc-group${sc.doEarned ? ' is-up' : ''}" aria-labelledby="${prefix}-dos-h">
+          <div class="pl-sec-head"><${hTag} id="${prefix}-dos-h">Daily do's</${hTag}><span class="pl-sec-count tabular" aria-label="Plus ${sc.doEarned}% earned">+${sc.doEarned}</span></div>
+          <div class="pl-rows sc-habits">
+            ${DAILY_DOS.map((d) => scHabitRowHtml('do', d, rec.dos?.[d.id] || 'none', attr, prefix, showSub)).join('')}
+          </div>
+        </section>
+        <section class="pl-sec sc-group${sc.dontLost ? ' is-down' : ''}" aria-labelledby="${prefix}-donts-h">
+          <div class="pl-sec-head"><${hTag} id="${prefix}-donts-h">Daily don'ts</${hTag}><span class="pl-sec-count tabular" aria-label="${sc.dontLost ? `Minus ${sc.dontLost}% lost` : 'Nothing lost'}">${sc.dontLost ? `\u2212${sc.dontLost}` : 'All kept'}</span></div>
+          <div class="pl-rows sc-habits">
+            ${DAILY_DONTS.map((dn) => scHabitRowHtml('dont', dn, rec.donts?.[dn.id] || 'intact', attr, prefix, false)).join('')}
+          </div>
+        </section>
+      </div>
     `;
   }
 
@@ -14998,12 +15031,6 @@
         : recorded
           ? 'Not closed'
           : 'No entry';
-    const changeTxt = recorded
-      ? `${w4Signed(sc.netDelta)} from the 50% start${vsPrev !== null ? ` · ${w4Signed(vsPrev)} vs ${prevWord}` : ''}`
-      : isToday
-        ? 'No choices yet. Every day starts at 50%.'
-        : 'No entry for this day.';
-
     root.innerHTML = `
       <div class="tk-head sc-head">
         <div class="tk-head-copy">
@@ -15016,52 +15043,48 @@
         </div>
       </div>
 
-      <section class="sc-hero tone-${tone}${recorded ? '' : ' is-empty'}" aria-labelledby="sc-hero-k">
+      <section class="sc-hero tone-${tone}${recorded ? '' : ' is-empty'}${rec.closedAt ? ' is-closed' : ''}" aria-labelledby="sc-hero-k">
         <div class="sc-hero-main">
           <div class="sc-hero-figs">
-            <p class="sc-k" id="sc-hero-k">${isToday ? "Today's score" : `Score for ${esc(plShortDate(iso))}`}</p>
-            <p class="sc-total tabular">${sc.total}%${recorded ? '' : ' <span class="sc-start">starting value</span>'}</p>
-            <p class="sc-change tabular">${esc(changeTxt)}</p>
+            <div class="sc-fig">
+              <p class="sr-only" id="sc-hero-k">${isToday ? "Today's score" : `Score for ${esc(plShortDate(iso))}`}</p>
+              <p class="sc-total tabular">${sc.total}<span class="sc-pct">%</span>${recorded ? '' : ' <span class="sc-start">starting value</span>'}</p>
+              <span class="sc-rule" aria-hidden="true"></span>
+            </div>
+            <dl class="sc-sum">
+              <div><dt>to start</dt><dd>50%</dd></div>
+              <div${sc.doEarned ? ' class="is-up"' : ''}><dt>do's</dt><dd>+${sc.doEarned}</dd></div>
+              <div${sc.dontLost ? ' class="is-down"' : ''}><dt>don'ts</dt><dd>\u2212${sc.dontLost}</dd></div>
+            </dl>
+            ${vsPrev === null || !recorded ? '' : `<p class="sc-change tabular">${vsPrev === 0 ? `Level with ${esc(prevWord)}` : `${Math.abs(vsPrev)} ${vsPrev > 0 ? 'above' : 'below'} ${esc(prevWord)}`}</p>`}
           </div>
           ${
             isToday
-              ? ecCloseButtonHtml('pl-btn primary sc-close-btn', rec.closedAt ? 'Review evening close' : 'Evening close')
+              ? ecCloseButtonHtml(`pl-btn ${rec.closedAt ? 'secondary' : 'primary'} sc-close-btn`, rec.closedAt ? 'Review close' : 'Evening close')
               : ''
           }
         </div>
-        <div class="sc-bar" aria-hidden="true"><i style="width:${sc.total}%"></i><span class="sc-bar-base"></span></div>
-        <details class="sc-how" data-w4-drawer="sc-how"${w4IsOpen('sc-how') ? ' open' : ''}>
-          <summary><span>How ${sc.total}% adds up</span>${plIcon('chevron', 'pl-drawer-chev')}</summary>
-          <dl class="pl-evidence sc-sum">
-            <div><dt>Starting point</dt><dd class="tabular">50%</dd></div>
-            <div><dt>Daily do's</dt><dd class="tabular">+${sc.doEarned}%</dd></div>
-            <div><dt>Daily don'ts</dt><dd class="tabular">${sc.dontLost ? `-${sc.dontLost}%` : '0%'}</dd></div>
-            <div class="is-total"><dt>Score</dt><dd class="tabular">${sc.total}%</dd></div>
-          </dl>
-          <p class="pl-quiet">Each do adds 5% for half or 10% for full, up to 50%. A don't you keep costs nothing. Half a slip costs 5% and a slip costs 10%.</p>
-        </details>
-      </section>
-
-      <section class="pl-sec sc-week-sec" aria-labelledby="sc-week-h">
-        <div class="pl-sec-head">
-          <h2 id="sc-week-h">Last 7 days</h2>
-          <span class="pl-sec-meta tabular">${avg === null ? 'No entries yet' : `Average ${avg}% over ${recDays.length} recorded day${recDays.length === 1 ? '' : 's'}`}</span>
-        </div>
-        <div class="sc-week" role="group" aria-label="Choose a day to view or edit">
-          ${days
-            .map((d) => {
-              const on = d.iso === iso;
-              const name = d.iso === today ? 'Today' : PL_DOW[plIsoDateObj(d.iso).getDay()];
-              const full = d.iso === today ? 'Today' : plShortDate(d.iso);
-              return `
-                <button type="button" class="sc-day tone-${scTone(d.total)}${on ? ' is-on' : ''}${d.recorded ? '' : ' is-empty'}" data-score-date="${d.iso}" aria-pressed="${on}" aria-label="${esc(full)}: ${d.recorded ? `${d.total}%` : 'no entry'}">
-                  <span class="sc-day-name">${esc(name)}</span>
-                  <span class="sc-day-bar"><i style="height:${d.recorded ? Math.max(6, d.total) : 0}%"></i></span>
-                  <span class="sc-day-val tabular">${d.recorded ? `${d.total}%` : 'None'}</span>
-                </button>
-              `;
-            })
-            .join('')}
+        <div class="sc-weekbox">
+          <div class="pl-sec-head">
+            <h2 id="sc-week-h">Last 7 days</h2>
+            <span class="pl-sec-meta tabular">${avg === null ? 'No entries yet' : `Average ${avg}% over ${recDays.length} recorded day${recDays.length === 1 ? '' : 's'}`}</span>
+          </div>
+          <div class="sc-week" role="group" aria-label="Choose a day to view or edit">
+            ${days
+              .map((d) => {
+                const on = d.iso === iso;
+                const name = d.iso === today ? 'Today' : PL_DOW[plIsoDateObj(d.iso).getDay()];
+                const full = d.iso === today ? 'Today' : plShortDate(d.iso);
+                return `
+                  <button type="button" class="sc-day tone-${scTone(d.total)}${on ? ' is-on' : ''}${d.recorded ? '' : ' is-empty'}" data-score-date="${d.iso}" aria-pressed="${on}" aria-label="${esc(full)}: ${d.recorded ? `${d.total}%` : 'no entry'}">
+                    <span class="sc-day-val tabular">${d.recorded ? `${d.total}<small>%</small>` : '\u2013'}</span>
+                    <span class="sc-day-bar"><i style="height:${d.recorded ? Math.max(3, d.total) : 0}%"></i></span>
+                    <span class="sc-day-name">${esc(name)}</span>
+                  </button>
+                `;
+              })
+              .join('')}
+          </div>
         </div>
       </section>
 
@@ -15191,6 +15214,67 @@
     return { tone: 'hold', armed, text: 'Not set up on this device', help: 'Your alert choices are saved, but this device will not ring until it is enabled.' };
   }
 
+  // The sun's height through the day. The curve crosses the horizon at sunrise and sunset, so Fajr and Maghrib
+  // sit just below it and Dohor at the top. Times come from the schedule; the drawing never computes one.
+  // After Maghrib the next prayer is tomorrow's, so the drawing is tomorrow's day too, with no sun on it yet.
+  function prSkyHtml(today, nxt, now) {
+    const day = (ms) => {
+      const d = new Date(ms);
+      return d.getHours() * 60 + d.getMinutes();
+    };
+    const clock = (t) => {
+      const [h, m] = String(t || '').split(':').map(Number);
+      return Number.isFinite(h) && Number.isFinite(m) ? h * 60 + m : NaN;
+    };
+    const rise = clock(today.sunrise?.time24);
+    const set = clock(today.sunset?.time24);
+    const at = { fajr: clock(today.fajr?.time24), dhuhr: clock(today.dhuhr?.time24), maghrib: clock(today.maghrib?.time24) };
+    if (![rise, set, ...Object.values(at)].every(Number.isFinite) || set <= rise) return '';
+    const W = 760;
+    const HZ = 200; // horizon
+    const from = Math.max(0, at.fajr - 90);
+    const to = Math.min(1440, at.maghrib + 90);
+    const x = (m) => 24 + ((m - from) / (to - from)) * (W - 48);
+    const noon = (rise + set) / 2;
+    const base = Math.cos(((rise - noon) / 1440) * 2 * Math.PI);
+    const y = (m) => {
+      const h = (Math.cos(((m - noon) / 1440) * 2 * Math.PI) - base) / (1 - base);
+      return HZ - h * (h > 0 ? 132 : 44);
+    };
+    const line = (a, b) => {
+      const pts = [];
+      for (let i = 0; i <= 40; i++) {
+        const m = a + ((b - a) * i) / 40;
+        pts.push(`${x(m).toFixed(1)} ${y(m).toFixed(1)}`);
+      }
+      return `M${pts.join('L')}`;
+    };
+    const t = day(now);
+    const sunIn = !(nxt && nxt.isTomorrow) && t >= from && t <= to;
+    const marks = [
+      ['fajr', 'Fajr', today.fajr.time24],
+      ['dhuhr', 'Dohor', today.dhuhr.time24],
+      ['maghrib', 'Maghrib', today.maghrib.time24]
+    ];
+    return `
+      <svg class="pr-sky" viewBox="0 0 ${W} 300" role="img" aria-label="${nxt && nxt.isTomorrow ? 'Tomorrow: ' : ''}Fajr ${esc(today.fajr.time24)}, sunrise ${esc(today.sunrise.time24)}, Dohor ${esc(today.dhuhr.time24)}, sunset ${esc(today.sunset.time24)}, Maghrib ${esc(today.maghrib.time24)}">
+        <rect class="pr-sky-h" x="0" y="${HZ - 1}" width="${W}" height="1.5"/><rect class="pr-sky-h" x="0" y="${HZ + 4}" width="${W}" height="1.5"/>
+        <path class="pr-sky-path" d="${line(from, rise)}"/><path class="pr-sky-path" d="${line(set, to)}"/>
+        <path class="pr-sky-day" d="${line(rise, set)}"/>
+        ${sunIn ? `<circle class="pr-sky-halo" cx="${x(t).toFixed(1)}" cy="${y(t).toFixed(1)}" r="19"/><circle class="pr-sky-sun" cx="${x(t).toFixed(1)}" cy="${y(t).toFixed(1)}" r="10"/>` : ''}
+        ${marks
+          .map(([id, name, time]) => {
+            const cx = x(at[id]);
+            const cy = y(at[id]);
+            const next = nxt && nxt.id === id;
+            const up = id === 'dhuhr'; // Dohor is labelled above the curve, the others below the horizon
+            return `<circle class="pr-sky-tick${next ? ' is-next' : ''}" cx="${cx.toFixed(1)}" cy="${cy.toFixed(1)}" r="5.5"/><text class="pr-sky-t" x="${cx.toFixed(1)}" y="${(up ? cy - 14 : cy + 12).toFixed(1)}"><tspan x="${cx.toFixed(1)}" dy="${up ? '-1.25em' : '1em'}">${esc(time)}</tspan><tspan class="pr-sky-n" x="${cx.toFixed(1)}" dy="1.25em">${name}</tspan></text>`;
+          })
+          .join('')}
+      </svg>
+    `;
+  }
+
   function buildPrayerDashboardHtml(now = Date.now()) {
     const cfg = normalizePrayerConfig(state.prayerConfig);
     const status = getNextShiaPrayerStatus(now);
@@ -15285,6 +15369,7 @@
       </div>
 
       <section class="pr-hero" aria-labelledby="pr-next-k">
+        <div class="pr-hero-copy">
         <p class="sc-k" id="pr-next-k">Next prayer${nxt && nxt.isTomorrow ? ', tomorrow' : ''}</p>
         ${
           nxt
@@ -15304,8 +15389,11 @@
           <span class="pr-state tone-${dev.tone}">${plIcon('device', 'sm')}<span>${esc(dev.text)}</span></span>`
           }
         </div>
+        </div>
+        ${prSkyHtml(nxt && nxt.isTomorrow ? computeShiaPrayerTimesForDate(shiftIsoDate(todayIso(), 1), cfg) : today, nxt, now)}
       </section>
 
+      <div class="pr-lower">
       <section class="pl-sec pr-today" aria-labelledby="pr-today-h">
         <div class="pl-sec-head"><h2 id="pr-today-h">Today</h2><span class="pl-sec-meta">Tap a prayer for its window and adjustment</span></div>
         <div class="pl-rows pr-rows">${rowsHtml}</div>
@@ -15351,6 +15439,7 @@
           </table>
         </div>
       </section>
+      </div>
 
       <details class="pl-drawer pr-drawer" data-w4-drawer="pr-alerts"${w4IsOpen('pr-alerts') ? ' open' : ''}>
         <summary><span class="pr-sum"><span>Alert settings</span><span class="pr-sum-meta">${cfg.enabled ? `On · ${esc(preTxt(cfg.preRemindMin))}` : 'Paused'} · ${esc(dev.armed ? 'This device ready' : 'This device not set up')}</span></span>${plIcon('chevron', 'pl-drawer-chev')}</summary>
@@ -15690,14 +15779,14 @@
 
     titleWrap.innerHTML = `
       <div>
-        <strong style="font-size:15.5px">${
+        <strong class="pl-sheet-h">${
           existingTask
-            ? '📲 Delegate Task'
+            ? 'Delegate task'
             : opts.pickForDraft
-              ? '👥 Delegate Task'
-              : '👥 Team Roster & Delegation'
+              ? 'Delegate task'
+              : 'Team roster'
         }</strong>
-        <div style="font-size:11.5px;color:var(--text-muted)">${
+        <div class="pl-sheet-sub">${
           existingTask
             ? 'Pick who handles this task or send a 1-tap WhatsApp tracking link'
             : hasRoster
@@ -15708,12 +15797,12 @@
     `;
 
     const timeChips = [
-      { k: 'auto', lbl: '✨ Auto (24h)' },
-      { k: 'tonight', lbl: '🌙 Tonight' },
-      { k: '1d', lbl: '🌅 Tomorrow' },
-      { k: '2d', lbl: '⏳ In 2d' },
-      { k: '7d', lbl: '📅 In 7d' },
-      { k: 'park', lbl: '📌 No Timer' }
+      { k: 'auto', lbl: 'Auto (24h)' },
+      { k: 'tonight', lbl: 'Tonight' },
+      { k: '1d', lbl: 'Tomorrow' },
+      { k: '2d', lbl: 'In 2 days' },
+      { k: '7d', lbl: 'In 7 days' },
+      { k: 'park', lbl: 'No timer' }
     ];
 
     const taskCardHtml = existingTask
@@ -15728,11 +15817,11 @@
         <div class="delegate-sheet-task-card">
           <div style="display:flex;align-items:center;justify-content:space-between;gap:6px">
             <label for="delegate-sheet-task-input" style="font-size:11.5px;font-weight:800;color:var(--brass-bright)">
-              📋 What needs to be done?
+              What needs to be done?
             </label>
             ${
               state.draft.assigneeName
-                ? `<span class="t-pill person">Selected: 👤 ${esc(state.draft.assigneeName)}</span>`
+                ? `<span class="t-pill person">Selected: ${esc(state.draft.assigneeName)}</span>`
                 : `<span style="font-size:11px;color:var(--text-muted)">Step 1: Task · Step 2: Tap Person</span>`
             }
           </div>
@@ -15764,10 +15853,10 @@
           <span class="delegate-section-title">Your Team (${state.teamRoster.length})</span>
           <div style="display:flex;align-items:center;gap:6px">
             <button type="button" class="mini-chip ${showForm && !editingMember ? 'active' : ''}" id="btn-toggle-roster-add">
-              ${showForm && !editingMember ? '✕ Hide Form' : '+ Add Person'}
+              ${showForm && !editingMember ? 'Hide form' : 'Add person'}
             </button>
             <button type="button" class="mini-chip ${opts.manageMode ? 'active' : ''}" id="btn-toggle-roster-manage">
-              ${opts.manageMode ? '✓ Done Editing' : '✎ Edit List'}
+              ${opts.manageMode ? 'Done' : 'Edit list'}
             </button>
           </div>
         </div>
@@ -15779,7 +15868,7 @@
         <form id="roster-add-form" class="roster-form-card" autocomplete="off">
           <div style="display:flex;align-items:center;justify-content:space-between;gap:8px">
             <strong style="font-size:13px;color:var(--text-primary)">
-              ${editingMember ? `✎ Edit ${esc(editingMember.name)}` : '👤 Add Team Member'}
+              ${editingMember ? `Edit ${esc(editingMember.name)}` : 'Add a person'}
             </strong>
             ${
               hasRoster
@@ -15826,14 +15915,14 @@
           <div class="roster-form-actions">
             ${
               editingMember
-                ? `<button type="submit" class="delegate-btn-assign primary" data-roster-submit="save">✓ Save Changes</button>`
+                ? `<button type="submit" class="delegate-btn-assign primary" data-roster-submit="save">Save changes</button>`
                 : isDelegatingFlow
                   ? `
                     <button type="submit" class="delegate-btn-assign primary" data-roster-submit="assign">
-                      ✓ Save &amp; Assign
+                      Save and assign
                     </button>
                     <button type="submit" class="delegate-btn-wa" data-roster-submit="whatsapp">
-                      📲 Save &amp; WhatsApp
+                      Save and WhatsApp
                     </button>
                   `
                   : `<button type="submit" class="delegate-btn-assign primary" data-roster-submit="save">+ Add to Team</button>`
@@ -15871,7 +15960,7 @@
                       <div class="delegate-member-sub">
                         ${m.role ? `${esc(m.role)} · ` : ''}${
                           m.phone
-                            ? `<span style="color:var(--emerald)">📱 ${esc(m.phone)}</span>`
+                            ? `${esc(m.phone)}`
                             : 'No WhatsApp number set'
                         }
                       </div>
@@ -15881,15 +15970,15 @@
                     ${
                       opts.manageMode
                         ? `
-                          <button type="button" class="t-act-btn" data-edit-member="${esc(m.id)}">✎ Edit</button>
-                          <button type="button" class="t-act-btn danger" data-del-member="${esc(m.id)}">🗑️ Remove</button>
+                          <button type="button" class="t-act-btn" data-edit-member="${esc(m.id)}">Edit</button>
+                          <button type="button" class="t-act-btn danger" data-del-member="${esc(m.id)}">Remove</button>
                         `
                         : `
                           <button type="button" class="delegate-btn-assign ${hasDraftText ? 'primary' : ''}" data-pick-member="${esc(m.id)}">
-                            ${hasDraftText ? '✓ Assign' : '✓ Select'}
+                            ${hasDraftText ? 'Assign' : 'Select'}
                           </button>
                           <button type="button" class="delegate-btn-wa" data-wa-member="${esc(m.id)}" title="Assign &amp; send via WhatsApp">
-                            📲 WhatsApp
+                            WhatsApp
                           </button>
                         `
                     }
@@ -15919,7 +16008,7 @@
         renderLiveAdvisorDrawer();
         const hasTxt = Boolean(state.draft.text.trim());
         body.querySelectorAll('.delegate-btn-assign[data-pick-member]').forEach((btn) => {
-          btn.textContent = hasTxt ? '✓ Assign' : '✓ Select';
+          btn.textContent = hasTxt ? 'Assign' : 'Select';
           btn.classList.toggle('primary', hasTxt);
         });
       });
@@ -16033,8 +16122,8 @@
     titleWrap.innerHTML = `
       <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;width:100%;min-width:0">
         <div style="min-width:0">
-          <strong style="font-size:15.5px">New Plan</strong>
-          <div style="font-size:11px;color:var(--text-muted);line-height:1.3">Set when &amp; category — use <strong>+ Add Another</strong> for rapid multi-entry</div>
+          <strong class="pl-sheet-h">New plan</strong>
+          <div class="pl-sheet-sub">Add another keeps the form open for the next one.</div>
         </div>
       </div>
     `;
@@ -16088,7 +16177,7 @@
         ? `
           <div class="np-time-active-row">
             <input type="time" id="np-plan-time" class="np-input" value="${esc(f.planTime || '09:00')}">
-            <button type="button" class="np-btn-secondary" data-np-clear-time="1" style="padding:7px 10px;min-height:38px">✕ No Time</button>
+            <button type="button" class="np-btn-secondary" data-np-clear-time="1" >No time</button>
           </div>
         `
         : `
@@ -16249,7 +16338,7 @@
 
         <div class="np-section">
           <button type="button" class="np-more-toggle" data-np-toggle-more="1">
-            <span>${f.showMoreDetails ? '▾ Priority, Business Unit, Delegate & Notes' : '+ Priority, Business Unit, Delegate & Notes'}</span>
+            <span>${f.showMoreDetails ? 'Fewer details' : 'Priority, business unit, person and notes'}</span>
             <span style="font-size:11px;color:var(--text-muted);flex-shrink:0">${esc(moreSummaryTxt)}</span>
           </button>
 
@@ -16331,7 +16420,7 @@
               data-np-submit="whatsapp"
               style="padding:8px 12px;min-height:38px;border-radius:8px;font-size:12px;font-weight:700;${hasAssignee ? '' : 'display:none'}"
             >
-              📲 WhatsApp
+              WhatsApp
             </button>
             <button type="submit" id="btn-np-submit-save" class="np-btn-primary" data-np-submit="save">
               ${hasAssignee ? 'Assign' : 'Add Plan'}
@@ -17694,8 +17783,8 @@
     titleWrap.innerHTML = `
       <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;width:100%">
         <div>
-          <strong style="font-size:15px">🔔 Planner Notifications &amp; Control Center</strong>
-          <div style="font-size:11px;color:var(--text-muted)">Unchecked alerts show a red badge on the top-right bell &amp; Home Screen icon</div>
+          <span class="pl-sheet-h">Notifications</span>
+          <span class="pl-sheet-sub">New alerts show a count on the bell and the Home Screen icon.</span>
         </div>
       </div>
     `;
@@ -17708,19 +17797,19 @@
             ${
               unchecked.length > 0
                 ? `<span class="notif-inbox-badge-red tabular">${unchecked.length}</span>
-                   <strong style="font-size:13px;color:var(--text-primary)">Unchecked Notification${unchecked.length === 1 ? '' : 's'}</strong>`
-                : `<span style="font-size:12.5px;font-weight:800;color:var(--emerald)">✓ All Notifications Checked (0 Unread)</span>`
+                   <strong class="notif-h">Not checked yet</strong>`
+                : `<strong class="notif-h">All checked</strong>`
             }
           </div>
           <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap">
             ${
               unchecked.length > 0
-                ? `<button type="button" class="t-act-btn primary" id="btn-notif-mark-all-read">✓ Mark All Checked (${unchecked.length})</button>`
+                ? `<button type="button" class="t-act-btn primary" id="btn-notif-mark-all-read">Check all</button>`
                 : ''
             }
             ${
               allNotifs.length > 0
-                ? `<button type="button" class="mini-chip" id="btn-notif-clear-history">Clear History</button>`
+                ? `<button type="button" class="mini-chip" id="btn-notif-clear-history">Clear</button>`
                 : ''
             }
           </div>
@@ -17737,24 +17826,24 @@
                 ${
                   !n.checked
                     ? `<span class="notif-unread-dot" title="Unchecked notification"></span>`
-                    : `<span class="notif-checked-mark" title="Checked">✓</span>`
+                    : `<span class="notif-checked-mark" title="Checked">${plIcon('check', 'sm')}</span>`
                 }
                 <div style="min-width:0;flex:1">
                   <div style="display:flex;align-items:center;justify-content:space-between;gap:6px">
-                    <strong style="font-size:12.5px;color:var(--text-primary)">${esc(n.title)}</strong>
-                    <span class="tabular" style="font-size:10.5px;color:var(--text-muted);flex-shrink:0">${esc(
+                    <strong class="notif-t">${esc(plPlainText(n.title))}</strong>
+                    <span class="tabular notif-when">${esc(
                       formatRelativeNotifTime(n.ts)
                     )}</span>
                   </div>
-                  <div style="font-size:11.5px;color:var(--text-secondary);margin-top:2px">${esc(n.body)}</div>
+                  <div class="notif-b">${esc(plPlainText(n.body))}</div>
                 </div>
                 <div style="display:flex;align-items:center;gap:5px;flex-shrink:0">
                   ${
                     !n.checked
-                      ? `<button type="button" class="mini-chip active" data-notif-check-one="${esc(n.id)}" title="Mark as checked">✓</button>`
+                      ? `<button type="button" class="mini-chip active" data-notif-check-one="${esc(n.id)}" title="Mark as checked" aria-label="Mark as checked">${plIcon('check', 'sm')}</button>`
                       : ''
                   }
-                  <button type="button" class="mini-chip" data-notif-open="${esc(n.id)}">Open →</button>
+                  <button type="button" class="mini-chip" data-notif-open="${esc(n.id)}">Open</button>
                 </div>
               </div>
             `
@@ -17770,35 +17859,35 @@
     const channels = [
       {
         id: 'prayers',
-        icon: '🕌',
+        icon: 'sun',
         title: `Shia Prayer Times (${pCfg.locationName})`,
         sub: `Fajr, Dohor & Maghrib${pCfg.preRemindMin > 0 ? ` + ${pCfg.preRemindMin}m pre-reminder` : ''} · 3-day exact-second cloud schedule`,
         enabled: prefs.enabled && prefs.prayers && pCfg.enabled
       },
       {
         id: 'tasks',
-        icon: '⏰',
+        icon: 'bell',
         title: `Tasks & Due Reminders (${activeTasksWithTimers} scheduled)`,
         sub: `Work/BU tasks, Family, People follow-ups & Daily/Weekly recurring tasks`,
         enabled: prefs.enabled && prefs.tasks
       },
       {
         id: 'timers',
-        icon: '⏳',
+        icon: 'clock',
         title: `Smart Wait Timers & Cooling-Off Holds`,
         sub: `Verify on App (24h), Shipping countdowns (5d) & Payment cooling-off timers`,
         enabled: prefs.enabled && prefs.timers
       },
       {
         id: 'delegations',
-        icon: '👥',
+        icon: 'people',
         title: `BHFIRMS Team Delegations (${delegatedCount} active)`,
-        sub: `Instant push when @Staff marks a task 👀 Seen, ⚙️ Working, or ✅ Completed + note`,
+        sub: `Instant push when @Staff marks a task Seen, Working or Completed, with their note`,
         enabled: prefs.enabled && prefs.delegations
       },
       {
         id: 'score',
-        icon: '🛡️',
+        icon: 'verify',
         title: `Daily 100% Discipline Scorecard & Briefs`,
         sub: `${String(prefs.morningHour).padStart(2, '0')}:00 Morning Brief + ${
           prefs.eveningMode === 'fixed'
@@ -17856,19 +17945,19 @@
             (ch) => `
           <div class="notif-channel-card">
             <div style="min-width:0;flex:1">
-              <div style="font-size:13px;font-weight:800">${ch.icon} ${esc(ch.title)}</div>
-              <div style="font-size:11px;color:var(--text-muted)">${esc(ch.sub)}</div>
+              <div class="notif-ch-t">${plIcon(ch.icon)}<span>${esc(ch.title)}</span></div>
+              <div class="notif-ch-s">${esc(ch.sub)}</div>
             </div>
             <div style="display:flex;align-items:center;gap:6px;flex-shrink:0;flex-wrap:wrap">
               ${
                 ch.id === 'score'
-                  ? `<button type="button" class="mini-chip active" data-open-evening-close="1">🌙 Evening Close</button>`
+                  ? `<button type="button" class="mini-chip active" data-open-evening-close="1">Evening close</button>`
                   : ''
               }
-              <button type="button" class="mini-chip ${ch.enabled ? 'active' : ''}" data-notif-toggle="${ch.id}">
-                ${ch.enabled ? '🔔 ON' : '🔕 OFF'}
+              <button type="button" class="mini-chip ${ch.enabled ? 'active' : ''}" data-notif-toggle="${ch.id}" aria-pressed="${ch.enabled ? 'true' : 'false'}">
+                ${ch.enabled ? 'On' : 'Off'}
               </button>
-              <button type="button" class="t-act-btn wa" data-notif-test="${ch.id}">📲 Test Push</button>
+              <button type="button" class="t-act-btn wa" data-notif-test="${ch.id}">Send test</button>
             </div>
           </div>
         `
@@ -18063,11 +18152,11 @@
     document.documentElement.setAttribute('data-theme', state.theme);
     const metaTheme = document.getElementById('meta-theme-color');
     if (metaTheme) {
-      // Status bar, masthead and theme-color share one opaque midnight token per theme.
-      metaTheme.setAttribute('content', state.theme === 'light' ? '#0B1730' : '#060E1E');
+      // Status bar, masthead and theme-color share one opaque page colour per theme (--pl-canvas in css/ledger.css).
+      metaTheme.setAttribute('content', state.theme === 'light' ? '#FAF7F0' : '#1B140F');
     }
     const planHead = document.getElementById('planning-head');
-    if (planHead) planHead.hidden = state.activeTab !== 'planning';
+    if (planHead) planHead.hidden = state.activeTab !== 'planning' && state.activeTab !== 'tasks';
     if (state.activeTab !== 'planning') {
       plCloseMenu(false);
       document.documentElement.classList.remove('pl-ctx');
@@ -18163,7 +18252,7 @@
     staffRoot.innerHTML = `
       <div class="staff-card">
         <div style="display:flex;align-items:center;gap:10px">
-          <img src="icon.svg" alt="BHFIRMS" style="width:34px;height:34px;border-radius:8px">
+          <img src="icon-192.png" alt="" style="width:34px;height:34px;border-radius:8px">
           <div>
             <div style="font-size:11px;font-weight:800;letter-spacing:0.06em;color:var(--brass);text-transform:uppercase">BHFIRMS Executive Task Portal</div>
             <div style="font-size:13px;color:var(--text-secondary)">Loading assigned task…</div>
@@ -18229,24 +18318,24 @@
           <div class="staff-card">
             <div style="display:flex;align-items:center;justify-content:space-between;gap:10px">
               <div style="display:flex;align-items:center;gap:10px">
-                <img src="icon.svg" alt="BHFIRMS" style="width:34px;height:34px;border-radius:8px">
+                <img src="icon-192.png" alt="" style="width:34px;height:34px;border-radius:8px">
                 <div>
                   <div style="font-size:10.5px;font-weight:800;letter-spacing:0.06em;color:var(--brass);text-transform:uppercase">BHFIRMS · Assigned by Hussein Bdeir</div>
-                  <div style="font-size:13px;font-weight:700">👤 Assigned to: ${esc(t.assigneeName || 'Team')}</div>
+                  <div style="font-size:13px;font-weight:700">For ${esc(t.assigneeName || 'Team')}</div>
                 </div>
               </div>
               <div style="display:flex;gap:4px">
-                ${t.priority === 'p1' ? `<span class="t-pill p1">P1 CRITICAL</span>` : t.priority === 'p2' ? `<span class="t-pill p2">P2 HIGH</span>` : ''}
+                ${t.priority === 'p1' ? `<span class="t-pill p1">Critical</span>` : t.priority === 'p2' ? `<span class="t-pill p2">High</span>` : ''}
                 ${t.subTag ? `<span class="t-pill">${esc(t.subTag)}</span>` : ''}
               </div>
             </div>
 
             <div style="padding:14px;border-radius:10px;background:var(--bg-ink);border:1px solid var(--border-subtle)">
               <div style="font-size:16px;font-weight:800;line-height:1.4">${esc(t.title)}</div>
-              <div style="margin-top:8px;font-size:12px;color:var(--text-secondary)">⏰ Target: <strong>${esc(targetStr)}</strong></div>
+              <div style="margin-top:8px;font-size:12px;color:var(--text-secondary)">Target: <strong>${esc(targetStr)}</strong></div>
               ${
                 t.notes
-                  ? `<div style="margin-top:8px;padding-top:8px;border-top:1px solid var(--border-subtle);font-size:12.5px;color:var(--text-secondary)">📋 <strong>Instructions:</strong> ${esc(
+                  ? `<div style="margin-top:8px;padding-top:8px;border-top:1px solid var(--border-subtle);font-size:12.5px;color:var(--text-secondary)"><strong>Instructions:</strong> ${esc(
                       t.notes
                     )}</div>`
                   : ''
@@ -18287,16 +18376,16 @@
 
             <div class="staff-status-grid">
               <button type="button" class="staff-status-btn ${st === 'seen' ? 'active-seen' : ''}" data-staff-status="seen">
-                <span>👀 Seen / Acknowledged</span>
-                <span>${st === 'seen' ? '✓ Current' : 'Tap'}</span>
+                <span>Seen</span>
+                <span>${st === 'seen' ? 'Current' : 'Tap'}</span>
               </button>
               <button type="button" class="staff-status-btn ${st === 'working' ? 'active-working' : ''}" data-staff-status="working">
-                <span>⚙️ Working On It</span>
-                <span>${st === 'working' ? '✓ Current' : 'Tap'}</span>
+                <span>Working on it</span>
+                <span>${st === 'working' ? 'Current' : 'Tap'}</span>
               </button>
               <button type="button" class="staff-status-btn ${st === 'blocked' ? 'active-seen' : ''}" data-staff-status="blocked">
-                <span>⚠️ Need Input / Blocked</span>
-                <span>${st === 'blocked' ? '✓ Current' : 'Tap'}</span>
+                <span>Blocked, I need input</span>
+                <span>${st === 'blocked' ? 'Current' : 'Tap'}</span>
               </button>
               <button type="button" class="staff-status-btn ${st === 'done' ? 'active-done' : ''}" data-staff-status="done">
                 <span>Report done</span>

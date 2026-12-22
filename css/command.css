@@ -2,6 +2,9 @@
    PLANNER — REV 10 "LEDGER" EXECUTIVE PLANNING, HORIZON AGENDA & DELEGATION
    ============================================================================ */
 
+/* Layout and state mechanics. How Planner looks is owned by css/ledger.css, which sits above this layer. */
+@layer planner-base {
+
 :root,
 html[data-theme="light"] {
   --bg-deep: #ECE9E2;
@@ -456,8 +459,7 @@ html[data-theme="dark"] .hud-new-plan-btn {
 }
 
 @media (min-width: 1120px) {
-  .hud-score-pill,
-  .hud-prayer-pill {
+  .hud-score-pill {
     display: none !important;
   }
 }
@@ -5947,7 +5949,7 @@ body { font-family: 'Instrument Sans', 'IBM Plex Sans Arabic', 'Noto Sans Arabic
 @supports (-webkit-touch-callout: none) {
   html.ios-standalone .hud-ribbon { background: var(--pl-masthead); }
 }
-.pwa-status-bar-surface { background-color: var(--pl-masthead) !important; }
+.pwa-status-bar-surface { background-color: var(--pl-masthead); }
 
 /* ---------- Planning date header ---------- */
 .planning-head { flex: 0 0 auto; padding: 10px 16px 2px; background: var(--pl-canvas); }
@@ -6376,10 +6378,10 @@ html[data-theme="dark"] .toast-item { background: #1C2E50; }
   .pl-prayer-link { display: none; }
 }
 .hud-notif-btn.has-unread-notifs { color: var(--pl-on-masthead); border-color: transparent; }
-.hud-score-pill .hud-score-val { color: var(--pl-on-masthead) !important; }
+.hud-score-pill .hud-score-val { color: var(--pl-on-masthead); }
 
 /* Wave 2 acceptance fixes */
-#btn-push-toggle, #btn-push-toggle:hover { color: var(--pl-on-masthead) !important; opacity: 1; }
+#btn-push-toggle, #btn-push-toggle:hover { color: var(--pl-on-masthead); opacity: 1; }
 #btn-push-toggle svg { opacity: 1; }
 .adv-error { display: flex; align-items: flex-start; gap: 10px; padding: 12px 14px; border-radius: 10px; background: var(--pl-urgent-bg); color: var(--pl-urgent); }
 .adv-error > .pl-i { margin-top: 2px; }
@@ -7097,3 +7099,5 @@ html[data-theme="dark"] .tk-view.is-on { box-shadow: inset 0 0 0 2px var(--pl-br
 .ai-match-list { margin: 4px 0 0; padding: 0; list-style: none; display: grid; gap: 4px; font-size: 13px; color: var(--pl-ink-2); }
 .ai-preview-box { margin: 6px 0 0; padding: 8px 10px; border-radius: 8px; background: var(--pl-tray); font-size: 12.5px; color: var(--pl-ink-2); word-break: break-word; }
 .adv-multi-acts { display: inline-flex; align-items: center; gap: 4px; flex-shrink: 0; }
+
+} /* end of @layer planner-base */

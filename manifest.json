@@ -7,20 +7,14 @@
   "scope": "./",
   "display": "standalone",
   "orientation": "any",
-  "background_color": "#F4F2EE",
-  "theme_color": "#F4F2EE",
+  "background_color": "#FAF7F0",
+  "theme_color": "#FAF7F0",
   "categories": [
     "productivity",
     "business",
     "lifestyle"
   ],
   "icons": [
-    {
-      "src": "icon.svg?v=45.9.0",
-      "sizes": "any",
-      "type": "image/svg+xml",
-      "purpose": "any"
-    },
     {
       "src": "icon-180.png?v=45.9.0",
       "sizes": "180x180",

@@ -7,6 +7,16 @@ Standalone 5-pillar planning, delegation, prayer schedule, and daily scorecard P
 - **Verify:** `node scripts/verify_planner_architect.cjs` and `node scripts/verify_pairing.cjs`
 - **Deploy:** `node scripts/deploy_cf.mjs`
 
+## Look
+
+Planner belongs to the iSabi family. `css/ledger.css` owns colour, type and the frame of every screen, in light and dark. Its first comment holds the rules. `css/command.css` sits in the lower layer `planner-base` and keeps layout and state mechanics, so change a colour, size or radius in `css/ledger.css` only.
+
+- One gold action per screen. Green means kept or verified, brick means lost or late. A choice nobody made stays unfilled.
+- The double gold rule closes something: the wordmark, a day after Evening close, the horizon in Prayers.
+- From 1120 px wide the navigation is a rail on the left and all five screens start on the same left edge.
+- Fonts ship in `assets/fonts` (Archivo and Plus Jakarta Sans, both SIL OFL), so the installed app keeps its lettering offline.
+- `icon.svg` is the transparent mark for browser tabs. The PNG icons are the solid tile for phones and launchers.
+
 ## Sync identity
 
 A plan's ID identifies it during sync. Two plans can share a title even when they fall on the same day. Explicit deletions still take precedence for their IDs. This change prevents new title-based deletions and does not restore previously deleted records.
