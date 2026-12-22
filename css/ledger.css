@@ -784,21 +784,29 @@ html[data-theme] .pl-week-day.is-drop-over { background: var(--pl-urgent-bg); bo
   html[data-theme] { --pl-col: 1240px; }
 }
 
-/* Above the dock, the stage supplies the end gap. Keep section spacing
-   between groups and leave the temporary Undo clearance intact. */
-@media (max-width: 1119px) {
-  .cmd-stage { padding-bottom: 24px; }
-  .tk-body > .tk-sec:last-child,
-  .dl-body > .dl-sec:last-child,
-  #view-prayers > .pr-week:last-child,
-  #view-score .sc-ledgers > .sc-group:last-child { margin-bottom: 0; }
-}
-@media (min-width: 1024px) and (max-width: 1119px) {
+/* Only the stage supplies the final gap. Keep the margins between groups
+   and the larger clearance while Undo is visible. */
+.cmd-stage { padding-bottom: 24px; }
+.tk-body > .tk-sec:last-child,
+.tk-body.has-aside > * > .tk-sec:last-child,
+.dl-body > .dl-sec:last-child,
+#view-planning .pl-coming:last-child,
+#view-prayers > .pr-drawer:last-child,
+#view-score .sc-ledgers > .sc-group:last-child { margin-bottom: 0; }
+@media (min-width: 1024px) {
   #view-score .sc-ledgers > .sc-group { margin-bottom: 0; }
 }
 
 /* Short landscape phones keep their compact chrome. */
 @media (orientation: landscape) and (max-height: 500px) {
+  .hud-ribbon, .planning-head, .capture-bar-wrap, .cmd-stage {
+    padding-left: max(16px, env(safe-area-inset-left, 0px));
+    padding-right: max(16px, env(safe-area-inset-right, 0px));
+  }
+  .cmd-bottom-dock {
+    padding-left: max(8px, env(safe-area-inset-left, 0px), (100% - 680px) / 2);
+    padding-right: max(8px, env(safe-area-inset-right, 0px), (100% - 680px) / 2);
+  }
   .pl-date-title { font-size: 22px; }
   .sc-total { font-size: 60px; }
   .sc-week { min-height: 96px; }

@@ -40,7 +40,7 @@ html, body { overscroll-behavior: none; }
   }
   @media (orientation: landscape) and (max-height: 499px) {
     html.ios-standalone {
-      --ios-pwa-top-clear: calc(env(safe-area-inset-top, 0px) + 2px);
+      --ios-pwa-top-clear: calc(env(safe-area-inset-top, 0px) + 4px);
     }
   }
   html.ios-standalone .hud-ribbon {
