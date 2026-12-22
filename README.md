@@ -15,6 +15,7 @@ Planner belongs to the iSabi family. `css/ledger.css` owns colour, type and the 
 - The double gold rule closes something: the wordmark, a day after Evening close, the horizon in Prayers.
 - From 1120 px wide the navigation is a rail on the left and all five screens start on the same left edge.
 - Fonts ship in `assets/fonts` (Archivo and Plus Jakarta Sans, both SIL OFL), so the installed app keeps its lettering offline.
+- Installed on an iPhone or iPad, the header and sign-in are espresso in light too. iOS writes the clock and battery in white there and cannot be told otherwise without moving the page. `node scripts/verify_planner_installed.cjs --only clock` measures it.
 - `icon.svg` is the transparent mark for browser tabs. The PNG icons are the solid tile for phones and launchers.
 
 ## Sync identity

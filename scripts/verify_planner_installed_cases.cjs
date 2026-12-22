@@ -61,6 +61,7 @@ const cases = {
   notification: 'Repeated delivery yields one alert. Open the exact item, give a useful fallback for resolved or missing items',
   fallback: 'Resolved and missing notification routes explain why and provide a usable task list',
   insets: 'Standalone controls clear the simulated top and bottom safe areas',
+  clock: 'iOS writes the clock and battery in white over an installed app. Every screen, sheet and sign-in keeps them readable in light and dark',
   standalone: 'Standalone Capture shortcut, keyboard and back navigation preserve the draft',
   browser: 'Browser fallback supports keyboard capture and persists one record',
   routines: 'Off by default, preview and test before enabling, show trigger, scope, example, quiet hours and last run, pause and delete',

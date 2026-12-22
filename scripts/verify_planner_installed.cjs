@@ -439,6 +439,64 @@ ui.insets = async t => {
   assert.ok(bounds.length === 6 && bounds[0] >= 44 && bounds.slice(1).every(y => y > 0 && y <= 810), 'controls outside safe area ' + J(bounds));
 };
 
+// The page asks for black-translucent, so iOS always writes the clock and battery in white and shows the app behind
+// them. Measure the painted pixels there, not the stylesheet. Simulated: iOS itself draws the text.
+ui.clock = async t => {
+  const contrast = `const lin = v => (v /= 255) <= 0.04045 ? v / 12.92 : ((v + 0.055) / 1.055) ** 2.4;
+    const lum = c => 0.2126 * lin(c[0]) + 0.7152 * lin(c[1]) + 0.0722 * lin(c[2]);
+    const ratio = (a, b) => { const [x, y] = [lum(a), lum(b)].sort((m, n) => n - m); return (x + 0.05) / (y + 0.05); };`;
+  const behind = async (width, height) => {
+    const { data } = await t.S('Page.captureScreenshot', { format: 'png', clip: { x: 0, y: 0, width, height, scale: 1 } });
+    return t.ev(`(async () => { ${contrast}
+      const img = new Image(); img.src = 'data:image/png;base64,${data}'; await img.decode();
+      const c = document.createElement('canvas'); c.width = img.width; c.height = img.height;
+      const g = c.getContext('2d'); g.drawImage(img, 0, 0);
+      const p = g.getImageData(0, 0, c.width, c.height).data;
+      let worst = 21;
+      for (let i = 0; i < p.length; i += 4) worst = Math.min(worst, ratio([255, 255, 255], [p[i], p[i + 1], p[i + 2]]));
+      return worst;
+    })()`);
+  };
+  const header = () => t.ev(`(() => { ${contrast}
+    const rgba = v => { const n = v.match(/[\\d.]+/g).map(Number); return n.length < 4 ? [...n, 1] : n; };
+    const under = e => { const c = rgba(getComputedStyle(e).backgroundColor);
+      if (c[3] === 1 || !e.parentElement) return c;
+      const b = under(e.parentElement); return [0, 1, 2].map(i => c[i] * c[3] + b[i] * (1 - c[3])).concat(1); };
+    return [...document.querySelectorAll('#hud-ribbon *')].filter(e => fixture.visible(e) && !e.closest('.sr-only') &&
+      (e.matches('svg') || [...e.childNodes].some(n => n.nodeType === 3 && n.data.trim())))
+      .map(e => ({ at: e.id || e.getAttribute('class') || e.tagName, need: e.matches('svg') ? 3 : 4.5, got: ratio(rgba(getComputedStyle(e).color), under(e)) }))
+      .filter(x => x.got < x.need).map(x => x.at + ' ' + x.got.toFixed(2));
+  })()`);
+  const low = [];
+  for (const [device, width, height, top] of [['iPhone', 390, 844, 59], ['iPad upright', 820, 1180, 24], ['iPad sideways', 1180, 820, 24]]) {
+    await t.S('Emulation.setDeviceMetricsOverride', { width, height, deviceScaleFactor: 1, mobile: true });
+    await t.S('Emulation.setSafeAreaInsetsOverride', { insets: { top, bottom: 20 } });
+    for (const theme of ['light', 'dark']) {
+      await t.ev(`localStorage.setItem('theo_cmd_theme_v2', '${theme}')`);
+      const look = async screen => {
+        await sleep(350);
+        assert.equal(await t.ev('document.documentElement.dataset.theme'), theme);
+        const got = await behind(width, top);
+        if (got < 7) low.push([device, theme, screen, got.toFixed(2)].join(' '));
+      };
+      for (const tab of ['planning', 'score']) { await t.go('?tab=' + tab); await look(tab); }
+      for (const weak of await header()) low.push([device, theme, 'header', weak].join(' '));
+      await t.click('#btn-push-toggle');
+      await t.wait('!!fixture.find("#sheet-dialog")', 'sheet opened');
+      await look('sheet');
+      await t.ev(`localStorage.removeItem('${KEY}')`);
+      await t.S('Page.navigate', { url: t.base + '/?signin=' + theme + width });
+      await t.wait(`location.search.includes('signin') && document.readyState === 'complete' && !!fixture.find('#planner-auth-gate')`, 'sign-in shown');
+      await look('sign-in');
+      // Signed out, the app may look for this PC's own bridge. The fixture blocks it. Nothing else is allowed.
+      assert.ok((await t.ev('fixture.outbound')).every(x => x === 'external fetch http://127.0.0.1:4318'), 'sign-in reached out');
+      await t.ev(`localStorage.setItem('${KEY}', '${A}')`);
+      await t.go('?tab=planning');
+    }
+  }
+  assert.deepEqual(low, [], 'white clock over a pale page, or header text too faint');
+};
+
 ui.standalone = async t => {
   await t.go('?tab=planning&capture=1');
   assert.ok(await t.ev('document.documentElement.classList.contains("ios-standalone")'));
@@ -699,7 +757,7 @@ async function main() {
     upgrade: { prior: true }, fonts: { noFonts: true },
     auth: { audit: true },
     signout: { audit: true },
-    insets: { standalone: true },
+    insets: { standalone: true }, clock: { standalone: true, iphone: true },
     standalone: { standalone: true },
     permission: alarmFixture(true, true), delivery: alarmFixture(true), muted: alarmFixture(false)
   };

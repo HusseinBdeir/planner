@@ -794,3 +794,43 @@ html[data-theme] .pl-week-day.is-drop-over { background: var(--pl-urgent-bg); bo
   .sc-hero.is-closed .sc-rule { animation: none; }
   .sc-day-bar i, .sc-seg-btn, .pl-row > .pl-row-btn { transition: none; }
 }
+
+/* ============================================================================
+   INSTALLED ON IPHONE AND IPAD
+   iOS writes the clock and battery in white over an installed app, whatever is behind them. So in light the
+   header, sign-in and staff pages are espresso there; dark already is. On a wide iPad the header is the side
+   rail, so a strip carries the clock instead. verify_planner_installed.cjs, case clock, measures the pixels.
+   ============================================================================ */
+@supports (-webkit-touch-callout: none) {
+  html.ios-standalone[data-theme="light"] .auth-gate,
+  html.ios-standalone[data-theme="light"] .staff-portal-root,
+  html.ios-standalone[data-theme="light"] .pwa-status-bar-surface { background-color: #281D15; }
+  @media (max-width: 1119px) {
+    /* The dark theme's inks, for the header alone. */
+    html.ios-standalone[data-theme="light"] .hud-ribbon {
+      --pl-masthead: #281D15;
+      --pl-ink: #FAF6EE;
+      --pl-ink-2: #E2D8C7;
+      --pl-muted: #B9AA95;
+      --pl-rule: #281D15;
+      --pl-rule-strong: #57442F;
+      --pl-brass: #D9A54A;
+      --pl-brass-text: #E5B968;
+      --pl-brass-tint: rgba(217, 165, 74, 0.13);
+      --pl-primary-soft: rgba(250, 246, 238, 0.06);
+      --pl-urgent: #F0958A;
+      --pl-on-urgent: #2A0E0A;
+      --pl-focus: #D9A54A;
+      /* app.js colours the score by these names */
+      --emerald: #72C796;
+      --brass-bright: #E5B968;
+      --crimson: #F0958A;
+    }
+  }
+  @media (min-width: 1120px) {
+    html.ios-standalone[data-theme="light"] body::before {
+      content: ''; position: fixed; inset: 0 0 auto 0; height: env(safe-area-inset-top, 0px); z-index: 2147483646;
+      background: #281D15; pointer-events: none;
+    }
+  }
+}
