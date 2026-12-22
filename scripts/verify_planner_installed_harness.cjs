@@ -81,7 +81,9 @@ class Relay {
 
 async function server(env) {
   const srv = http.createServer((req, res) => {
-    if (!req.url.startsWith('/') || req.headers.host !== '127.0.0.1:' + srv.address().port || env.offline) return res.destroy();
+    // A pending browser request can arrive after the listener has closed.
+    const address = srv.address();
+    if (!address || !req.url.startsWith('/') || req.headers.host !== '127.0.0.1:' + address.port || env.offline) return res.destroy();
     const url = new URL(req.url, 'http://' + req.headers.host);
     env.requests.push(req.method + ' ' + req.url);
     if (url.pathname.startsWith('/api/mock/')) {
