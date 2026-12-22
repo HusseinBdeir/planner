@@ -11,7 +11,7 @@ const fs = require('node:fs');
 const crypto = require('node:crypto');
 const { execFileSync } = require('node:child_process');
 const { APP_ROOT, arg, flag, ONLY, sleep, J } = require('./verify_planner_layout.cjs');
-const { cases, ledger, now, share, perf, task, previous } = require('./verify_planner_installed_cases.cjs');
+const { cases, ledger, now, today, share, perf, task, previous } = require('./verify_planner_installed_cases.cjs');
 const { start, until, asset, A, B, KEY, STORE } = require('./verify_planner_installed_harness.cjs');
 const logic = require('./verify_planner_installed_logic.cjs');
 const ui = {};
@@ -465,8 +465,17 @@ ui.clock = async t => {
     return [...document.querySelectorAll('#hud-ribbon *')].filter(e => fixture.visible(e) && !e.closest('.sr-only') &&
       (e.matches('svg') || [...e.childNodes].some(n => n.nodeType === 3 && n.data.trim())))
       .map(e => ({ at: e.id || e.getAttribute('class') || e.tagName, need: e.matches('svg') ? 3 : 4.5, got: ratio(rgba(getComputedStyle(e).color), under(e)) }))
+      .concat(['ok', 'saving', 'warn', 'fail'].map(state => {
+        const dot = document.getElementById('sync-dot'), pill = document.getElementById('btn-sync-now'), was = [dot.className, pill.hidden];
+        dot.className = 'sync-dot ' + state; pill.hidden = false;
+        const got = ratio(rgba(getComputedStyle(dot).backgroundColor), under(pill));
+        [dot.className, pill.hidden] = was;
+        return { at: 'sync dot ' + state, need: 3, got };
+      }))
       .filter(x => x.got < x.need).map(x => x.at + ' ' + x.got.toFixed(2));
   })()`);
+  const score = day => t.ev(`(() => { const s = JSON.parse(localStorage.getItem('${STORE}'));
+    s.dailyScores = { '${today}': { date: '${today}', updatedAt: ${now}, ...${J(day)} } }; localStorage.setItem('${STORE}', JSON.stringify(s)); })()`);
   const low = [];
   for (const [device, width, height, top] of [['iPhone', 390, 844, 59], ['iPad upright', 820, 1180, 24], ['iPad sideways', 1180, 820, 24]]) {
     await t.S('Emulation.setDeviceMetricsOverride', { width, height, deviceScaleFactor: 1, mobile: true });
@@ -480,10 +489,31 @@ ui.clock = async t => {
         if (got < 7) low.push([device, theme, screen, got.toFixed(2)].join(' '));
       };
       for (const tab of ['planning', 'score']) { await t.go('?tab=' + tab); await look(tab); }
-      for (const weak of await header()) low.push([device, theme, 'header', weak].join(' '));
+      // The figure in the header changes colour with the day: 40, 50 and 90.
+      for (const [want, day] of [['40%', { dos: {}, donts: { videogames: 'slip' } }], ['50%', { dos: {}, donts: {} }],
+        ['90%', { dos: { wake: 'full', work: 'full', skills: 'full', fitness: 'full' }, donts: {} }]]) {
+        await t.go('fixture.html', false); // the open app would save its own copy over this one on leaving
+        await score(day);
+        await t.go('?tab=score');
+        assert.equal(await t.ev('document.getElementById("hud-score-val").textContent'), want);
+        for (const weak of await header()) low.push([device, theme, 'header at', want, weak].join(' '));
+      }
       await t.click('#btn-push-toggle');
       await t.wait('!!fixture.find("#sheet-dialog")', 'sheet opened');
       await look('sheet');
+      await t.go('?tab=tasks');
+      await t.click('#view-tasks [data-act="open-workbench"]');
+      await t.wait('!!fixture.find("#sheet-dialog[data-sheet-kind=detail] .pl-sheet-h")', 'plan details opened');
+      await look('details');
+      const title = await t.ev('fixture.find("#sheet-dialog .pl-sheet-h").getBoundingClientRect().top');
+      if (title < top) low.push([device, theme, 'details title starts at', title.toFixed(0), 'under the clock'].join(' '));
+      await t.S('Page.navigate', { url: t.base + '/?task=long-press&token=tok&at=' + theme + width });
+      await t.wait(`location.search.includes('long-press') && document.querySelectorAll('.staff-card').length === 1 && document.body.innerText.includes('Step 12')`, 'staff page shown');
+      await look('staff page');
+      const card = await t.ev(`(() => { document.getElementById('staff-portal-root').scrollTop = 0; return document.querySelector('.staff-card').getBoundingClientRect().top; })()`);
+      if (card < top) low.push([device, theme, 'long staff page starts at', card.toFixed(0), 'and cannot be scrolled to'].join(' '));
+      await t.ev(`document.getElementById('staff-portal-root').scrollTop = 300`);
+      await look('staff page scrolled');
       await t.ev(`localStorage.removeItem('${KEY}')`);
       await t.S('Page.navigate', { url: t.base + '/?signin=' + theme + width });
       await t.wait(`location.search.includes('signin') && document.readyState === 'complete' && !!fixture.find('#planner-auth-gate')`, 'sign-in shown');
@@ -757,7 +787,8 @@ async function main() {
     upgrade: { prior: true }, fonts: { noFonts: true },
     auth: { audit: true },
     signout: { audit: true },
-    insets: { standalone: true }, clock: { standalone: true, iphone: true },
+    insets: { standalone: true }, clock: { standalone: true, iphone: true, initial: { ...ledger, reminders: [...ledger.reminders, task('long-press', 'Inspect the long press line',
+      { taskToken: 'tok', notes: 'Bring the gauge. '.repeat(20), checklist: Array.from({ length: 12 }, (_, i) => ({ id: 's' + i, text: 'Step ' + (i + 1), done: false })) })] } },
     standalone: { standalone: true },
     permission: alarmFixture(true, true), delivery: alarmFixture(true), muted: alarmFixture(false)
   };

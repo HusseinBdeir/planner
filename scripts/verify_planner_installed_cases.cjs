@@ -1,6 +1,6 @@
 'use strict';
 
-// Wave 6/7 acceptance examples fixed against the last accepted 45.8.0 install.
+// Wave 6/7 acceptance examples fixed against the last accepted install (previous, below).
 // No values here are derived from the candidate, its queue or its rule engine.
 // The upgrade starts from the build that is live before this one: 45.9.0.
 const previous = 'ba2ed1674b72a2980db5f0f40ced4e0eebc983d7';
@@ -62,7 +62,7 @@ const cases = {
   notification: 'Repeated delivery yields one alert. Open the exact item, give a useful fallback for resolved or missing items',
   fallback: 'Resolved and missing notification routes explain why and provide a usable task list',
   insets: 'Standalone controls clear the simulated top and bottom safe areas',
-  clock: 'iOS writes the clock and battery in white over an installed app. Every screen, sheet and sign-in keeps them readable in light and dark',
+  clock: 'iOS writes the clock and battery in white over an installed app. Every screen, sheet, sign-in and staff page keeps them readable in light and dark, and nothing hides behind them',
   standalone: 'Standalone Capture shortcut, keyboard and back navigation preserve the draft',
   browser: 'Browser fallback supports keyboard capture and persists one record',
   routines: 'Off by default, preview and test before enabling, show trigger, scope, example, quiet hours and last run, pause and delete',

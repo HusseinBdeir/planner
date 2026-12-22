@@ -585,7 +585,8 @@ input.auth-gate-input { font-family: var(--pl-display); background: var(--pl-pap
 }
 
 /* ---------- Staff link page ---------- */
-.staff-card { border: 0; border-radius: 18px; box-shadow: 0 0 0 1px var(--pl-rule), var(--pl-shadow); }
+/* Centred by its margins: a card taller than the screen then starts at the top, where the page can still reach it. */
+.staff-card { margin: auto; border: 0; border-radius: 18px; box-shadow: 0 0 0 1px var(--pl-rule), var(--pl-shadow); }
 .staff-status-btn { background: var(--pl-paper); border-color: var(--pl-rule-strong); font-weight: 600; }
 .staff-status-btn { min-height: 48px; font-size: 14.5px; }
 .staff-status-btn.active-seen, .staff-status-btn.active-working { border-color: var(--pl-brass); background: var(--pl-brass-tint); color: var(--pl-ink); }
@@ -799,7 +800,8 @@ html[data-theme] .pl-week-day.is-drop-over { background: var(--pl-urgent-bg); bo
    INSTALLED ON IPHONE AND IPAD
    iOS writes the clock and battery in white over an installed app, whatever is behind them. So in light the
    header, sign-in and staff pages are espresso there; dark already is. On a wide iPad the header is the side
-   rail, so a strip carries the clock instead. verify_planner_installed.cjs, case clock, measures the pixels.
+   rail. A strip above everything keeps the clock's own height clear in both themes, so a long page never scrolls
+   under it. verify_planner_installed.cjs, case clock, measures the pixels.
    ============================================================================ */
 @supports (-webkit-touch-callout: none) {
   html.ios-standalone[data-theme="light"] .auth-gate,
@@ -821,16 +823,22 @@ html[data-theme] .pl-week-day.is-drop-over { background: var(--pl-urgent-bg); bo
       --pl-urgent: #F0958A;
       --pl-on-urgent: #2A0E0A;
       --pl-focus: #D9A54A;
+      --pl-ready: #72C796;
+      --pl-on-masthead: #FAF6EE;
+      --pl-on-masthead-muted: #B9AA95;
       /* app.js colours the score by these names */
       --emerald: #72C796;
       --brass-bright: #E5B968;
       --crimson: #F0958A;
     }
   }
+  html.ios-standalone body::before {
+    content: ''; position: fixed; inset: 0 0 auto 0; height: env(safe-area-inset-top, 0px); z-index: 2147483646;
+    background: var(--pl-canvas); pointer-events: none;
+  }
+  html.ios-standalone[data-theme="light"] body::before { background: #281D15; }
+  /* The full-height panel starts its title below the clock. */
   @media (min-width: 1120px) {
-    html.ios-standalone[data-theme="light"] body::before {
-      content: ''; position: fixed; inset: 0 0 auto 0; height: env(safe-area-inset-top, 0px); z-index: 2147483646;
-      background: #281D15; pointer-events: none;
-    }
+    html.ios-standalone #sheet-dialog[data-sheet-kind="detail"] { padding-top: env(safe-area-inset-top, 0px); }
   }
 }
