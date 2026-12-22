@@ -457,6 +457,19 @@ ui.insets = async t => {
       assert.ok(box.start >= top && box.header <= top + (top ? 67 : 57), why);
       assert.ok(box.end === height && box.height >= 44 && box.last <= height - bottom && box.dock <= bottom + 56, why);
       if (!box.toast) assert.ok(box.padding <= 32, why);
+      if (!box.toast && (tab === 'score' || tab === 'tasks')) {
+        const endGap = await t.ev(`(() => {
+          const stage = document.querySelector('#cmd-stage');
+          const section = document.querySelector('${tab === 'tasks' ? '#tk-body > .tk-sec:last-child' : '#view-score .sc-group:last-child'}');
+          if (!section || stage.scrollHeight <= stage.clientHeight) return null;
+          const row = section.querySelector('.pl-rows > :last-child');
+          stage.scrollTo({ top: stage.scrollHeight, behavior: 'instant' });
+          const gap = document.querySelector('#cmd-bottom-dock').getBoundingClientRect().top - row.getBoundingClientRect().bottom;
+          stage.scrollTo({ top: 0, behavior: 'instant' });
+          return gap;
+        })()`);
+        if (width === 390 || endGap !== null) assert.ok(endGap >= 15 && endGap <= 25, 'end gap ' + endGap + ' ' + why);
+      }
       if (tab === 'score') {
         const gap = await t.ev(`(() => {
           const notice = document.createElement('div');
@@ -831,7 +844,9 @@ async function main() {
     upgrade: { prior: true }, fonts: { noFonts: true },
     auth: { audit: true },
     signout: { audit: true },
-    insets: { standalone: true, iphone: true }, clock: { standalone: true, iphone: true, initial: { ...ledger, reminders: [...ledger.reminders, task('long-press', 'Inspect the long press line',
+    insets: { standalone: true, iphone: true, initial: { ...ledger,
+      reminders: Array.from({ length: 24 }, (_, i) => task('spacing-' + i, 'Review item ' + i)) } },
+    clock: { standalone: true, iphone: true, initial: { ...ledger, reminders: [...ledger.reminders, task('long-press', 'Inspect the long press line',
       { taskToken: 'tok', notes: 'Bring the gauge. '.repeat(20), checklist: Array.from({ length: 12 }, (_, i) => ({ id: 's' + i, text: 'Step ' + (i + 1), done: false })) })] } },
     standalone: { standalone: true },
     permission: alarmFixture(true, true), delivery: alarmFixture(true), muted: alarmFixture(false)
