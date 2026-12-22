@@ -787,6 +787,7 @@ html[data-theme] .pl-week-day.is-drop-over { background: var(--pl-urgent-bg); bo
 /* Only the stage supplies the final gap. Keep the margins between groups
    and the larger clearance while Undo is visible. */
 .cmd-stage { padding-bottom: 24px; }
+.tk-body > .pl-empty:last-child,
 .tk-body > .tk-sec:last-child,
 .tk-body.has-aside > * > .tk-sec:last-child,
 .dl-body > .dl-sec:last-child,
