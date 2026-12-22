@@ -1,5 +1,5 @@
-/* Planner: Standalone Executive & Personal PWA for Planning, Tasks, Delegation, 100% Score & Shia Prayer Times (Service Worker v46.0.0) */
-const CACHE_NAME = 'bhf-planner-v46.0.0';
+/* Planner: Standalone Executive & Personal PWA for Planning, Tasks, Delegation, 100% Score & Shia Prayer Times (Service Worker v46.0.1) */
+const CACHE_NAME = 'bhf-planner-v46.0.1';
 const NAV_CACHE = 'theo-cmd-nav-handoff-v1';
 const RETIRED_URL = './__planner_delivery_retired.json';
 const DELIVERIES_URL = './__planner_delivery_receipts.json';
@@ -8,23 +8,23 @@ const UNREAD_NOTIFS_URL = './__theo_cmd_unread_notifs.json';
 const APP_SHELL = [
   './',
   './index.html',
-  './css/command.css?v=46.0.0',
-  './css/ledger.css?v=46.0.0',
-  './js/endpoints.js?v=46.0.0',
-  './js/planner_engine.js?v=46.0.0',
-  './js/planning/snapshot.js?v=46.0.0',
-  './js/planning/proposal.js?v=46.0.0',
-  './js/planning/focus.js?v=46.0.0',
-  './js/planning/automation.js?v=46.0.0',
-  './js/planning/recovery.js?v=46.0.0',
-  './js/planning/assistant.js?v=46.0.0',
-  './js/app.js?v=46.0.0',
-  './manifest.json?v=46.0.0',
-  './icon.svg?v=46.0.0',
-  './icon-180.png?v=46.0.0',
-  './icon-192.png?v=46.0.0',
-  './icon-512.png?v=46.0.0',
-  './icon-512-maskable.png?v=46.0.0'
+  './css/command.css?v=46.0.1',
+  './css/ledger.css?v=46.0.1',
+  './js/endpoints.js?v=46.0.1',
+  './js/planner_engine.js?v=46.0.1',
+  './js/planning/snapshot.js?v=46.0.1',
+  './js/planning/proposal.js?v=46.0.1',
+  './js/planning/focus.js?v=46.0.1',
+  './js/planning/automation.js?v=46.0.1',
+  './js/planning/recovery.js?v=46.0.1',
+  './js/planning/assistant.js?v=46.0.1',
+  './js/app.js?v=46.0.1',
+  './manifest.json?v=46.0.1',
+  './icon.svg?v=46.0.1',
+  './icon-180.png?v=46.0.1',
+  './icon-192.png?v=46.0.1',
+  './icon-512.png?v=46.0.1',
+  './icon-512-maskable.png?v=46.0.1'
 ];
 // Lettering is cached for offline use but never decides whether a release installs: a missing font falls back to
 // the system one, while a missing entry above stops the install.
@@ -99,8 +99,8 @@ function buildNotifOptions(d, isRepeat = false) {
   const nav = buildCmdDeepLink(d);
   return {
     body: d.body || 'Tap to open Planner.',
-    icon: './icon-192.png?v=46.0.0',
-    badge: './icon-192.png?v=46.0.0',
+    icon: './icon-192.png?v=46.0.1',
+    badge: './icon-192.png?v=46.0.1',
     tag: d.tag || 'theo-cmd-notif',
     renotify: !isRepeat,
     silent: Boolean(isRepeat),

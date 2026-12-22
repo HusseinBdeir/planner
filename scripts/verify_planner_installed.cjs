@@ -108,7 +108,7 @@ ui.fonts = async t => {
 
 ui.upgrade = async t => {
   await online(t);
-  assert.match(await t.ev('navigator.serviceWorker.controller.scriptURL'), /sw\.js\?v=45\.9\.0$/);
+  assert.match(await t.ev('navigator.serviceWorker.controller.scriptURL'), /sw\.js\?v=46\.0\.0$/);
   await offline(t);
   const item = await t.capture('Legacy spindle');
   await t.input('Unfinished old draft');
@@ -120,7 +120,7 @@ ui.upgrade = async t => {
   await t.ev(`(async () => {
     const cache = await caches.open('${nav}');
     await cache.put('./__theo_cmd_pending_nav.json', new Response(JSON.stringify({tab:'tasks',taskId:'target',ts:Date.now()})));
-    const old = await caches.open('bhf-planner-v45.9.0');
+    const old = await caches.open('bhf-planner-v46.0.0');
     await old.put('./obsolete.js', new Response('old private URL'));
     navigator.serviceWorker.addEventListener('controllerchange', () => window.upgraded = true);
   })()`);
@@ -137,7 +137,7 @@ ui.upgrade = async t => {
   await t.wait('!!fixture.find("#view-tasks")', 'preserved NAV handoff');
   await t.click('#cmd-bottom-dock [data-tab="planning"]');
   await t.wait(draft + ' === "Unfinished old draft"', 'previous draft');
-  assert.ok(!await t.ev('caches.has("bhf-planner-v45.9.0")'), 'retire previous cache at release');
+  assert.ok(!await t.ev('caches.has("bhf-planner-v46.0.0")'), 'retire previous cache at release');
   await staticOnly(t);
   await reconnect(t);
   await syncedOnce(t, item);
@@ -429,23 +429,58 @@ ui.fallback = async t => {
 };
 
 ui.insets = async t => {
-  await t.S('Emulation.setSafeAreaInsetsOverride', { insets: { top: 44, bottom: 34 } });
-  await t.go('?tab=planning&capture=1');
-  assert.ok(await t.ev('document.documentElement.classList.contains("ios-standalone")'));
-  const bounds = await t.ev(`(() => {
-    const dock = [...document.querySelectorAll('#cmd-bottom-dock button span:first-of-type')];
-    return [fixture.find('#btn-push-toggle').getBoundingClientRect().top, ...dock.map(e => e.getBoundingClientRect().bottom)];
-  })()`);
-  assert.ok(bounds.length === 6 && bounds[0] >= 44 && bounds.slice(1).every(y => y > 0 && y <= 810), 'controls outside safe area ' + J(bounds));
+  for (const [width, height, top, bottom] of [[390, 844, 47, 34], [430, 932, 59, 34], [375, 667, 20, 0],
+    [390, 797, 0, 34], [844, 390, 0, 21], [820, 1180, 24, 20]]) {
+    await t.S('Emulation.setDeviceMetricsOverride', { width, height, deviceScaleFactor: 1, mobile: true });
+    await t.S('Emulation.setSafeAreaInsetsOverride', { insets: { top, bottom } });
+    await t.go('?tab=planning&capture=1');
+    assert.ok(await t.ev('document.documentElement.classList.contains("ios-standalone")'));
+    assert.equal(await t.ev('document.querySelector("meta[name=apple-mobile-web-app-status-bar-style]").content'), 'default');
+    assert.equal(await t.ev("document.documentElement.style.getPropertyValue('--pl-screen')"), top ? '' : height + 'px');
+    for (const tab of ['planning', 'delegated', 'tasks', 'score', 'prayers']) {
+      if (tab !== 'planning') await t.click('#cmd-bottom-dock [data-tab="' + tab + '"]');
+      const box = await t.ev(`(async () => {
+        await document.fonts.ready;
+        const rect = q => fixture.find(q).getBoundingClientRect();
+        const dock = rect('#cmd-bottom-dock'), header = rect('.hud-ribbon');
+        const buttons = [...document.querySelectorAll('#cmd-bottom-dock button')].map(e => e.getBoundingClientRect());
+        return { tab: document.querySelector('.cmd-dock-btn.active').dataset.tab,
+          start: rect('#btn-push-toggle').top, header: header.height, dock: dock.height, end: dock.bottom,
+          height: Math.min(...buttons.map(b => b.height)), last: Math.max(...buttons.map(b => b.bottom)),
+          padding: parseFloat(getComputedStyle(fixture.find('#cmd-stage')).paddingBottom),
+          toast: !!document.querySelector('#toast-stack .toast-item'),
+          surface: getComputedStyle(document.querySelector('.pwa-status-bar-surface')).position };
+      })()`);
+      const why = [width, height, tab, J(box)].join(' ');
+      assert.equal(box.tab, tab, why);
+      assert.equal(box.surface, 'fixed', why);
+      assert.ok(box.start >= top && box.header <= top + (top ? 67 : 57), why);
+      assert.ok(box.end === height && box.height >= 44 && box.last <= height - bottom && box.dock <= bottom + 56, why);
+      if (!box.toast) assert.ok(box.padding <= 32, why);
+      if (tab === 'score') {
+        const gap = await t.ev(`(() => {
+          const notice = document.createElement('div');
+          notice.className = 'toast-item';
+          notice.textContent = 'Saved';
+          document.querySelector('#toast-stack').append(notice);
+          const gap = document.querySelector('#cmd-bottom-dock').getBoundingClientRect().top - notice.getBoundingClientRect().bottom;
+          notice.remove();
+          return gap;
+        })()`);
+        assert.ok(gap >= 8 && gap <= 16, 'notice gap ' + gap + ' ' + why);
+      }
+    }
+  }
 };
 
-// The page asks for black-translucent, so iOS always writes the clock and battery in white and shows the app behind
-// them. Measure the painted pixels there, not the stylesheet. Simulated: iOS itself draws the text.
-ui.clock = async t => {
+// The simulator paints the page, not iOS's own overlay. Check the whole band
+// for contrast with dark icons on light pages and white icons on dark pages.
+ui.legacyClock = t => ui.clock(t, true);
+ui.clock = async (t, legacy = false) => {
   const contrast = `const lin = v => (v /= 255) <= 0.04045 ? v / 12.92 : ((v + 0.055) / 1.055) ** 2.4;
     const lum = c => 0.2126 * lin(c[0]) + 0.7152 * lin(c[1]) + 0.0722 * lin(c[2]);
     const ratio = (a, b) => { const [x, y] = [lum(a), lum(b)].sort((m, n) => n - m); return (x + 0.05) / (y + 0.05); };`;
-  const behind = async (width, height) => {
+  const behind = async (width, height, ink) => {
     const { data } = await t.S('Page.captureScreenshot', { format: 'png', clip: { x: 0, y: 0, width, height, scale: 1 } });
     return t.ev(`(async () => { ${contrast}
       const img = new Image(); img.src = 'data:image/png;base64,${data}'; await img.decode();
@@ -453,7 +488,7 @@ ui.clock = async t => {
       const g = c.getContext('2d'); g.drawImage(img, 0, 0);
       const p = g.getImageData(0, 0, c.width, c.height).data;
       let worst = 21;
-      for (let i = 0; i < p.length; i += 4) worst = Math.min(worst, ratio([255, 255, 255], [p[i], p[i + 1], p[i + 2]]));
+      for (let i = 0; i < p.length; i += 4) worst = Math.min(worst, ratio([${ink}, ${ink}, ${ink}], [p[i], p[i + 1], p[i + 2]]));
       return worst;
     })()`);
   };
@@ -480,15 +515,24 @@ ui.clock = async t => {
   for (const [device, width, height, top] of [['iPhone', 390, 844, 59], ['iPad upright', 820, 1180, 24], ['iPad sideways', 1180, 820, 24]]) {
     await t.S('Emulation.setDeviceMetricsOverride', { width, height, deviceScaleFactor: 1, mobile: true });
     await t.S('Emulation.setSafeAreaInsetsOverride', { insets: { top, bottom: 20 } });
-    for (const theme of ['light', 'dark']) {
+    if (legacy && width !== 390) continue;
+    for (const theme of legacy ? ['light'] : ['light', 'dark']) {
       await t.ev(`localStorage.setItem('theo_cmd_theme_v2', '${theme}')`);
       const look = async screen => {
         await sleep(350);
         assert.equal(await t.ev('document.documentElement.dataset.theme'), theme);
-        const got = await behind(width, top);
+        const got = await behind(width, top, legacy || theme === 'dark' ? 255 : 0);
         if (got < 7) low.push([device, theme, screen, got.toFixed(2)].join(' '));
       };
-      for (const tab of ['planning', 'score']) { await t.go('?tab=' + tab); await look(tab); }
+      for (const tab of ['planning', 'delegated', 'tasks', 'prayers', 'score']) {
+        await t.go('?tab=' + tab);
+        await look(tab);
+        if (width < 1120) assert.ok(await t.ev(`(() => {
+          const color = q => getComputedStyle(document.querySelector(q)).backgroundColor;
+          const edge = getComputedStyle(document.body, '::before').backgroundColor;
+          return edge === color('.hud-ribbon') && edge === color('.pwa-status-bar-surface');
+        })()`), device + ' ' + theme + ' ' + tab + ' mismatched status and header colours');
+      }
       // The figure in the header changes colour with the day: 40, 50 and 90.
       for (const [want, day] of [['40%', { dos: {}, donts: { videogames: 'slip' } }], ['50%', { dos: {}, donts: {} }],
         ['90%', { dos: { wake: 'full', work: 'full', skills: 'full', fitness: 'full' }, donts: {} }]]) {
@@ -524,7 +568,7 @@ ui.clock = async t => {
       await t.go('?tab=planning');
     }
   }
-  assert.deepEqual(low, [], 'white clock over a pale page, or header text too faint');
+  assert.deepEqual(low, [], 'status or header contrast too low');
 };
 
 ui.standalone = async t => {
@@ -787,11 +831,12 @@ async function main() {
     upgrade: { prior: true }, fonts: { noFonts: true },
     auth: { audit: true },
     signout: { audit: true },
-    insets: { standalone: true }, clock: { standalone: true, iphone: true, initial: { ...ledger, reminders: [...ledger.reminders, task('long-press', 'Inspect the long press line',
+    insets: { standalone: true, iphone: true }, clock: { standalone: true, iphone: true, initial: { ...ledger, reminders: [...ledger.reminders, task('long-press', 'Inspect the long press line',
       { taskToken: 'tok', notes: 'Bring the gauge. '.repeat(20), checklist: Array.from({ length: 12 }, (_, i) => ({ id: 's' + i, text: 'Step ' + (i + 1), done: false })) })] } },
     standalone: { standalone: true },
     permission: alarmFixture(true, true), delivery: alarmFixture(true), muted: alarmFixture(false)
   };
+  options.legacyClock = { ...options.clock, iphone: 'legacy' };
   let harness;
   try {
     for (const name of names) {

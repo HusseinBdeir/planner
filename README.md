@@ -15,7 +15,8 @@ Planner belongs to the iSabi family. `css/ledger.css` owns colour, type and the 
 - The double gold rule closes something: the wordmark, a day after Evening close, the horizon in Prayers.
 - From 1120 px wide the navigation is a rail on the left and all five screens start on the same left edge.
 - Fonts ship in `assets/fonts` (Archivo and Plus Jakarta Sans, both SIL OFL), so the installed app keeps its lettering offline.
-- Installed on an iPhone or iPad, the header and sign-in are espresso in light too. iOS writes the clock and battery in white there and cannot be told otherwise without moving the page. `node scripts/verify_planner_installed.cjs --only clock` measures it.
+- New iPhone and iPad installs use the system status bar. Older Home Screen icons can keep an overlay. Match the clock area to the page and keep the espresso fallback for older iOS versions with white icons. A zero top inset means the system has already made room for the clock or the phone is sideways. Keep the dock above the home gesture and reserve extra scroll space only while a notice is visible.
+- Run `node scripts/verify_planner_installed.cjs --only insets,clock,legacyClock` for both themes, the old overlay and current layouts. The simulator checks the app's colours and spacing. Only iOS can show the final status icons and fade.
 - `icon.svg` is the transparent mark for browser tabs. The PNG icons are the solid tile for phones and launchers.
 
 ## Sync identity

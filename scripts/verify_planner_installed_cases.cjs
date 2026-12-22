@@ -2,8 +2,8 @@
 
 // Wave 6/7 acceptance examples fixed against the last accepted install (previous, below).
 // No values here are derived from the candidate, its queue or its rule engine.
-// The upgrade starts from the build that is live before this one: 45.9.0.
-const previous = 'ba2ed1674b72a2980db5f0f40ced4e0eebc983d7';
+// The upgrade starts from the build that is live before this one: 46.0.0.
+const previous = '1daa511e80d23106f03e64f7fa032783a71ebcd5';
 const now = Date.parse('2026-12-19T10:00:00+02:00');
 const today = '2026-12-19';
 const task = (id, title, extra = {}) => ({
@@ -62,7 +62,8 @@ const cases = {
   notification: 'Repeated delivery yields one alert. Open the exact item, give a useful fallback for resolved or missing items',
   fallback: 'Resolved and missing notification routes explain why and provide a usable task list',
   insets: 'Standalone controls clear the simulated top and bottom safe areas',
-  clock: 'iOS writes the clock and battery in white over an installed app. Every screen, sheet, sign-in and staff page keeps them readable in light and dark, and nothing hides behind them',
+  legacyClock: 'Older iOS installs keep a dark background behind white status icons',
+  clock: 'The clock area matches the installed header and stays clear across pages, sheets, sign-in and staff in both themes',
   standalone: 'Standalone Capture shortcut, keyboard and back navigation preserve the draft',
   browser: 'Browser fallback supports keyboard capture and persists one record',
   routines: 'Off by default, preview and test before enabling, show trigger, scope, example, quiet hours and last run, pause and delete',

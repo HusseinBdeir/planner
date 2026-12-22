@@ -798,12 +798,23 @@ html[data-theme] .pl-week-day.is-drop-over { background: var(--pl-urgent-bg); bo
 
 /* ============================================================================
    INSTALLED ON IPHONE AND IPAD
-   iOS writes the clock and battery in white over an installed app, whatever is behind them. So in light the
-   header, sign-in and staff pages are espresso there; dark already is. On a wide iPad the header is the side
-   rail. A strip above everything keeps the clock's own height clear in both themes, so a long page never scrolls
-   under it. verify_planner_installed.cjs, case clock, measures the pixels.
+   Current iOS can draw a dark clock on a light page. Keep a continuous solid
+   canvas under its native fade, including on older Home Screen installations.
+   The pre-Safari 26 fallback keeps the espresso bar for white status icons.
    ============================================================================ */
 @supports (-webkit-touch-callout: none) {
+  html.ios-standalone body::before {
+    content: ''; position: fixed; inset: 0 0 auto 0; height: env(safe-area-inset-top, 0px); z-index: 2147483646;
+    background: var(--pl-canvas); pointer-events: none;
+  }
+  /* The full-height panel starts its title below the clock. */
+  @media (min-width: 1120px) {
+    html.ios-standalone #sheet-dialog[data-sheet-kind="detail"] { padding-top: env(safe-area-inset-top, 0px); }
+  }
+}
+
+@supports (-webkit-touch-callout: none) and (not (color: contrast-color(black))) {
+  html.ios-standalone[data-theme="light"] body::before { background: #281D15; }
   html.ios-standalone[data-theme="light"] .auth-gate,
   html.ios-standalone[data-theme="light"] .staff-portal-root,
   html.ios-standalone[data-theme="light"] .pwa-status-bar-surface { background-color: #281D15; }
@@ -831,14 +842,5 @@ html[data-theme] .pl-week-day.is-drop-over { background: var(--pl-urgent-bg); bo
       --brass-bright: #E5B968;
       --crimson: #F0958A;
     }
-  }
-  html.ios-standalone body::before {
-    content: ''; position: fixed; inset: 0 0 auto 0; height: env(safe-area-inset-top, 0px); z-index: 2147483646;
-    background: var(--pl-canvas); pointer-events: none;
-  }
-  html.ios-standalone[data-theme="light"] body::before { background: #281D15; }
-  /* The full-height panel starts its title below the clock. */
-  @media (min-width: 1120px) {
-    html.ios-standalone #sheet-dialog[data-sheet-kind="detail"] { padding-top: env(safe-area-inset-top, 0px); }
   }
 }

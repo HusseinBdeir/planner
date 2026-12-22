@@ -102,7 +102,10 @@ async function server(env) {
     try {
       let bytes = asset(file, env.prior);
       // Chromium skips the iPhone-only rules. Turn their guard on so their cascade can be measured here.
-      if (env.iphone && file.endsWith('.css')) bytes = String(bytes).replaceAll('@supports (-webkit-touch-callout: none) {', '@supports (display: block) {');
+      if (env.iphone && file.endsWith('.css')) bytes = String(bytes)
+        .replaceAll('(-webkit-touch-callout: none)', '(display: block)')
+        .replaceAll('@media (display-mode: standalone)', '@media all')
+        .replaceAll('(color: contrast-color(black))', env.iphone === 'legacy' ? '(display: invalid)' : '(display: block)');
       res.setHeader('Content-Type', MIME[path.extname(file)] || 'application/octet-stream');
       res.end(bytes);
     } catch {
@@ -190,7 +193,7 @@ async function start() {
     const { browserContextId } = await cdp.send('Target.createBrowserContext');
     const initial = options.initial || ledger;
     const relay = new Relay(initial);
-    Object.assign(env, { prior: !!options.prior, noFonts: !!options.noFonts, iphone: !!options.iphone, offline: false, errors: [], requests: [], relay });
+    Object.assign(env, { prior: !!options.prior, noFonts: !!options.noFonts, iphone: options.iphone, offline: false, errors: [], requests: [], relay });
     let session, target, handler, crashed;
     const S = (m, params = {}) => cdp.send(m, params, session);
     const ev = async expression => {

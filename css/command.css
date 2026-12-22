@@ -8,7 +8,7 @@
 * { touch-action: manipulation; }
 html, body { overscroll-behavior: none; }
 
-/* iOS 26/27 Standalone Top-Edge Progressive Blur Mitigation */
+/* Give WebKit a fixed full-width colour to sample above the installed app. */
 .pwa-status-bar-surface { display: none; }
 @supports (-webkit-touch-callout: none) and (background-clip: text) {
   @media (display-mode: standalone) {
@@ -28,16 +28,19 @@ html, body { overscroll-behavior: none; }
 }
 @supports (-webkit-touch-callout: none) {
   html.ios-standalone {
-    --ios-pwa-top-clear: calc(max(env(safe-area-inset-top, 0px), 52px) + 28px);
+    /* A positive inset means an older icon draws under the clock. Leave a small
+       buffer for its native fade. New installs already start below the clock. */
+    --pl-top-inset: env(safe-area-inset-top, 0px);
+    --ios-pwa-top-clear: calc(env(safe-area-inset-top, 52px) + clamp(4px, var(--pl-top-inset) * 0.32, 18px));
   }
   @media (min-width: 744px) {
     html.ios-standalone {
-      --ios-pwa-top-clear: calc(max(env(safe-area-inset-top, 0px), 24px) + 20px);
+      --ios-pwa-top-clear: calc(env(safe-area-inset-top, 24px) + 8px);
     }
   }
   @media (orientation: landscape) and (max-height: 499px) {
     html.ios-standalone {
-      --ios-pwa-top-clear: calc(env(safe-area-inset-top, 0px) + 8px);
+      --ios-pwa-top-clear: calc(env(safe-area-inset-top, 0px) + 2px);
     }
   }
   html.ios-standalone .hud-ribbon {
@@ -47,16 +50,16 @@ html, body { overscroll-behavior: none; }
     padding-top: var(--ios-pwa-top-clear);
   }
   html.ios-standalone .staff-portal-root {
-    padding-top: var(--ios-pwa-top-clear);
+    padding-top: max(18px, var(--ios-pwa-top-clear));
   }
   html.ios-standalone .sheet-dialog {
-    max-height: calc(100vh - var(--ios-pwa-top-clear) - 8px);
+    max-height: calc(var(--pl-screen, 100vh) - var(--ios-pwa-top-clear) - 8px);
   }
   html.ios-standalone .auth-gate {
-    height: 100vh !important;
-    min-height: 100vh !important;
+    height: var(--pl-screen, 100vh) !important;
+    min-height: var(--pl-screen, 100vh) !important;
     bottom: auto !important;
-    padding-top: var(--ios-pwa-top-clear);
+    padding-top: max(14px, var(--ios-pwa-top-clear));
     backdrop-filter: none !important;
     -webkit-backdrop-filter: none !important;
   }
@@ -100,7 +103,13 @@ html[data-theme="light"] {
   --shadow-sm: 0 3px 12px rgba(11, 23, 48, 0.06);
   --shadow-md: 0 6px 20px rgba(11, 23, 48, 0.09);
   --shadow-lg: 0 16px 40px rgba(11, 23, 48, 0.18);
-  --dock-h: 74px;
+}
+
+:root {
+  --dock-bottom: max(4px, env(safe-area-inset-bottom, 0px));
+  --dock-row: 48px;
+  --dock-top: 3px;
+  --dock-h: calc(1px + var(--dock-top) + var(--dock-row) + var(--dock-bottom));
 }
 
 html[data-theme="dark"] {
@@ -178,9 +187,9 @@ html, body {
 html.ios-standalone,
 html.ios-standalone body,
 html.ios-standalone .cmd-shell {
-  height: 100vh !important;
-  min-height: 100vh !important;
-  max-height: 100vh !important;
+  height: var(--pl-screen, 100vh) !important;
+  min-height: var(--pl-screen, 100vh) !important;
+  max-height: var(--pl-screen, 100vh) !important;
 }
 
 button, input, select, textarea {
@@ -2970,7 +2979,7 @@ html[data-theme="dark"] .h-seg-btn.active-amber {
   flex: 0 0 auto;
   width: 100%;
   min-height: 0;
-  padding: 6px max(8px, env(safe-area-inset-left, 8px)) 22px max(8px, env(safe-area-inset-right, 8px));
+  padding: var(--dock-top) max(8px, env(safe-area-inset-left, 8px)) var(--dock-bottom) max(8px, env(safe-area-inset-right, 8px));
   background: var(--bg-card);
   border-top: 1px solid var(--border-subtle);
   display: grid;
@@ -3271,7 +3280,7 @@ html[data-theme="dark"] .h-seg-btn.active-amber {
   }
 }
 
-@media (max-width: 979px) {
+@media (max-width: 1119px) {
   .toast-stack {
     bottom: calc(var(--dock-h) + 12px);
   }
@@ -5549,10 +5558,6 @@ html[data-theme="dark"] .arch-task-row {
     padding-top: 4px;
     padding-bottom: 4px;
   }
-  .cmd-bottom-dock {
-    padding-top: 3px;
-    padding-bottom: max(6px, env(safe-area-inset-bottom, 6px));
-  }
   .cmd-dock-btn {
     min-height: 36px;
     flex-direction: row;
@@ -6314,7 +6319,7 @@ html[data-theme="dark"] .toast-item { background: #1C2E50; }
 
 /* Dock */
 .cmd-bottom-dock { background: var(--pl-paper); border-top: 1px solid var(--pl-rule); }
-.cmd-dock-btn { position: relative; min-height: 52px; border-radius: 10px; color: var(--pl-muted); font-size: 11.5px; font-weight: 600; background: transparent; }
+.cmd-dock-btn { position: relative; min-height: var(--dock-row); border-radius: 10px; color: var(--pl-muted); font-size: 11.5px; font-weight: 600; background: transparent; }
 .cmd-dock-btn svg { width: 21px; height: 21px; }
 .cmd-dock-btn.active { background: transparent; color: var(--pl-ink); }
 .cmd-dock-btn.active::before { content: ''; position: absolute; top: -6px; left: 28%; right: 28%; height: 2px; border-radius: 0 0 2px 2px; background: var(--pl-brass); }
@@ -6772,8 +6777,8 @@ html[data-theme="dark"] .sc-seg-btn.is-zero.is-on { background: var(--pl-sheet);
   .pl-sec { margin-bottom: 12px; }
   .pl-sec-head { margin-bottom: 4px; }
   .tk-head { margin: 2px 0 8px; }
-  .cmd-bottom-dock { padding-top: 2px; padding-bottom: max(2px, env(safe-area-inset-bottom, 0px)); }
-  .cmd-dock-btn { min-height: 44px; flex-direction: row; gap: 6px; }
+  :root { --dock-top: 2px; --dock-row: 44px; }
+  .cmd-dock-btn { flex-direction: row; gap: 6px; }
   .cmd-dock-btn.active::before { top: -2px; }
 }
 /* ============================================================================
@@ -6863,7 +6868,7 @@ html[data-theme="dark"] .adv-chip-btn[aria-pressed="true"] { box-shadow: inset 0
 
 /* Phone: Undo and toasts float above the dock; the list keeps room so they never cover row controls. */
 @media (max-width: 743px) {
-  #cmd-stage { padding-bottom: calc(24px + 68px + env(safe-area-inset-bottom, 0px)); }
+  body:has(#toast-stack > .toast-item) #cmd-stage { padding-bottom: 92px; }
   .toast-item .toast-action { min-width: 44px; min-height: 44px; }
   .pl-urgent { padding: 8px 8px 10px 12px; margin-bottom: 12px; }
   .pl-next { margin-bottom: 12px; }
@@ -7026,8 +7031,6 @@ html[data-theme="dark"] .tk-view.is-on { box-shadow: inset 0 0 0 2px var(--pl-br
 /* ============================================================================
    PLANNER INTELLIGENCE WAVE 6: SYNC STATUS, REVIEW, ROUTINES, PRIVATE DRAFTS, SAFE AREAS
    ============================================================================ */
-/* Standalone safe area: the dock grows by the bottom inset, so its labels end above the home indicator. */
-.cmd-bottom-dock { padding-bottom: max(22px, calc(env(safe-area-inset-bottom, 0px) + 8px)); }
 /* Sync status: the HUD pill names the state; the Planning line explains it only when something needs attention. */
 .hud-sync-pill[data-sync-state="synced"] { opacity: 0.85; }
 .sync-dot.ok { background: var(--pl-ready, #1f7a4d); }

@@ -6,17 +6,17 @@
   <meta name="referrer" content="no-referrer">
   <meta name="theme-color" content="#FAF7F0" id="meta-theme-color">
   <meta name="apple-mobile-web-app-capable" content="yes">
-  <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+  <meta name="apple-mobile-web-app-status-bar-style" content="default">
   <meta name="apple-mobile-web-app-title" content="Planner">
   <meta name="description" content="Planner for Executive Planning, Delegation, Tasks, Score, and Shia Prayer Times.">
   <title>Planner</title>
-  <link rel="manifest" href="manifest.json?v=46.0.0">
-  <link rel="icon" type="image/svg+xml" href="icon.svg?v=46.0.0">
-  <link rel="apple-touch-icon" href="icon-180.png?v=46.0.0">
+  <link rel="manifest" href="manifest.json?v=46.0.1">
+  <link rel="icon" type="image/svg+xml" href="icon.svg?v=46.0.1">
+  <link rel="apple-touch-icon" href="icon-180.png?v=46.0.1">
   <link rel="preload" href="assets/fonts/archivo-latin.woff2" as="font" type="font/woff2" crossorigin>
   <link rel="preload" href="assets/fonts/plus-jakarta-sans-latin.woff2" as="font" type="font/woff2" crossorigin>
-  <link rel="stylesheet" href="css/command.css?v=46.0.0">
-  <link rel="stylesheet" href="css/ledger.css?v=46.0.0">
+  <link rel="stylesheet" href="css/command.css?v=46.0.1">
+  <link rel="stylesheet" href="css/ledger.css?v=46.0.1">
   <script id="pre">
     (() => {
       // The browser may offer installation before the full app has started.
@@ -33,6 +33,18 @@
         if (m) m.setAttribute('content', t === 'light' ? '#FAF7F0' : '#1B140F');
         if ((window.navigator && window.navigator.standalone) || (window.matchMedia && window.matchMedia('(display-mode: standalone)').matches)) {
           d.classList.add('ios-standalone');
+          // With the default status bar, WebKit can include the clock in 100vh.
+          // Older Home Screen icons still draw under the clock and need the full 100vh.
+          if (navigator.standalone) {
+            const fitScreen = () => {
+              const inset = parseFloat(getComputedStyle(d).getPropertyValue('--pl-top-inset'));
+              if (inset === 0 && innerHeight > 0) d.style.setProperty('--pl-screen', innerHeight + 'px');
+              else d.style.removeProperty('--pl-screen');
+            };
+            fitScreen();
+            window.addEventListener('resize', fitScreen);
+            window.addEventListener('pageshow', fitScreen);
+          }
         }
         const sp = new URLSearchParams(location.search || '');
         const isStaff = Boolean(sp.get('task') && sp.get('token'));
@@ -53,7 +65,7 @@
       <div class="auth-gate-brand">
         <span class="auth-gate-word"><svg viewBox="0 -69.6 590.79 92" aria-hidden="true"><g class="wm-ink" fill="currentColor"><path transform="translate(0.00,0)" d="M0 0V-68.75H53.06Q59.82 -68.75 64.9 -65.77Q69.99 -62.79 72.82 -57.52Q75.65 -52.26 75.65 -45.39Q75.65 -38.45 72.77 -33.11Q69.89 -27.77 64.76 -24.82Q59.63 -21.86 52.88 -21.86H20.36V0ZM20.36 -36.95H47.21Q51.73 -36.95 54.07 -39.12Q56.4 -41.3 56.4 -45.29Q56.4 -48 55.34 -49.86Q54.29 -51.71 52.25 -52.69Q50.22 -53.66 47.21 -53.66H20.36Z"/><path transform="translate(83.15,0)" d="M0 0V-68.75H20.36V-16.39H64.51V0Z"/><path transform="translate(152.16,0)" d="M0 0 33.8 -68.75H56.44L90.24 0H68.21L63.02 -11.02H26.12L20.98 0ZM32.94 -25.93H56.2L49.94 -39.9Q49.55 -40.84 48.84 -42.55Q48.14 -44.27 47.38 -46.22Q46.62 -48.17 45.98 -49.85Q45.34 -51.52 45.02 -52.33H44.27Q43.54 -50.49 42.58 -48.11Q41.62 -45.73 40.73 -43.49Q39.84 -41.25 39.2 -39.85Z"/><path transform="translate(248.40,0)" d="M0 0V-68.75H18.21L53.86 -36.68Q54.78 -35.9 56.2 -34.49Q57.62 -33.08 59.16 -31.57Q60.7 -30.06 61.88 -28.84H62.79Q62.75 -30.6 62.68 -33.32Q62.61 -36.03 62.61 -38.14V-68.75H81.88V0H63.92L29.15 -31.39Q26.78 -33.5 24.15 -36.08Q21.53 -38.66 19.95 -40.24H19.14Q19.18 -38.88 19.23 -36.01Q19.27 -33.14 19.27 -29.81V0Z"/><path transform="translate(339.28,0)" d="M0 0V-68.75H18.21L53.86 -36.68Q54.78 -35.9 56.2 -34.49Q57.62 -33.08 59.16 -31.57Q60.7 -30.06 61.88 -28.84H62.79Q62.75 -30.6 62.68 -33.32Q62.61 -36.03 62.61 -38.14V-68.75H81.88V0H63.92L29.15 -31.39Q26.78 -33.5 24.15 -36.08Q21.53 -38.66 19.95 -40.24H19.14Q19.18 -38.88 19.23 -36.01Q19.27 -33.14 19.27 -29.81V0Z"/><path transform="translate(430.16,0)" d="M0 0V-68.75H71.67V-53.66H20.42V-42.12H65.29V-27.51H20.42V-15.09H72.47V0Z"/><path transform="translate(509.64,0)" d="M0 0V-68.75H57.23Q64.74 -68.75 69.67 -65.67Q74.59 -62.58 77.05 -57.54Q79.51 -52.5 79.51 -46.55Q79.51 -40.01 76.42 -34.66Q73.32 -29.31 67.1 -26.2L81.16 0H58.19L46.78 -22.87H20.36V0ZM20.36 -37.92H50.58Q54.25 -37.92 56.44 -40.12Q58.64 -42.33 58.64 -45.98Q58.64 -48.44 57.65 -50.17Q56.66 -51.89 54.87 -52.78Q53.07 -53.66 50.58 -53.66H20.36Z"/></g><g class="wm-rule" fill="var(--pl-brass)"><rect x="0" y="9.5" width="590.79" height="3.6"/><rect x="0" y="17.7" width="590.79" height="3.6"/></g></svg></span>
         <h1 class="auth-gate-title" id="planner-auth-gate-title">Verify Planner</h1>
-        <div class="auth-gate-sub">Executive Workspace &middot; <span dir="ltr" data-product-build="46.0.0">v3.0.0</span></div>
+        <div class="auth-gate-sub">Executive Workspace &middot; <span dir="ltr" data-product-build="46.0.1">v3.0.1</span></div>
       </div>
       <form class="auth-gate-form" id="planner-gate-form" autocomplete="off">
         <label class="auth-gate-desc" for="planner-gate-code-input">Enter your 6-digit Authenticator code</label>
@@ -307,14 +319,14 @@
   <!-- Floating menu for Plan tools and row actions (bottom sheet on phones) -->
   <div class="pl-popover" id="pl-popover" hidden></div>
 
-  <script src="js/endpoints.js?v=46.0.0"></script>
-  <script src="js/planner_engine.js?v=46.0.0"></script>
-  <script src="js/planning/snapshot.js?v=46.0.0"></script>
-  <script src="js/planning/proposal.js?v=46.0.0"></script>
-  <script src="js/planning/focus.js?v=46.0.0"></script>
-  <script src="js/planning/automation.js?v=46.0.0"></script>
-  <script src="js/planning/recovery.js?v=46.0.0"></script>
-  <script src="js/planning/assistant.js?v=46.0.0"></script>
-  <script src="js/app.js?v=46.0.0"></script>
+  <script src="js/endpoints.js?v=46.0.1"></script>
+  <script src="js/planner_engine.js?v=46.0.1"></script>
+  <script src="js/planning/snapshot.js?v=46.0.1"></script>
+  <script src="js/planning/proposal.js?v=46.0.1"></script>
+  <script src="js/planning/focus.js?v=46.0.1"></script>
+  <script src="js/planning/automation.js?v=46.0.1"></script>
+  <script src="js/planning/recovery.js?v=46.0.1"></script>
+  <script src="js/planning/assistant.js?v=46.0.1"></script>
+  <script src="js/app.js?v=46.0.1"></script>
 </body>
 </html>
