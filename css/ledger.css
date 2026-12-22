@@ -338,7 +338,7 @@ html[data-theme="dark"] .pl-fit-pill.is-on, html[data-theme="dark"] .pl-fit-pill
 .pl-line-r .pl-i { color: var(--pl-rule-strong); }
 .pl-fit-mini { margin-bottom: 26px; padding-left: 16px; }
 .pl-routines-row { border-top: 0; margin-top: 4px; }
-.pl-tag { background: var(--pl-tray); }
+.pl-tag:not(.warn) { background: var(--pl-tray); }
 
 /* Week */
 .pl-week { gap: 8px; }
@@ -526,7 +526,10 @@ select.np-input, select.roster-field, select.del-composer-select { padding-right
 .checklist-drawer-box { padding: 12px 14px; }
 .checklist-step-row { font-size: 14px; }
 .checklist-step-check { border-color: var(--pl-rule-strong); background: var(--pl-paper); }
-.checklist-step-row.done .checklist-step-check { color: var(--pl-on-ready); }
+.checklist-step-row.done .checklist-step-check { background: var(--pl-ready); border-color: var(--pl-ready); color: var(--pl-on-ready); }
+.delegate-btn-wa, .delegate-btn-assign { min-height: 44px; padding: 0 14px; border: 1px solid var(--pl-rule-strong); border-radius: var(--pl-r-sm); background: var(--pl-paper); color: var(--pl-ink); font-size: 14px; font-weight: 600; }
+.delegate-btn-wa { color: var(--pl-ready); }
+.delegate-btn-assign.primary { background: var(--pl-action); border-color: var(--pl-action); color: var(--pl-on-action); font-weight: 700; }
 /* In plan details Save is the gold action; starting the timer is the other option. */
 .wb-focus { background: var(--pl-tray); }
 .wb-focus .pl-btn.primary { background: var(--pl-paper); color: var(--pl-ink); font-weight: 600; box-shadow: inset 0 0 0 1px var(--pl-rule-strong); }
@@ -589,6 +592,23 @@ input.auth-gate-input { font-family: var(--pl-display); background: var(--pl-pap
 .staff-status-btn.active-done { background: var(--pl-ready); border-color: var(--pl-ready); color: var(--pl-on-ready); }
 
 /* ============================================================================
+   STATES
+   A rule above beats every rule in the lower layer, its states included. So each state whose resting look is
+   set above says here how it differs. verify_planner_layout.cjs, flow look-states, holds the list.
+   ============================================================================ */
+.pl-row.is-flash, .pl-row.is-flash:hover { background: var(--pl-brass-tint); }
+.pl-row-btn.is-review { color: var(--pl-urgent); }
+.capture-input-shell:has(.capture-input[aria-invalid="true"]) { box-shadow: inset 0 0 0 2px var(--pl-urgent); }
+.capture-mic-btn.is-recording { color: var(--pl-urgent); }
+.capture-mic-btn.is-transcribing, .capture-mic-btn.is-scanning { color: var(--pl-brass-text); }
+.pl-week-day.is-over .pl-wd-bar i { background: var(--pl-urgent); }
+.pl-check[aria-checked="true"] .pl-check-ring, .pl-focus-step[aria-checked="true"] .pl-check-ring { box-shadow: none; }
+.pl-check.is-locked .pl-check-ring { box-shadow: inset 0 0 0 1.5px var(--pl-rule); }
+.pl-focus[data-focus-state="paused"] { box-shadow: inset 0 0 0 1px var(--pl-rule), inset 3px 0 0 var(--pl-rule-strong); }
+.pl-focus[data-focus-state="paused"] .pl-focus-h { color: var(--pl-ink-2); }
+.hud-prayer-pill.imminent, .hud-prayer-pill.prayer-active-now { background: var(--pl-brass-tint); }
+
+/* ============================================================================
    PHONE
    ============================================================================ */
 @media (max-width: 743px) {
@@ -626,6 +646,9 @@ input.auth-gate-input { font-family: var(--pl-display); background: var(--pl-pap
   .pl-row.is-ready .pl-row-meta > :last-child, .pl-row.is-ready .pl-row-meta > :nth-last-child(2)::after { display: none; }
 
   .sc-total { font-size: 68px; }
+  /* One line per day, so the chosen day's agenda starts on the first screen. */
+  .pl-week { gap: 4px; }
+  .pl-week-day { min-height: 52px; padding: 6px 12px; }
   .sc-head { margin: 6px 0 10px; }
   .sc-head .tk-head-copy { display: flex; flex-wrap: wrap; align-items: baseline; gap: 0 12px; }
   .sc-head .tk-sub { margin: 0; }

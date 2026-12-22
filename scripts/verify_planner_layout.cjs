@@ -1517,6 +1517,56 @@ flow('sheet-actions-fit', 'Every action at the foot of New plan and Plan details
   await t.closeSheet();
 }, { vps: ['phone', 'desktop', 'narrow'] });
 
+flow('look-states', 'Each state keeps a look of its own: done steps, moved rows, impossible dates, recording, a full day, a checked plan', 'populated', async (t) => {
+  // css/ledger.css outranks the whole lower layer, so a state that is not repeated there silently disappears.
+  const same = await t.ev(`(() => {
+    const host = document.createElement('div');
+    document.getElementById('cmd-stage').append(host);
+    const make = (html, pick) => { const d = document.createElement('div'); d.innerHTML = html; host.append(d); return d.querySelector(pick); };
+    const look = (e, props) => props.map((p) => getComputedStyle(e)[p]).join(' | ');
+    const cases = [
+      ['done step', (on) => ['<div class="checklist-step-row ' + (on ? 'done' : '') + '"><b class="checklist-step-check"></b></div>', 'b'], ['backgroundColor']],
+      ['moved row', (on) => ['<div class="pl-row ' + (on ? 'is-flash' : '') + '"></div>', '.pl-row'], ['backgroundColor']],
+      ['impossible date', (on) => ['<div class="capture-input-shell"><textarea class="capture-input" ' + (on ? 'aria-invalid="true"' : '') + '></textarea></div>', '.capture-input-shell'], ['boxShadow']],
+      ['recording', (on) => ['<button class="capture-mic-btn ' + (on ? 'is-recording' : '') + '"></button>', 'button'], ['color']],
+      ['day over 4h', (on) => ['<div class="pl-week-day ' + (on ? 'is-over' : '') + '"><span class="pl-wd-bar"><i></i></span></div>', 'i'], ['backgroundColor']],
+      ['over tag', (on) => ['<span class="pl-tag ' + (on ? 'warn' : '') + '"></span>', '.pl-tag'], ['backgroundColor']],
+      ['checked plan', (on) => ['<button class="pl-check" aria-checked="' + on + '"><span class="pl-check-ring"></span></button>', '.pl-check-ring'], ['backgroundColor', 'boxShadow']],
+      ['chosen habit', (on) => ['<div class="sc-seg"><button class="sc-seg-btn is-gain-full ' + (on ? 'is-on' : '') + '"></button></div>', 'button'], ['backgroundColor']]
+    ];
+    const lost = cases.filter(([, html, props]) => look(make(...html(true)), props) === look(make(...html(false)), props)).map(([name]) => name);
+    const tick = getComputedStyle(make('<div class="checklist-step-row done"><b class="checklist-step-check"></b></div>', 'b'));
+    if (tick.color === tick.backgroundColor) lost.push('tick on a done step');
+    host.remove();
+    return lost;
+  })()`);
+  t.check(same.length === 0, `these states look the same as their resting state: ${same.join(', ')}`);
+}, { vps: ['phone', 'desktop'] });
+
+flow('week-phone-height', 'On the phone each day of Week is one line', 'populated', async (t) => {
+  await t.click('lens', { mode: 'week' });
+  await t.need('weekDay');
+  const tall = await t.ev("[...document.querySelectorAll('.pl-week-day')].map((e) => Math.round(e.getBoundingClientRect().height))");
+  t.check(tall.length === 7 && Math.max(...tall) <= 60, `day rows are ${tall.join(', ')}px tall, expected at most 60`);
+}, { vps: ['phone'] });
+
+flow('tasks-title-stays', 'Choosing what shows as next from Tasks keeps the Tasks title and Done history on screen', 'populated', async (t) => {
+  await t.tab('tasks');
+  await t.click('rowMenu', { id: 'p_today_2' });
+  await t.click('[role="menu"] [data-act="pick-next"]');
+  await sleep(200);
+  const title = await t.ev("(() => { const h = document.querySelector('.tk-title'); return h && h.getClientRects().length ? h.textContent.trim() : ''; })()");
+  t.check(title === 'Tasks' && await t.has('taskDone'), `after the choice the title reads "${title}"`);
+}, { vps: ['phone', 'desktop'] });
+
+flow('prayer-sun-zone', 'The sun on the Prayers curve follows the chosen city, not this device', 'populated', async (t) => {
+  await t.tab('prayers');
+  await t.ev("document.querySelector('[data-prayer-preset=\"london\"]').click()");
+  await sleep(300);
+  const [sun, page] = await t.ev("[document.querySelector('.pr-sky').dataset.now, document.querySelector('.pr-head .tk-sub .tabular').textContent.trim()]");
+  t.check(sun === page && /^08:/.test(sun), `with London chosen at 10:00 in Beirut the sun is drawn at ${sun} and the page says ${page}`);
+}, { vps: ['phone'] });
+
 flow('row-move', 'Moving a plan takes at most three actions from its row, says where it went and can be undone', 'populated', async (t) => {
   const v = { id: 'p_today_2' };
   const before = await t.proj();

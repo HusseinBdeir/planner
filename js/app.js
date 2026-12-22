@@ -10405,8 +10405,8 @@
   function plRenderHead(model) {
     const head = document.getElementById('planning-head');
     if (!head) return;
-    head.hidden = state.activeTab !== 'planning';
-    if (head.hidden) return;
+    if (state.activeTab !== 'planning') return;
+    head.hidden = false;
     head.setAttribute('aria-label', 'Selected date');
     const isAll = state.selectedPlanDate === 'all' && state.planningMode === 'day';
     const iso = plSelectedIso();
@@ -15217,11 +15217,7 @@
   // The sun's height through the day. The curve crosses the horizon at sunrise and sunset, so Fajr and Maghrib
   // sit just below it and Dohor at the top. Times come from the schedule; the drawing never computes one.
   // After Maghrib the next prayer is tomorrow's, so the drawing is tomorrow's day too, with no sun on it yet.
-  function prSkyHtml(today, nxt, now) {
-    const day = (ms) => {
-      const d = new Date(ms);
-      return d.getHours() * 60 + d.getMinutes();
-    };
+  function prSkyHtml(today, nxt, now, timeZone) {
     const clock = (t) => {
       const [h, m] = String(t || '').split(':').map(Number);
       return Number.isFinite(h) && Number.isFinite(m) ? h * 60 + m : NaN;
@@ -15249,7 +15245,12 @@
       }
       return `M${pts.join('L')}`;
     };
-    const t = day(now);
+    // The sun follows the clock of the place the times are for, which is not always this device's.
+    let localNow = plClock(now);
+    try {
+      localNow = new Intl.DateTimeFormat('en-GB', { hour: '2-digit', minute: '2-digit', hourCycle: 'h23', timeZone }).format(now);
+    } catch {}
+    const t = clock(localNow);
     const sunIn = !(nxt && nxt.isTomorrow) && t >= from && t <= to;
     const marks = [
       ['fajr', 'Fajr', today.fajr.time24],
@@ -15257,7 +15258,7 @@
       ['maghrib', 'Maghrib', today.maghrib.time24]
     ];
     return `
-      <svg class="pr-sky" viewBox="0 0 ${W} 300" role="img" aria-label="${nxt && nxt.isTomorrow ? 'Tomorrow: ' : ''}Fajr ${esc(today.fajr.time24)}, sunrise ${esc(today.sunrise.time24)}, Dohor ${esc(today.dhuhr.time24)}, sunset ${esc(today.sunset.time24)}, Maghrib ${esc(today.maghrib.time24)}">
+      <svg class="pr-sky" data-now="${esc(localNow)}" viewBox="0 0 ${W} 300" role="img" aria-label="${nxt && nxt.isTomorrow ? 'Tomorrow: ' : ''}Fajr ${esc(today.fajr.time24)}, sunrise ${esc(today.sunrise.time24)}, Dohor ${esc(today.dhuhr.time24)}, sunset ${esc(today.sunset.time24)}, Maghrib ${esc(today.maghrib.time24)}">
         <rect class="pr-sky-h" x="0" y="${HZ - 1}" width="${W}" height="1.5"/><rect class="pr-sky-h" x="0" y="${HZ + 4}" width="${W}" height="1.5"/>
         <path class="pr-sky-path" d="${line(from, rise)}"/><path class="pr-sky-path" d="${line(set, to)}"/>
         <path class="pr-sky-day" d="${line(rise, set)}"/>
@@ -15390,7 +15391,7 @@
           }
         </div>
         </div>
-        ${prSkyHtml(nxt && nxt.isTomorrow ? computeShiaPrayerTimesForDate(shiftIsoDate(todayIso(), 1), cfg) : today, nxt, now)}
+        ${prSkyHtml(nxt && nxt.isTomorrow ? computeShiaPrayerTimesForDate(shiftIsoDate(todayIso(), 1), cfg) : today, nxt, now, cfg.timeZone)}
       </section>
 
       <div class="pr-lower">
@@ -16418,7 +16419,7 @@
               id="btn-np-submit-wa"
               class="delegate-btn-wa"
               data-np-submit="whatsapp"
-              style="padding:8px 12px;min-height:38px;border-radius:8px;font-size:12px;font-weight:700;${hasAssignee ? '' : 'display:none'}"
+              style="${hasAssignee ? '' : 'display:none'}"
             >
               WhatsApp
             </button>
@@ -20372,7 +20373,7 @@
     window.addEventListener('resize', () => plCloseMenu(false));
     // Crossing the desktop width adds or removes the context column, so Day re-renders (deferred while typing).
     window.matchMedia?.('(min-width: 1024px)')?.addEventListener?.('change', () => {
-      if (state.activeTab === 'planning') requestBackgroundRender();
+      if (state.activeTab === 'planning' || state.activeTab === 'tasks') requestBackgroundRender();
     });
     // Focus clock: one ticker updates the visible card without re-rendering; crossing the estimate re-renders
     // once so the overrun decision appears. Elapsed time never writes a record.
