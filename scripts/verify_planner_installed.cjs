@@ -108,7 +108,7 @@ ui.fonts = async t => {
 
 ui.upgrade = async t => {
   await online(t);
-  assert.match(await t.ev('navigator.serviceWorker.controller.scriptURL'), /sw\.js\?v=45\.8\.0$/);
+  assert.match(await t.ev('navigator.serviceWorker.controller.scriptURL'), /sw\.js\?v=45\.9\.0$/);
   await offline(t);
   const item = await t.capture('Legacy spindle');
   await t.input('Unfinished old draft');
@@ -120,7 +120,7 @@ ui.upgrade = async t => {
   await t.ev(`(async () => {
     const cache = await caches.open('${nav}');
     await cache.put('./__theo_cmd_pending_nav.json', new Response(JSON.stringify({tab:'tasks',taskId:'target',ts:Date.now()})));
-    const old = await caches.open('bhf-planner-v45.8.0');
+    const old = await caches.open('bhf-planner-v45.9.0');
     await old.put('./obsolete.js', new Response('old private URL'));
     navigator.serviceWorker.addEventListener('controllerchange', () => window.upgraded = true);
   })()`);
@@ -137,7 +137,7 @@ ui.upgrade = async t => {
   await t.wait('!!fixture.find("#view-tasks")', 'preserved NAV handoff');
   await t.click('#cmd-bottom-dock [data-tab="planning"]');
   await t.wait(draft + ' === "Unfinished old draft"', 'previous draft');
-  assert.ok(!await t.ev('caches.has("bhf-planner-v45.8.0")'), 'retire previous cache at release');
+  assert.ok(!await t.ev('caches.has("bhf-planner-v45.9.0")'), 'retire previous cache at release');
   await staticOnly(t);
   await reconnect(t);
   await syncedOnce(t, item);

@@ -2,7 +2,8 @@
 
 // Wave 6/7 acceptance examples fixed against the last accepted 45.8.0 install.
 // No values here are derived from the candidate, its queue or its rule engine.
-const previous = 'e5db62303ffcbbcd24da6b27c17e4df78fcfea93';
+// The upgrade starts from the build that is live before this one: 45.9.0.
+const previous = 'ba2ed1674b72a2980db5f0f40ced4e0eebc983d7';
 const now = Date.parse('2026-12-19T10:00:00+02:00');
 const today = '2026-12-19';
 const task = (id, title, extra = {}) => ({
@@ -38,7 +39,7 @@ const cases = {
   manifest: 'Today and Capture shortcuts, POST share fields, standalone launch',
   worker: 'Duplicate local and remote alerts across a worker restart, exact safe click route, private POST redirect',
   recovery: 'Durable operation IDs, lost and delayed acknowledgements, owner scope, same-plan conflict and remote deletion',
-  upgrade: 'Activate the new shell over 45.7.0, preserve NAV and unsynced work, retire stale code, open offline',
+  upgrade: 'Activate the new shell over the previous live build, preserve NAV and unsynced work, retire stale code, open offline',
   cache: 'Only static shell files and designated NAV entries survive. No private query, API, shared text or staff token',
   fonts: 'A font that cannot be fetched never stops a release from installing or opening offline',
   post: 'A controlled POST redirects locally to the encoded private fragment. Edit and explicitly save once',
