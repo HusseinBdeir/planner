@@ -1519,7 +1519,7 @@ flow('sheet-actions-fit', 'Every action at the foot of New plan and Plan details
 
 flow('look-states', 'Each state keeps a look of its own: done steps, moved rows, impossible dates, recording, a full day, a checked plan', 'populated', async (t) => {
   // css/ledger.css outranks the whole lower layer, so a state that is not repeated there silently disappears.
-  const same = await t.ev(`(() => {
+  const states = `(() => {
     const host = document.createElement('div');
     document.getElementById('cmd-stage').append(host);
     const make = (html, pick) => { const d = document.createElement('div'); d.innerHTML = html; host.append(d); return d.querySelector(pick); };
@@ -1530,6 +1530,8 @@ flow('look-states', 'Each state keeps a look of its own: done steps, moved rows,
       ['impossible date', (on) => ['<div class="capture-input-shell"><textarea class="capture-input" ' + (on ? 'aria-invalid="true"' : '') + '></textarea></div>', '.capture-input-shell'], ['boxShadow']],
       ['recording', (on) => ['<button class="capture-mic-btn ' + (on ? 'is-recording' : '') + '"></button>', 'button'], ['color']],
       ['day over 4h', (on) => ['<div class="pl-week-day ' + (on ? 'is-over' : '') + '"><span class="pl-wd-bar"><i></i></span></div>', 'i'], ['backgroundColor']],
+      ['day a plan is dragged onto', (on) => ['<div class="pl-week-day ' + (on ? 'is-drop' : '') + '" aria-selected="true"></div>', '.pl-week-day'], ['backgroundColor', 'boxShadow']],
+      ['full day a plan is dragged onto', (on) => ['<div class="pl-week-day ' + (on ? 'is-drop-over' : 'is-drop') + '" aria-selected="true"></div>', '.pl-week-day'], ['backgroundColor', 'boxShadow']],
       ['over tag', (on) => ['<span class="pl-tag ' + (on ? 'warn' : '') + '"></span>', '.pl-tag'], ['backgroundColor']],
       ['checked plan', (on) => ['<button class="pl-check" aria-checked="' + on + '"><span class="pl-check-ring"></span></button>', '.pl-check-ring'], ['backgroundColor', 'boxShadow']],
       ['chosen habit', (on) => ['<div class="sc-seg"><button class="sc-seg-btn is-gain-full ' + (on ? 'is-on' : '') + '"></button></div>', 'button'], ['backgroundColor']]
@@ -1539,8 +1541,12 @@ flow('look-states', 'Each state keeps a look of its own: done steps, moved rows,
     if (tick.color === tick.backgroundColor) lost.push('tick on a done step');
     host.remove();
     return lost;
-  })()`);
-  t.check(same.length === 0, `these states look the same as their resting state: ${same.join(', ')}`);
+  })()`;
+  for (const theme of ['light', 'dark']) {
+    await t.ev(`document.documentElement.setAttribute('data-theme', '${theme}')`);
+    const same = await t.ev(states);
+    t.check(same.length === 0, `${theme}: these states look the same as their resting state: ${same.join(', ')}`);
+  }
 }, { vps: ['phone', 'desktop'] });
 
 flow('week-phone-height', 'On the phone each day of Week is one line', 'populated', async (t) => {

@@ -598,11 +598,13 @@ input.auth-gate-input { font-family: var(--pl-display); background: var(--pl-pap
    ============================================================================ */
 .pl-row.is-flash, .pl-row.is-flash:hover { background: var(--pl-brass-tint); }
 .pl-row-btn.is-review { color: var(--pl-urgent); }
-.capture-input-shell:has(.capture-input[aria-invalid="true"]) { box-shadow: inset 0 0 0 2px var(--pl-urgent); }
+.capture-input-shell:has(.capture-input[aria-invalid="true"]), html[data-theme] .capture-input-shell:has(.capture-input[aria-invalid="true"]) { box-shadow: inset 0 0 0 2px var(--pl-urgent); }
 .capture-mic-btn.is-recording { color: var(--pl-urgent); }
 .capture-mic-btn.is-transcribing, .capture-mic-btn.is-scanning { color: var(--pl-brass-text); }
 .pl-week-day.is-over .pl-wd-bar i { background: var(--pl-urgent); }
-.pl-check[aria-checked="true"] .pl-check-ring, .pl-focus-step[aria-checked="true"] .pl-check-ring { box-shadow: none; }
+.pl-check[aria-checked="true"] .pl-check-ring, .pl-check[aria-checked="true"]:hover .pl-check-ring, .pl-focus-step[aria-checked="true"] .pl-check-ring { box-shadow: none; color: var(--pl-on-ready); }
+html[data-theme] .pl-week-day.is-drop { background: var(--pl-ready-bg); box-shadow: inset 0 0 0 2px var(--pl-ready); }
+html[data-theme] .pl-week-day.is-drop-over { background: var(--pl-urgent-bg); box-shadow: inset 0 0 0 2px var(--pl-urgent); }
 .pl-check.is-locked .pl-check-ring { box-shadow: inset 0 0 0 1.5px var(--pl-rule); }
 .pl-focus[data-focus-state="paused"] { box-shadow: inset 0 0 0 1px var(--pl-rule), inset 3px 0 0 var(--pl-rule-strong); }
 .pl-focus[data-focus-state="paused"] .pl-focus-h { color: var(--pl-ink-2); }
@@ -768,6 +770,7 @@ input.auth-gate-input { font-family: var(--pl-display); background: var(--pl-pap
   .hud-sync-pill { flex: 1 0 100%; }
   .pl-prayer-link { display: none; }
 
+  html.ios-standalone #sheet-dialog[data-sheet-kind="detail"] { max-height: none; }
   .pl-date-title { font-size: 38px; }
   /* Rows show their actions when the pointer or keyboard is on them. */
   @media (hover: hover) {
