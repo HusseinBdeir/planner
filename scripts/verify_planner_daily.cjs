@@ -431,6 +431,29 @@ async function expectWeek(t, first, last, avg, count) {
     `${date}: expected ${avg}% average over ${count} recorded day(s), got "${text}"`);
 }
 
+check('score-avoid-order', 'Both lists start with 18+ things and end with Video games, and edits follow the selected date', async (t) => {
+  const checkOrder = async attr => {
+    const ids = await t.attrs('[' + attr + '^="dont:"][' + attr + '$=":slip"]', [attr]);
+    t.check(J(ids.map(x => x.split(':')[1])) === J(['adult18', 'socialmedia', 'music', 'series', 'videogames']),
+      attr + ' order ' + J(ids));
+  };
+  await t.tab('score');
+  await checkOrder('data-set-habit');
+  await t.click('scoreDay', { date: day(-1) });
+  await t.click('habit', { g: 'dont', id: 'adult18', v: 'half' });
+  await t.click('habit', { g: 'dont', id: 'videogames', v: 'slip' });
+  const past = (await stored(t)).dailyScores[day(-1)];
+  t.check(past?.donts?.adult18 === 'half' && past?.donts?.videogames === 'slip', 'incorrect past deductions');
+  await openClose(t);
+  await t.click('closeScoreDetails');
+  await checkOrder('data-ec-habit');
+  await t.click('closeHabit', { g: 'dont', id: 'adult18', v: 'slip' });
+  await t.click('closeHabit', { g: 'dont', id: 'videogames', v: 'half' });
+  const days = (await stored(t)).dailyScores;
+  t.check(days[TODAY]?.donts?.adult18 === 'slip' && days[TODAY]?.donts?.videogames === 'half' &&
+    J(days[day(-1)]) === J(past), 'review edited the wrong habit or date');
+}, { fixture: 'daily' });
+
 check('score-history', 'Dec 17, 22 and 23 score 70, 90 and 100. Selecting Dec 22 changes 87% to 80%, then back to 87%', async (t) => {
   await t.tab('score');
   const before = (await stored(t)).dailyScores;
@@ -449,6 +472,12 @@ check('score-gaps', 'Skip absent and untouched days, count zero, a saved 50% and
   await t.tab('score');
   const before = (await stored(t)).dailyScores;
   await expectWeek(t, 13, 19, 43, 4);
+  for (const [offset, score] of [[-6, '\u2013'], [-5, '0%'], [-4, '50%']]) {
+    const cell = '[data-score-date="' + day(offset) + '"]';
+    t.check(await t.text(cell + ' .sc-day-val') === score, 'expected ' + score + ' on ' + day(offset));
+    const label = (await t.attrs(cell, ['aria-label']))[0];
+    t.check(label.includes('2026') && label.endsWith(offset === -6 ? 'no entry' : score), label);
+  }
   for (const [end, avg, count] of [[16, 33, 3], [15, 25, 2], [14, 0, 1], [13, null, 0]]) {
     await t.click('scoreDay', { date: '2026-12-' + end });
     await expectWeek(t, end - 6, end, avg, count);

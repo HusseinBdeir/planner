@@ -418,6 +418,13 @@ function buildFixtures() {
     stress100: { state: state(stress, {}, teamRoster), holds: [], expect: expectOf(stress), expired: stress.filter((r) => r.category === 'verify').map((r) => r.id) },
     backlog22: { state: state(backlog), holds: [], expect: { day: 0, earlier: 20, tuesday: 2, active: 22, done: 0, delegated: 3 } },
     holds22: { state: state([...backlog, ...holds]), holds: holds.map((h) => h.id), expect: { day: 1, earlier: 20, tuesday: 2, active: 25, done: 0 } },
+    scoreWeek: {
+      holds: [], expect: expectOf([]),
+      state: state([], {
+        [TODAY]: { date: TODAY, dos: { wake: 'full', work: 'full', fitness: 'full', skills: 'full', socializing: 'full' }, donts: {}, updatedAt: NOW },
+        [day(-2)]: { date: day(-2), dos: {}, donts: {}, updatedAt: NOW - 48 * HOUR }
+      })
+    },
     populated: {
       state: state(populated, {
         [TODAY]: { date: TODAY, dos: { wake: 'full', work: 'full', fitness: 'full', socializing: 'half' }, donts: {}, updatedAt: NOW - HOUR },
@@ -1713,6 +1720,52 @@ async function touchScore(t, x, y, dx = 0, dy = 0) {
   await touch('touchEnd');
 }
 
+async function checkVisibleWeek(t, end) {
+  const info = await t.ev(`(() => {
+    const strip = document.querySelector('.sc-week'), box = strip.getBoundingClientRect();
+    const visible = [...strip.children].filter(b => {
+      const r = b.getBoundingClientRect();
+      return r.right > box.left + 1 && r.left < box.right - 1;
+    });
+    const bad = visible.filter(b => {
+      const r = b.getBoundingClientRect();
+      return r.left < box.left - 1 || r.right > box.right + 1 || r.height < 44 ||
+        (innerWidth >= 360 && innerWidth < 744 && r.width < 43.9) ||
+        [...b.children].some(c => {
+          const x = c.getBoundingClientRect();
+          return x.left < r.left - 1 || x.right > r.right + 1 || x.bottom > r.bottom + 1;
+        });
+    });
+    return { width: innerWidth, cell: visible[0]?.getBoundingClientRect().width,
+      dates: visible.map(b => b.dataset.scoreDate), clipped: bad.length,
+      overflow: document.documentElement.scrollWidth > innerWidth };
+  })()`);
+  const first = end == null ? Date.parse(info.dates[0]) : Date.parse(end) - 6 * 86400000;
+  const expected = Array.from({ length: 7 }, (_, i) => new Date(first + i * 86400000).toISOString().slice(0, 10));
+  t.check(!info.clipped && !info.overflow && J(info.dates) === J(expected), 'expected seven complete dates ' + J(info));
+}
+
+flow('score-week', 'Seven full dates fit at rest across sizes and themes', 'scoreWeek', async (t) => {
+  await t.tab('score');
+  const checkStorage = await watchScoreStorage(t);
+  t.check(await t.text(selectedScore + ' .sc-day-val') === '100%' && !await t.has('.sc-day-bar'), 'expected text scores without bars');
+  for (const width of [390, 320, 360, 375, 430, 744, 820, 1024, 1440]) {
+    await t.S('Emulation.setDeviceMetricsOverride', { width, height: 844, deviceScaleFactor: 1, mobile: width < 981 });
+    for (const theme of THEMES) {
+      await t.ev(`document.documentElement.setAttribute('data-theme', '${theme}')`);
+      await t.ev(`document.documentElement.style.fontSize = '${theme === 'dark' ? '120%' : ''}'`);
+      await sleep(180);
+      await checkVisibleWeek(t, TODAY);
+    }
+  }
+  await t.ev("document.querySelector('.sc-day.is-on').focus({preventScroll:true})");
+  for (const key of ['PageUp', 'PageUp', 'PageUp']) await t.key(key);
+  await checkVisibleWeek(t);
+  await checkScoreFocus(t, day(-21));
+  t.check(await t.ev("getComputedStyle(document.activeElement).outlineStyle !== 'none'"), 'missing keyboard outline');
+  await checkStorage();
+}, { vps: ['phone'] });
+
 flow('score-resize', 'Rotation and resizing keep the selected date visible without changing history', 'populated', async (t) => {
   await t.tab('score');
   const scores = () => t.ev("JSON.parse(localStorage.getItem('theo_command_state_v1')).dailyScores || {}");
@@ -1820,11 +1873,26 @@ flow('score-gesture', 'A tap keeps its position, horizontal gestures settle once
   t.check(gesture.attempted && settled < day(-1) && settled === gesture.target, `gesture landed on ${settled}, expected earlier date under pointer: ${J(gesture)}`);
   await sleep(400);
   await checkScoreFocus(t, settled);
+  await checkVisibleWeek(t);
   t.check(Math.abs(await stageY() - startY) <= 2, 'horizontal navigation moved the page vertically');
   if (phone) {
+    for (const dir of [1, 1, 1, -1, -1, -1, -1, -1]) {
+      const before = await scoreDate(t);
+      if (dir < 0 && before === day(-1)) break;
+      await touchScore(t, dir > 0 ? left : left + distance, mid, dir * distance);
+      await t.until(async () => await scoreDate(t) !== before && !await t.has('.sc-week[aria-busy]'), 2500);
+      await checkVisibleWeek(t);
+      if (dir > 0) t.check(await scoreDate(t) < before, 'swipe back did not move to an earlier week');
+    }
+    await checkVisibleWeek(t, TODAY);
+    for (const date of [day(-6), TODAY]) {
+      const edge = await t.rect('[data-score-date="' + date + '"]');
+      await touchScore(t, edge.x + edge.w / 2, mid);
+      t.check(await t.until(async () => await scoreDate(t) === date), 'edge tap missed ' + date);
+    }
     await touchScore(t, left, mid, 0, -100);
     t.check(await t.until(async () => await stageY() > startY + 10), 'a vertical swipe over history did not scroll the page');
-    t.check(await scoreDate(t) === settled, 'vertical scrolling changed the selected date');
+    t.check(await scoreDate(t) === TODAY, 'vertical scrolling changed the selected date');
   }
   await checkStorage();
 }, { vps: ['narrow', 'laptop'] });

@@ -4234,8 +4234,8 @@
             const isEveningClose = Boolean(payload.openEveningClose);
             reg.showNotification(payload.title || 'Planner', {
               body: payload.body || '',
-              icon: './icon-192.png?v=46.1.0',
-              badge: './icon-192.png?v=46.1.0',
+              icon: './icon-192.png?v=46.1.1',
+              badge: './icon-192.png?v=46.1.1',
               tag: payload.tag || 'theo-cmd-notif',
               renotify: false,
               requireInteraction: Boolean(payload.requireInteraction),
@@ -14979,7 +14979,7 @@
         <section class="pl-sec sc-group${sc.dontLost ? ' is-down' : ''}" aria-labelledby="${prefix}-donts-h">
           <div class="pl-sec-head"><${hTag} id="${prefix}-donts-h">${prefix === 'sc' ? 'Habits to avoid' : "Daily don'ts"}</${hTag}><span class="pl-sec-count tabular" aria-label="${sc.dontLost ? `Minus ${sc.dontLost}% lost` : 'Nothing lost'}">${sc.dontLost ? `\u2212${sc.dontLost}` : 'All kept'}</span></div>
           <div class="pl-rows sc-habits">
-            ${DAILY_DONTS.map((dn) => scHabitRowHtml('dont', dn, rec.donts?.[dn.id] || 'intact', attr, prefix, false)).join('')}
+            ${DAILY_DONTS.slice().reverse().map((dn) => scHabitRowHtml('dont', dn, rec.donts?.[dn.id] || 'intact', attr, prefix, false)).join('')}
           </div>
         </section>
       </div>
@@ -15222,10 +15222,10 @@
               const on = d.iso === iso;
               const date = plIsoDateObj(d.iso);
               return `
-                <button type="button" class="sc-day tone-${scTone(d.total)}${on ? ' is-on' : ''}${d.recorded ? '' : ' is-empty'}" data-score-date="${d.iso}" tabindex="${on ? 0 : -1}" aria-pressed="${on}" aria-label="${esc(plShortDate(d.iso))} ${date.getFullYear()}${d.iso === today ? ', today' : ''}, ${d.recorded ? `${d.total}%` : 'no entry'}">
-                  <span class="sc-day-val tabular">${d.recorded ? `${d.total}<small>%</small>` : '–'}</span>
-                  <span class="sc-day-bar"><i style="height:${d.recorded ? Math.max(3, d.total) : 0}%"></i></span>
-                  <span class="sc-day-name">${PL_DOW[date.getDay()]} ${date.getDate()}</span>
+                <button type="button" class="sc-day${on ? ' is-on' : ''}${d.recorded ? '' : ' is-empty'}" data-score-date="${d.iso}" tabindex="${on ? 0 : -1}" aria-pressed="${on}" aria-label="${esc(plShortDate(d.iso))} ${date.getFullYear()}${d.iso === today ? ', today' : ''}, ${d.recorded ? `${d.total}%` : 'no entry'}">
+                  <span class="sc-day-name">${PL_DOW[date.getDay()]}</span>
+                  <span class="sc-day-number tabular">${date.getDate()}</span>
+                  <span class="sc-day-val tabular">${d.recorded ? `${d.total}%` : '–'}</span>
                 </button>`;
             }).join('')}
           </div>
@@ -21679,7 +21679,7 @@
         }
       });
       navigator.serviceWorker
-        .register('./sw.js?v=46.1.0', { updateViaCache: 'none' })
+        .register('./sw.js?v=46.1.1', { updateViaCache: 'none' })
         .then(async (reg) => {
           reg.update().catch(() => {});
           if (reg.waiting) reg.waiting.postMessage({ type: 'SKIP_WAITING' });
