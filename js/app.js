@@ -15022,19 +15022,32 @@
     const strip = root.querySelector('.sc-week');
     const selected = strip.querySelector('.is-on');
     const offset = () => selected.getBoundingClientRect().left - strip.getBoundingClientRect().left;
-    let origin, slot, timer, touch;
+    let origin, slot, width, cell, timer, touch;
     let pending = false;
     const moving = () => strip.hasAttribute('aria-busy') || Math.abs(strip.scrollLeft - origin) >= 1;
     function align(x) {
-      const max = strip.clientWidth - selected.offsetWidth;
+      width = strip.clientWidth;
+      cell = selected.offsetWidth;
+      const max = width - cell;
       strip.scrollLeft += offset() - Math.max(0, Math.min(x ?? max, max));
       origin = strip.scrollLeft;
-      slot = offset();
+      slot = Math.max(0, Math.min(1, offset() / Math.max(1, max)));
+    }
+    // Browsers re-snap after rotation or zoom. Rebase the scroll position
+    // against the same date before interpreting movement as navigation.
+    function realign() {
+      if (!strip.clientWidth || (width === strip.clientWidth && cell === selected.offsetWidth)) return;
+      clearTimeout(timer);
+      strip.removeAttribute('aria-busy');
+      touch = null;
+      align(slot * (strip.clientWidth - selected.offsetWidth));
+      if (pending) timer = setTimeout(settle, 150);
     }
     align(anchor);
     if (focus) selected.focus({ preventScroll: true });
     function settle() {
       if (!strip.isConnected || touch || !strip.clientWidth || state.activeTab !== 'score') return;
+      realign();
       const step = strip.children[1].getBoundingClientRect().left - strip.children[0].getBoundingClientRect().left;
       const delta = Math.round((strip.scrollLeft - origin) / step);
       strip.removeAttribute('aria-busy');
@@ -15047,6 +15060,7 @@
       scSelect(target > todayIso() ? todayIso() : target);
     }
     function schedule() {
+      realign();
       if (!moving() && !pending) return;
       if (moving()) strip.setAttribute('aria-busy', 'true');
       clearTimeout(timer);
@@ -15096,7 +15110,7 @@
     };
     const resize = new ResizeObserver(() => {
       if (!strip.isConnected) return resize.disconnect();
-      if (!touch && !moving()) align(slot);
+      realign();
     });
     resize.observe(strip);
     return {
@@ -17444,8 +17458,9 @@
       const count = Object.keys(draft.choices).length;
       return { label: 'Continue review', hint: `${plShortDate(day)} · ${count} saved choice${count === 1 ? '' : 's'}` };
     }
-    if (day !== todayIso()) return { label: 'Review yesterday', hint: plShortDate(day) };
-    return { label: getDayRecord(day).closedAt ? 'Review again' : 'Review today' };
+    const closed = getDayRecord(day).closedAt;
+    if (day !== todayIso()) return { label: closed ? 'Review again' : 'Review yesterday', hint: plShortDate(day) };
+    return { label: closed ? 'Review again' : 'Review today' };
   }
 
   function ecCloseButtonHtml(cls, timing = '') {

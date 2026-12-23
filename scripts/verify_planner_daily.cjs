@@ -883,6 +883,14 @@ check('close-before-fajr', 'At 00:30 an empty draft leaves Review today on Dec 2
   await reviewSheet(t);
   t.check(/\b(?:20 Dec|Dec 20)\b/i.test(await t.text('#sheet-title-wrap')), 'Review today must open Dec 20 even before Fajr');
   t.check(await t.proj() === plans && !await closedAt(t) && !await closedAt(t, TOMORROW), 'opening either review moved plans or closed a day');
+  await t.closeSheet();
+  await openClose(t);
+  t.check(/19 Dec|Dec 19/.test(await t.text('#sheet-title-wrap')), 'the reminder must open Dec 19 before Fajr');
+  await t.click('closeComplete');
+  t.check(await t.until(async () => await closedAt(t) > 0) && !await closedAt(t, TOMORROW), 'only yesterday should close');
+  await t.click('scoreMenu');
+  const again = await t.text(yesterday) || '';
+  t.check(/Review again/i.test(again) && /19 Dec|Dec 19/.test(again), 'expected dated Review again for Dec 19, got ' + again);
 }, { fixture: 'evening', now: at(TOMORROW, '00:30') });
 
 check('close-reminder-drafts', 'After Fajr Continue review keeps Dec 19, while the evening reminder saves and closes only Dec 20', async (t, fx) => {

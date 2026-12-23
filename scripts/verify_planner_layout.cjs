@@ -1713,6 +1713,40 @@ async function touchScore(t, x, y, dx = 0, dy = 0) {
   await touch('touchEnd');
 }
 
+flow('score-resize', 'Rotation and resizing keep the selected date visible without changing history', 'populated', async (t) => {
+  await t.tab('score');
+  const checkStorage = await watchScoreStorage(t);
+  await t.ev(`document.querySelector('${selectedScore}').focus({preventScroll:true})`);
+  const resize = (width, height) => t.S('Emulation.setDeviceMetricsOverride', { width, height, deviceScaleFactor: 2, mobile: true });
+  for (const offset of [0, -20]) {
+    if (offset) for (const key of ['PageUp', 'PageUp', 'PageUp', 'ArrowRight']) await t.key(key);
+    for (const [width, height] of [[844, 390], [390, 844], [844, 390], [1440, 900]]) {
+      await resize(width, height);
+      await sleep(350);
+      await checkScoreFocus(t, day(offset));
+    }
+    for (let width = 1427; width >= 1180; width -= 13) {
+      await resize(width, 900);
+      await sleep(25);
+    }
+    await sleep(600);
+    await checkScoreFocus(t, day(offset));
+    await t.ev("window.dispatchEvent(new StorageEvent('storage', { key: 'theo_command_state_v1', storageArea: localStorage }))");
+    await sleep(350);
+    await checkScoreFocus(t, day(offset));
+    t.check(!await t.has('.sc-week[aria-busy]'), 'history still busy after resize');
+    await checkStorage();
+  }
+  const scores = () => t.ev("JSON.parse(localStorage.getItem('theo_command_state_v1')).dailyScores || {}");
+  const before = await scores();
+  await t.click('[data-set-habit="do:wake:full"]');
+  const after = await scores();
+  t.check(after[day(-20)]?.dos?.wake === 'full', 'post-resize edit missed the selected day');
+  delete before[day(-20)];
+  delete after[day(-20)];
+  t.check(J(before) === J(after), 'post-resize edit changed a different day');
+}, { vps: ['narrow'] });
+
 flow('score-keys', 'Keyboard navigation keeps focus, stops at today and survives leaving Score and coming back', 'populated', async (t) => {
   await t.tab('score');
   const checkStorage = await watchScoreStorage(t);
@@ -1862,6 +1896,19 @@ flow('score-gesture-refresh', 'Storage refresh during a swipe and after lift pre
   t.check(await t.until(async () => /\b70\s*%/.test(await t.text('.sc-hero .sc-total'))), 'resting refresh did not update the score');
   await sleep(300);
   t.check(await scoreDate(t) === settled && Math.abs(await left() - before) <= 1, 'refresh at rest changed the day or scrollLeft');
+  // A cancelled drag can return to exactly its origin with a refresh pending.
+  await t.ev(`(() => {
+    const strip = document.querySelector('.sc-week');
+    strip.dispatchEvent(new TouchEvent('touchstart', { touches: [new Touch({ identifier: 1, target: strip })] }));
+    const origin = strip.scrollLeft;
+    strip.scrollLeft -= 90;
+    __refreshScore('move');
+    strip.scrollLeft = origin;
+    strip.dispatchEvent(new TouchEvent('touchcancel'));
+  })()`);
+  await sleep(600);
+  t.check(await scoreDate(t) === settled && /\b60\s*%/.test(await t.text('.sc-hero .sc-total')) && !await t.has('.sc-week[aria-busy]'),
+    'a cancelled drag lost a pending refresh or changed the date');
 }, { vps: ['narrow'] });
 
 flow('prayer-sun-zone', 'The sun on the Prayers curve follows the chosen city, not this device', 'populated', async (t) => {
