@@ -992,3 +992,12 @@ html[data-theme] .pl-week-day.is-drop-over { background: var(--pl-urgent-bg); bo
 @media (prefers-reduced-motion: reduce) {
   .sc-week *, .sc-tools * { transition: none; animation: none; }
 }
+
+@media (max-width: 420px) {
+  /* Keep the date controls steady when a shorter date or comparison appears. */
+  .sc-head .tk-head-copy { display: block; }
+  .sc-hero-main { min-height: 155px; }
+}
+@media (max-width: 375px) {
+  .sc-hero-main { min-height: 133px; }
+}

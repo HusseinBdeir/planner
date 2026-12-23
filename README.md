@@ -52,7 +52,7 @@ Open Delegation and choose Follow-ups to review a staff report. Check a transfer
 
 Prayer reminder preferences are separate from delivery on this device. Check setup in Prayers. The next prayer stays off the Score screen. Swipe or scroll the Score history strip, tap a date, or use the arrow keys to choose a day. Today returns to the current date. The average covers that date and the six preceding calendar days. Only saved or closed days count, including 0% and saved 50% scores. Browsing leaves untouched days empty. Habit changes save immediately on the selected date. Open How to score for point values.
 
-Review today opens Daily review. Continue review shows the date and saved choices for an interrupted review, including yesterday’s. Review again reopens a closed day. Only Close the day applies the selected plan moves and priorities.
+Review today opens Daily review. Continue review shows the date and saved choices for an interrupted review, including yesterday’s. Before Fajr, the Score menu also offers the previous day. A reminder opens its scheduled day. Yesterday’s choices and today’s can be saved separately. Review again reopens a closed day. Only Close the day applies the selected plan moves and priorities.
 
 The strict layout and daily checks cover the people, evidence, prayer and overnight paths with synthetic data.
 

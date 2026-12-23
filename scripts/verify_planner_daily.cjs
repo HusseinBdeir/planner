@@ -866,6 +866,76 @@ check('close-midnight', 'Scores entered before and after midnight in a resumed D
   await formatUnchanged(t);
 }, { fixture: 'evening', now: at(TODAY, '23:58') });
 
+check('close-before-fajr', 'At 00:30 an empty draft leaves Review today on Dec 20 and the dated menu can still review Dec 19', async (t) => {
+  const plans = await t.proj();
+  await t.tab('score');
+  await reviewAction(t, 'Review today');
+  await t.click('scoreMenu');
+  const yesterday = `[role="menu"] [data-review-day="${TODAY}"]`;
+  const label = await t.text(yesterday) || '';
+  if (!t.check(/Review yesterday/i.test(label) && /\b(?:19 Dec|Dec 19)\b/i.test(label), 'expected dated Review yesterday for Dec 19, got ' + label)) return;
+  await t.click(yesterday);
+  await reviewSheet(t);
+  t.check(/\b(?:19 Dec|Dec 19)\b/i.test(await t.text('#sheet-title-wrap')), 'Review yesterday must open Dec 19');
+  await t.closeSheet();
+  await reviewAction(t, 'Review today');
+  await t.click('closeOpen');
+  await reviewSheet(t);
+  t.check(/\b(?:20 Dec|Dec 20)\b/i.test(await t.text('#sheet-title-wrap')), 'Review today must open Dec 20 even before Fajr');
+  t.check(await t.proj() === plans && !await closedAt(t) && !await closedAt(t, TOMORROW), 'opening either review moved plans or closed a day');
+}, { fixture: 'evening', now: at(TOMORROW, '00:30') });
+
+check('close-reminder-drafts', 'After Fajr Continue review keeps Dec 19, while the evening reminder saves and closes only Dec 20', async (t, fx) => {
+  await decide(t, fx);
+  await closeScore(t, 'wake', 'full');
+  await t.closeSheet();
+  const yesterday = (await stored(t)).dailyScores[TODAY];
+  await t.ev(`__t.jumpTo(${at(TOMORROW, '18:30')})`);
+  await t.reload();
+  const plans = await t.proj();
+  await resumeClose(t); // also checks the dated two-choice action and both saved choices
+  t.check(/\b(?:19 Dec|Dec 19)\b/i.test(await t.text('#sheet-title-wrap')), 'Continue review must resume Dec 19 after Fajr');
+  await t.closeSheet();
+
+  await openClose(t);
+  const heading = await t.text('#sheet-title-wrap');
+  if (!t.check(/\b(?:20 Dec|Dec 20)\b/i.test(heading), 'evening reminder opened the wrong day: ' + heading)) return;
+  for (const [key, id] of [['closeTomorrow', 'e_1'], ['closeWeek', 'e_2']]) {
+    t.check((await t.attrs(key, ['aria-pressed'], { id }))[0] !== 'true', 'Dec 20 inherited the Dec 19 choice for ' + id);
+  }
+  await closeScore(t, 'skills', 'half');
+  await choose(t, 'closeTomorrow', TOMORROW_CHOICE, planOf(fx, 'e_next'));
+  await t.closeSheet();
+  await t.reload();
+  await t.tab('score');
+  await t.click('scoreMenu');
+  const previous = `[role="menu"] [data-review-day="${TODAY}"]`;
+  await reviewAction(t, 'Continue review', 2, previous);
+  const tonight = await t.text(`[role="menu"] [data-review-day="${TOMORROW}"]`) || '';
+  t.check(/Continue review/i.test(tonight) && /20 Dec|Dec 20/i.test(tonight) && /\b1 saved choice\b/.test(tonight),
+    'expected a separate Dec 20 draft with one saved choice, got ' + tonight);
+  await t.click(previous);
+  await reviewSheet(t);
+  await checkDraft(t);
+  await t.closeSheet();
+  await openClose(t);
+  t.check(/\b(?:20 Dec|Dec 20)\b/i.test(await t.text('#sheet-title-wrap')) &&
+    (await t.attrs('closeTomorrow', ['aria-pressed'], { id: 'e_next' }))[0] === 'true', 'reminder did not restore Dec 20’s own saved choice');
+  t.check(await t.proj() === plans && !await closedAt(t) && !await closedAt(t, TOMORROW), 'saving the draft moved plans or closed a day');
+  await t.click('closeComplete');
+  t.check(await t.until(async () => await closedAt(t, TOMORROW) > 0), 'the reminder must close Dec 20');
+  await t.reload();
+  const days = (await stored(t)).dailyScores;
+  t.check(J(days[TODAY]) === J(yesterday) && !days[TODAY]?.closedAt && total(days[TODAY]) === 60, 'Dec 20 changed yesterday’s score or closed it');
+  t.check(days[TOMORROW]?.closedAt && days[TOMORROW].dos.skills === 'half' && total(days[TOMORROW]) === 55, 'Dec 20 must close at 55%');
+  const list = await t.reminders();
+  const pin = list.find(r => r.id === 'e_next');
+  t.check(pin?.isFocusOutcome && pin.planDate === day(2), 'Dec 20 must pin its choice to Dec 21');
+  for (const id of ['e_1', 'e_2']) t.check(list.find(r => r.id === id)?.planDate === TODAY, 'Dec 20 applied yesterday’s plan choice for ' + id);
+  await resumeClose(t);
+  t.check(/\b(?:19 Dec|Dec 19)\b/i.test(await t.text('#sheet-title-wrap')), 'closing Dec 20 lost the dated Dec 19 draft');
+}, { fixture: 'evening', now: EVENING });
+
 check('close-two-days', 'Consecutive evening closes keep scores, receipts and priorities separate', async (t, fx) => {
   await decide(t, fx);
   await closeScore(t, 'wake', 'full');

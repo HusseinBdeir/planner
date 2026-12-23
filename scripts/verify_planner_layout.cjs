@@ -1791,6 +1791,79 @@ flow('score-gesture', 'A tap keeps its position, horizontal gestures settle once
   await checkStorage();
 }, { vps: ['narrow', 'laptop'] });
 
+flow('score-gesture-refresh', 'Storage refresh during a swipe and after lift preserves the scrolling strip until settlement and refreshes the selected score', 'populated', async (t) => {
+  await t.S('Emulation.setTouchEmulationEnabled', { enabled: true, maxTouchPoints: 1 });
+  await t.tab('score');
+  const box = await t.rect('.sc-week');
+  // Run the second refresh on the page clock, independent of CDP round-trip time.
+  function installRefresh() {
+    const strip = document.querySelector('.sc-week');
+    const selected = strip.querySelector('[aria-pressed="true"]');
+    const slot = selected.getBoundingClientRect();
+    const key = 'theo_command_state_v1';
+    const dates = [...strip.querySelectorAll('[data-score-date]')].map(b => b.dataset.scoreDate).slice(-13, -1);
+    const probe = window.__refreshProbe = { events: [], target: null, stale: false };
+    const read = () => JSON.parse(localStorage.getItem(key)).dailyScores;
+    const original = read()[selected.dataset.scoreDate].updatedAt;
+    function checkEdits() {
+      const days = read();
+      if (days[selected.dataset.scoreDate]?.updatedAt !== original || Object.values(days).some(d => d.dos?.skills === 'full')) probe.stale = true;
+    }
+    function refresh(phase) {
+      const oldValue = localStorage.getItem(key);
+      const ledger = JSON.parse(oldValue);
+      ledger.updatedAt = Date.now();
+      // Each possible landing day scores 60 on move, 65 after lift and 70 at rest.
+      const dos = { wake: 'full', work: phase === 'move' ? 'none' : phase === 'lift' ? 'half' : 'full' };
+      for (const date of dates) ledger.dailyScores[date] = { date, dos, donts: {}, updatedAt: ledger.updatedAt };
+      const newValue = JSON.stringify(ledger);
+      localStorage.setItem(key, newValue);
+      window.dispatchEvent(new StorageEvent('storage', { key, oldValue, newValue, storageArea: localStorage }));
+      if (phase === 'rest') return;
+      probe.events.push({ phase, same: strip === document.querySelector('.sc-week'), busy: strip.hasAttribute('aria-busy') });
+      document.querySelector('[data-set-habit="do:skills:full"]').click();
+      checkEdits();
+    }
+    strip.addEventListener('scroll', () => {
+      const hit = document.elementFromPoint(slot.left + slot.width / 2, slot.top + slot.height / 2);
+      const cell = hit?.closest('[data-score-date]');
+      if (cell && strip.contains(cell)) probe.target = cell.dataset.scoreDate;
+    });
+    strip.addEventListener('touchend', () => setTimeout(() => refresh('lift'), 40), { once: true, passive: true });
+    window.__refreshScore = refresh;
+    window.__checkScoreEdits = checkEdits;
+  }
+  await t.ev(`(${installRefresh})()`);
+  const touch = (type, i) => t.S('Input.dispatchTouchEvent', {
+    type, touchPoints: type === 'touchEnd' ? [] : [{ x: box.x + box.w * (0.24 + i * 0.08), y: box.y + box.h / 2 }]
+  });
+  await touch('touchStart', 0);
+  for (let i = 1; i <= 6; i++) {
+    await touch('touchMove', i);
+    await sleep(35);
+    if (i === 3) await t.ev("__refreshScore('move')");
+  }
+  await sleep(100);
+  await touch('touchEnd');
+  await t.until(async () => (await scoreDate(t)) < TODAY && !await t.has('.sc-week[aria-busy="true"]'), 4000);
+  await sleep(300);
+  const probe = await t.ev('(__checkScoreEdits(), __refreshProbe)');
+  t.check(probe.events.map(e => e.phase).join() === 'move,lift' && probe.events.every(e => e.same && e.busy),
+    'refresh interrupted the original scrolling node before settlement: ' + J(probe.events));
+  t.check(!probe.stale, 'a habit was saved on a stale day during refresh');
+  const settled = await scoreDate(t);
+  t.check(settled < TODAY && settled === probe.target, `expected earlier day under the selected slot ${probe.target}, got ${settled}`);
+  await checkScoreFocus(t, settled);
+  t.check(/\b65\s*%/.test(await t.text('.sc-hero .sc-total')) && /\b65\s*%/.test(await t.text('.sc-weekbox .pl-sec-meta')),
+    'the settled score and average did not include the post-lift refresh');
+  const left = () => t.ev("document.querySelector('.sc-week').scrollLeft");
+  const before = await left();
+  await t.ev("__refreshScore('rest')");
+  t.check(await t.until(async () => /\b70\s*%/.test(await t.text('.sc-hero .sc-total'))), 'resting refresh did not update the score');
+  await sleep(300);
+  t.check(await scoreDate(t) === settled && Math.abs(await left() - before) <= 1, 'refresh at rest changed the day or scrollLeft');
+}, { vps: ['narrow'] });
+
 flow('prayer-sun-zone', 'The sun on the Prayers curve follows the chosen city, not this device', 'populated', async (t) => {
   await t.tab('prayers');
   await t.ev("document.querySelector('[data-prayer-preset=\"london\"]').click()");

@@ -14887,6 +14887,7 @@
     'data-set-habit',
     'data-ec-habit',
     'data-score-date',
+    'data-score-step',
     'data-ec-pin-tmrw',
     'data-ec-defer-week',
     'data-ec-mode',
@@ -15014,7 +15015,7 @@
     renderScoreView(true);
   }
 
-  let scUnbindStrip;
+  let scStrip;
 
   // Anchor navigation to a visible slot. Rebuild the bounded buffer only after a gesture settles.
   function scBindStrip(root, anchor, focus) {
@@ -15022,6 +15023,8 @@
     const selected = strip.querySelector('.is-on');
     const offset = () => selected.getBoundingClientRect().left - strip.getBoundingClientRect().left;
     let origin, slot, timer, touch;
+    let pending = false;
+    const moving = () => strip.hasAttribute('aria-busy') || Math.abs(strip.scrollLeft - origin) >= 1;
     function align(x) {
       const max = strip.clientWidth - selected.offsetWidth;
       strip.scrollLeft += offset() - Math.max(0, Math.min(x ?? max, max));
@@ -15035,13 +15038,17 @@
       const step = strip.children[1].getBoundingClientRect().left - strip.children[0].getBoundingClientRect().left;
       const delta = Math.round((strip.scrollLeft - origin) / step);
       strip.removeAttribute('aria-busy');
-      if (!delta) return;
+      if (!delta) {
+        origin = strip.scrollLeft;
+        if (pending) renderScoreView();
+        return;
+      }
       const target = shiftIsoDate(selected.dataset.scoreDate, delta);
       scSelect(target > todayIso() ? todayIso() : target);
     }
     function schedule() {
-      if (Math.abs(strip.scrollLeft - origin) < 1 && !strip.hasAttribute('aria-busy')) return;
-      strip.setAttribute('aria-busy', 'true');
+      if (!moving() && !pending) return;
+      if (moving()) strip.setAttribute('aria-busy', 'true');
       clearTimeout(timer);
       timer = setTimeout(settle, 150);
     }
@@ -15056,7 +15063,7 @@
       // If a tap selected an earlier date with today already visible, the strip
       // has no room left to scroll forward. A left swipe can still advance.
       if (start && end && e.type === 'touchend' && selected.nextElementSibling &&
-          origin >= strip.scrollWidth - strip.clientWidth - 1 && !strip.hasAttribute('aria-busy') &&
+          origin >= strip.scrollWidth - strip.clientWidth - 1 && strip.scrollLeft >= origin - 1 &&
           start.clientX - end.clientX > Math.max(32, Math.abs(start.clientY - end.clientY) * 1.5)) {
         scSelect(selected.nextElementSibling.dataset.scoreDate);
         return;
@@ -15067,7 +15074,7 @@
     strip.addEventListener('touchcancel', finishTouch, { passive: true });
     // A tap released during a fling must not toggle a habit on the previous date.
     const guard = (e) => {
-      if ((strip.hasAttribute('aria-busy') || Math.abs(strip.scrollLeft - origin) >= 1) && e.target.closest('[data-set-habit], .sc-more, .sc-close-btn')) {
+      if ((touch || moving()) && e.target.closest('[data-set-habit], .sc-more, .sc-close-btn')) {
         e.stopImmediatePropagation();
         e.preventDefault();
       }
@@ -15089,19 +15096,29 @@
     };
     const resize = new ResizeObserver(() => {
       if (!strip.isConnected) return resize.disconnect();
-      if (!strip.hasAttribute('aria-busy')) align(slot);
+      if (!touch && !moving()) align(slot);
     });
     resize.observe(strip);
-    return () => {
-      root.removeEventListener('click', guard, true);
-      resize.disconnect();
-      clearTimeout(timer);
+    return {
+      // A tick or storage refresh may update state mid-swipe. Preserve the live
+      // scroll node, then paint the latest state even if it snaps back in place.
+      deferRefresh() {
+        if (!touch && !moving()) return false;
+        pending = true;
+        schedule();
+        return true;
+      },
+      dispose() {
+        root.removeEventListener('click', guard, true);
+        resize.disconnect();
+        clearTimeout(timer);
+      }
     };
   }
 
   function renderScoreView(navigate = false) {
     const root = document.getElementById('view-score');
-    if (!root) return;
+    if (!root || (!navigate && scStrip?.deferRefresh())) return;
     const focusKey = w4FocusKey(root);
 
     const today = todayIso();
@@ -15120,7 +15137,7 @@
     const previous = root.querySelector('.sc-week');
     const cell = previous?.querySelector('[data-score-date="' + iso + '"]');
     const anchor = cell && cell.getBoundingClientRect().left - previous.getBoundingClientRect().left;
-    scUnbindStrip?.();
+    scStrip?.dispose();
     const first = shiftIsoDate(iso, -6);
     const days = [];
     for (let i = -28; i <= 14; i++) {
@@ -15203,7 +15220,7 @@
 
       ${scHabitListsHtml(rec, 'data-set-habit', 'sc', sc, true)}
     `;
-    scUnbindStrip = scBindStrip(root, anchor, navigate);
+    scStrip = scBindStrip(root, anchor, navigate);
     if (!navigate) w4Refocus(root, focusKey);
   }
 
@@ -15212,7 +15229,14 @@
     const iso = state.scoreDate || today;
     const parts = [];
     if (iso === today) {
-      parts.push(plMenuItem({ icon: 'check', ...ecAction(), attrs: { 'data-open-evening-close': '1' } }));
+      const primary = ecPrimaryDay();
+      const yesterday = shiftIsoDate(today, -1);
+      parts.push(plMenuItem({ icon: 'check', ...ecAction(primary), attrs: { 'data-open-evening-close': '1', 'data-review-day': primary } }));
+      // Both dates remain reachable while finishing last night or keeping two drafts.
+      if (primary === yesterday || plCloseDay() === yesterday || ecLoadDraft(yesterday)) {
+        const other = primary === yesterday ? today : yesterday;
+        parts.push(plMenuItem({ icon: 'calendar', ...ecAction(other), attrs: { 'data-open-evening-close': '1', 'data-review-day': other } }));
+      }
     } else {
       parts.push(plMenuItem({ icon: 'calendar', label: 'Back to today', attrs: { 'data-act': 'sc-today' } }));
     }
@@ -17355,7 +17379,7 @@
 
   // Evening Close choices are a draft. Nothing moves until "Close the day". Leaving or reloading keeps the
   // draft on this device (see ecSaveDraft), and the next open of the same day's close resumes it.
-  // The evening runs until Fajr: a close opened after midnight but before Fajr belongs to the previous day.
+  // Reminder links refer to the previous evening until Fajr. Review today is always the calendar day.
   function plCloseDay(now = Date.now()) {
     const t = todayIso();
     try {
@@ -17379,54 +17403,56 @@
   // and day. Nothing moves until Close the day; the stored draft is removed when the close is recorded.
   const EC_DRAFT_KEY = 'theo_cmd_close_draft_v1';
   function ecSaveDraft(d) {
+    // Retain the existing v1 record and key. A second day is optional so a new
+    // reminder cannot replace an interrupted review from the same owner.
     try {
-      if (!d || !Object.keys(d.choices || {}).length) localStorage.removeItem(EC_DRAFT_KEY);
-      else localStorage.setItem(EC_DRAFT_KEY, JSON.stringify({ v: 1, owner: plFitOwnerTag(), day: d.day, choices: d.choices, seen: d.seen }));
+      const today = todayIso();
+      const days = [today, shiftIsoDate(today, -1)];
+      const drafts = [];
+      for (const day of days) {
+        const entry = day === d.day ? d : ecLoadDraft(day);
+        if (entry && Object.keys(entry.choices).length) drafts.push({ day, choices: entry.choices, seen: entry.seen });
+      }
+      if (!drafts.length) localStorage.removeItem(EC_DRAFT_KEY);
+      else localStorage.setItem(EC_DRAFT_KEY, JSON.stringify({ v: 1, owner: plFitOwnerTag(), ...drafts[0], previous: drafts[1] }));
     } catch {}
   }
   function ecLoadDraft(day) {
     try {
       const raw = JSON.parse(localStorage.getItem(EC_DRAFT_KEY) || 'null');
-      if (!raw || raw.v !== 1 || raw.owner !== plFitOwnerTag() || !raw.choices || typeof raw.choices !== 'object') return null;
-      if (raw.day !== day) return null;
+      if (!raw || raw.v !== 1 || raw.owner !== plFitOwnerTag()) return null;
+      const entry = raw.day === day ? raw : raw.previous;
+      if (!entry || entry.day !== day || !entry.choices || typeof entry.choices !== 'object') return null;
       const choices = {};
-      for (const [id, c] of Object.entries(raw.choices)) if (['tomorrow', 'week', 'unpin'].includes(c)) choices[id] = c;
-      return { choices, seen: { ...(raw.seen || {}) } };
+      for (const [id, c] of Object.entries(entry.choices)) if (['tomorrow', 'week', 'unpin'].includes(c)) choices[id] = c;
+      return Object.keys(choices).length ? { choices, seen: { ...(entry.seen || {}) } } : null;
     } catch {
       return null;
     }
   }
   // A choice belongs to its original calendar day, including after midnight.
   // Inspecting the entry point must not mutate local storage.
-  function ecPendingDraft() {
+  function ecPrimaryDay() {
     const today = todayIso();
-    for (const day of [today, shiftIsoDate(today, -1)]) {
-      const d = ecLoadDraft(day);
-      const count = d && Object.keys(d.choices).length;
-      if (count) return { day, count };
-    }
-    return null;
+    const yesterday = shiftIsoDate(today, -1);
+    return !ecLoadDraft(today) && ecLoadDraft(yesterday) ? yesterday : today;
   }
 
-  function ecAction() {
-    const draft = ecPendingDraft();
-    if (draft) return {
-      label: 'Continue review',
-      hint: `${plShortDate(draft.day)} · ${draft.count} saved choice${draft.count === 1 ? '' : 's'}`
-    };
-    return { label: getDayRecord(todayIso()).closedAt ? 'Review again' : 'Review today' };
+  function ecAction(day = ecPrimaryDay()) {
+    const draft = ecLoadDraft(day);
+    if (draft) {
+      const count = Object.keys(draft.choices).length;
+      return { label: 'Continue review', hint: `${plShortDate(day)} · ${count} saved choice${count === 1 ? '' : 's'}` };
+    }
+    if (day !== todayIso()) return { label: 'Review yesterday', hint: plShortDate(day) };
+    return { label: getDayRecord(day).closedAt ? 'Review again' : 'Review today' };
   }
 
   function ecCloseButtonHtml(cls, timing = '') {
-    const { label, hint } = ecAction();
+    const day = ecPrimaryDay();
+    const { label, hint } = ecAction(day);
     const detail = hint || timing;
-    return `<button type="button" id="btn-${cls.includes('sc-close-btn') ? 'score' : 'planning'}-review" class="${cls}${hint ? ' is-resume' : ''}" data-open-evening-close="1">${plIcon('check')}<span>${label}</span>${detail ? `<span class="pl-btn-hint tabular">${esc(detail)}</span>` : ''}</button>`;
-  }
-
-  function ecClearDraft() {
-    try {
-      localStorage.removeItem(EC_DRAFT_KEY);
-    } catch {}
+    return `<button type="button" id="btn-${cls.includes('sc-close-btn') ? 'score' : 'planning'}-review" class="${cls}${hint ? ' is-resume' : ''}" data-open-evening-close="1" data-review-day="${day}">${plIcon('check')}<span>${label}</span>${detail ? `<span class="pl-btn-hint tabular">${esc(detail)}</span>` : ''}</button>`;
   }
 
   // A real hold or timer (a wait, a payment, or anything with a maturity time, matured or not) keeps its
@@ -17511,11 +17537,15 @@
       .slice(0, 10);
   }
 
+  function ecDestination(day) {
+    return day === todayIso() ? 'tomorrow' : plShortDate(shiftIsoDate(day, 1));
+  }
+
   function ecDraftSummary(d) {
     const counts = { tomorrow: 0, week: 0, unpin: 0 };
     for (const c of Object.values(d.choices)) if (counts[c] !== undefined) counts[c] += 1;
     const parts = [];
-    if (counts.tomorrow) parts.push(`${counts.tomorrow} to tomorrow`);
+    if (counts.tomorrow) parts.push(`${counts.tomorrow} to ${ecDestination(d.day)}`);
     if (counts.week) parts.push(`${counts.week} to the week`);
     if (counts.unpin) parts.push(`${counts.unpin} unpinned`);
     return parts;
@@ -17538,7 +17568,7 @@
     } else {
       if (ecPinnedCount(tomorrow, d) >= 3) {
         renderEveningCloseSheetBody();
-        showToast('Tomorrow already has 3 top outcomes. Unpin one first, or send this plan to the week.');
+        showToast(`${plShortDate(tomorrow)} already has 3 top outcomes. Unpin one first, or send this plan to the week.`);
         return;
       }
       if (ecStoredPinned(r, tomorrow)) delete d.choices[id];
@@ -17635,19 +17665,19 @@
     const pinnedCount = getTomorrowPinnedOutcomes(tomorrow).length;
     markNotificationsChecked((n) => n && (n.openEveningClose || String(n.tag || '').startsWith('cmd-evening-')));
     state.ecDraft = null;
-    ecClearDraft();
+    ecSaveDraft({ day: today, choices: {} });
     saveLocalState();
     closeActiveSheet();
     renderAll();
     syncAll().catch(() => {});
 
     const parts = [];
-    if (done.tomorrow) parts.push(`${done.tomorrow} moved to tomorrow`);
+    if (done.tomorrow) parts.push(`${done.tomorrow} moved to ${ecDestination(today)}`);
     if (done.week) parts.push(`${done.week} moved to the week`);
     if (done.unpin) parts.push(`${done.unpin} unpinned`);
     if (skipped) parts.push(`${skipped} skipped because ${skipped === 1 ? 'it' : 'they'} changed or the limit was reached`);
     showToast(
-      `Day closed at ${sc.total}%. ${parts.length ? `${parts.join(', ')}.` : 'No plans moved.'} ${pinnedCount} of 3 top outcomes set for tomorrow.`,
+      `Day closed at ${sc.total}%. ${parts.length ? `${parts.join(', ')}.` : 'No plans moved.'} ${pinnedCount} of 3 top outcomes set for ${ecDestination(today)}.`,
       { undo: true }
     );
   }
@@ -17662,6 +17692,7 @@
     const now = Date.now();
     const today = ecDay(); // keep the date of a resumed review
     const afterMidnight = today !== todayIso();
+    const destination = ecDestination(today);
     const tomorrow = shiftIsoDate(today, 1);
     const weekIso = shiftIsoDate(today, 3);
     const prefs = normalizeNotifPrefs(state.notifPrefs);
@@ -17723,7 +17754,7 @@
     titleWrap.innerHTML = `
       <div class="pl-sheet-title">
         <h2 class="pl-sheet-h" id="sheet-heading">Daily review</h2>
-        <p class="pl-sheet-sub">${esc(plShortDate(today))} · ${closedTimeStr ? `Closed at <span class="tabular">${esc(closedTimeStr)}</span>` : afterMidnight ? 'Finishing after midnight' : 'About a minute'}</p>
+        <p class="pl-sheet-sub">${esc(plShortDate(today))} · ${closedTimeStr ? `Closed at <span class="tabular">${esc(closedTimeStr)}</span>` : afterMidnight ? 'Previous day' : 'About a minute'}</p>
       </div>
     `;
 
@@ -17734,15 +17765,15 @@
         const inWeek = c === 'week';
         const where =
           c === 'tomorrow'
-            ? 'Moves to tomorrow as a top outcome'
+            ? `Moves to ${destination} as a top outcome`
             : c === 'week'
               ? `Moves to ${plShortDate(weekIso)}`
               : c === 'unpin'
                 ? 'Unpinned when you close'
                 : isPinned
-                  ? 'Top outcome for tomorrow'
+                  ? `Top outcome for ${destination}`
                   : ecForTomorrow(r, tomorrow)
-                    ? 'Tomorrow'
+                    ? plDayLabel(tomorrow)
                     : isCarriedOverItem(r, now)
                       ? `Earlier, ${plShortDate(itemIsoDate(r)) || 'no date'}`
                       : 'Today';
@@ -17753,7 +17784,7 @@
               <span class="ec-row-meta tabular">${esc(where)} · ${esc(plDur(r.estMin || 20))}</span>
             </div>
             <div class="ec-row-acts" role="group" aria-label="${esc(r.title)}">
-              <button type="button" class="ec-choice ec-pin-btn${isPinned ? ' active' : ''}" data-ec-pin-tmrw="${esc(r.id)}" aria-pressed="${isPinned}">${plIcon('star', 'sm')}<span>Tomorrow</span></button>
+              <button type="button" class="ec-choice ec-pin-btn${isPinned ? ' active' : ''}" data-ec-pin-tmrw="${esc(r.id)}" aria-pressed="${isPinned}">${plIcon('star', 'sm')}<span>${esc(plDayLabel(tomorrow))}</span></button>
               <button type="button" class="ec-choice ec-pin-btn${inWeek ? ' active' : ''}" data-ec-defer-week="${esc(r.id)}" aria-pressed="${inWeek}">${plIcon('calendar', 'sm')}<span>Week</span></button>
             </div>
           </div>
@@ -17807,13 +17838,13 @@
       </section>
 
       <section class="ec-sec" aria-labelledby="ec-plans-h">
-        <div class="pl-sec-head"><h3 id="ec-plans-h">Tomorrow's top outcomes <span class="ec-optional">optional</span></h3><span class="pl-sec-count tabular" id="ec-pin-count">${pinnedAfter} of 3</span></div>
+        <div class="pl-sec-head"><h3 id="ec-plans-h">${esc(plDayLabel(tomorrow))}’s top outcomes <span class="ec-optional">optional</span></h3><span class="pl-sec-count tabular" id="ec-pin-count">${pinnedAfter} of 3</span></div>
         <div class="ec-load">
           <div class="ec-load-top"><span>${esc(plDayLabel(tomorrow))}, ${esc(plShortDate(tomorrow))}${draftParts.length ? ' after closing' : ''}</span><span class="tabular">${esc(plDur(tmLoad))} of 4h</span></div>
           <div class="pl-load-bar${tmLoad > 240 ? ' is-over' : ''}" aria-hidden="true"><i style="width:${tmPct}%"></i></div>
         </div>
-        <p class="pl-quiet">Choose up to 3 top outcomes for tomorrow, or send a plan to the week. Nothing moves until you close the day. Plans you skip stay where they are, and holds keep their own times.</p>
-        ${candidates.length ? `<div class="pl-rows ec-rows">${rowsHtml}</div>` : '<p class="pl-quiet">Nothing is open for today or tomorrow.</p>'}
+        <p class="pl-quiet">Choose up to 3 top outcomes for ${esc(destination)}, or send a plan to the week. Nothing moves until you close the day. Plans you skip stay where they are, and holds keep their own times.</p>
+        ${candidates.length ? `<div class="pl-rows ec-rows">${rowsHtml}</div>` : '<p class="pl-quiet">No open plans for these dates.</p>'}
       </section>
 
       <section class="ec-sec" aria-labelledby="ec-time-h">
@@ -17855,13 +17886,17 @@
   }
 
   function openEveningCloseSheet(requestedDay = plCloseDay()) {
+    if (requestedDay !== todayIso() && requestedDay !== shiftIsoDate(todayIso(), -1)) {
+      renderAll();
+      return;
+    }
     plCloseMenu(false);
     plRunRoutines('close');
     state.openClusterSheetId = '';
     state.openTaskWorkbenchId = '';
     state.openSheetKind = 'evening_close';
     // Resume an interrupted close for the same owner and evening; otherwise start from the saved plans.
-    const day = ecPendingDraft()?.day || requestedDay;
+    const day = requestedDay;
     const saved = ecLoadDraft(day);
     state.ecDraft = { day, choices: saved ? saved.choices : {}, seen: saved ? saved.seen : {}, committing: false, resumed: Boolean(saved && Object.keys(saved.choices).length) };
     const dialog = document.getElementById('sheet-dialog');
@@ -18316,9 +18351,9 @@
       b.classList.toggle('active', b.getAttribute('data-tab') === state.activeTab);
     }
 
-    if (state.activeTab !== 'score' && scUnbindStrip) {
-      scUnbindStrip();
-      scUnbindStrip = null;
+    if (state.activeTab !== 'score' && scStrip) {
+      scStrip.dispose();
+      scStrip = null;
     }
     if (state.activeTab === 'planning') renderPlanningView();
     else if (state.activeTab === 'tasks') renderTasksView();
@@ -19880,7 +19915,7 @@
       if (handlePrayerControlClick(e)) return;
 
       if (e.target.closest('[data-open-evening-close]')) {
-        openEveningCloseSheet(todayIso());
+        openEveningCloseSheet(e.target.closest('[data-review-day]')?.dataset.reviewDay || ecPrimaryDay());
         return;
       }
 
@@ -20895,7 +20930,7 @@
         return;
       }
       if (e.target.closest('[data-open-evening-close]')) {
-        openEveningCloseSheet(todayIso());
+        openEveningCloseSheet(e.target.closest('[data-review-day]')?.dataset.reviewDay || ecPrimaryDay());
         return;
       }
       const ecModeBtn = e.target.closest('[data-ec-mode]');
