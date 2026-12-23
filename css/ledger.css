@@ -979,6 +979,10 @@ html[data-theme] .pl-week-day.is-drop-over { background: var(--pl-urgent-bg); bo
   .sc-tools h2 { font-size: 15px; }
   .sc-day-val { font-size: .75rem; }
 }
+@media (max-width: 359px) {
+  /* Leave room for 100% in the last slot, including enlarged text. */
+  .sc-day-val { font-size: min(.75rem, 4vw); font-variant-numeric: proportional-nums; letter-spacing: -.025em; }
+}
 @media (prefers-reduced-motion: reduce) {
   .sc-week *, .sc-tools * { transition: none; animation: none; }
 }

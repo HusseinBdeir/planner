@@ -1753,9 +1753,11 @@ flow('score-week', 'Seven full dates fit at rest across sizes and themes', 'scor
     await t.S('Emulation.setDeviceMetricsOverride', { width, height: 844, deviceScaleFactor: 1, mobile: width < 981 });
     for (const theme of THEMES) {
       await t.ev(`document.documentElement.setAttribute('data-theme', '${theme}')`);
-      await t.ev(`document.documentElement.style.fontSize = '${theme === 'dark' ? '120%' : ''}'`);
-      await sleep(180);
-      await checkVisibleWeek(t, TODAY);
+      for (const scale of ['100%', '120%']) {
+        await t.ev(`document.documentElement.style.fontSize = '${scale}'`);
+        await sleep(150);
+        await checkVisibleWeek(t, TODAY);
+      }
     }
   }
   await t.ev("document.querySelector('.sc-day.is-on').focus({preventScroll:true})");
