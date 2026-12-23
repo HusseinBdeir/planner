@@ -14942,6 +14942,7 @@
   function scHabitRowHtml(group, h, val, attr, prefix, showSub = true) {
     const opts = group === 'do' ? SC_DO_OPTS : SC_DONT_OPTS;
     const nameId = `${prefix}-${group}-${h.id}`;
+    const choices = group === 'do' ? { none: 'Skip', half: 'Partial', full: 'Done' } : { intact: 'Kept', half: 'Minor', slip: 'Full' };
     const set = val !== (group === 'do' ? 'none' : 'intact');
     return `
       <div class="sc-habit${set ? ' is-set' : ''}">
@@ -14954,7 +14955,9 @@
           ${opts
             .map((o) => {
               const on = val === o.v;
-              return `<button type="button" class="sc-seg-btn ${o.tone}${on ? ' is-on' : ''}" role="radio" aria-checked="${on}" tabindex="${on ? 0 : -1}" ${attr}="${group}:${h.id}:${o.v}" aria-label="${esc(o.aria)}"><span class="tabular">${esc(o.label)}</span></button>`;
+              const action = attr === 'data-set-habit' ? choices[o.v] : '';
+              const points = action && o.v === 'intact' ? '0' : o.label;
+              return `<button type="button" class="sc-seg-btn ${o.tone}${on ? ' is-on' : ''}" role="radio" aria-checked="${on}" tabindex="${on ? 0 : -1}" ${attr}="${group}:${h.id}:${o.v}" aria-label="${esc(action ? `${action}, ${o.aria}` : o.aria)}">${action ? `<span class="sc-choice">${action}</span>` : ''}<span class="tabular">${esc(points)}</span></button>`;
             })
             .join('')}
         </div>
@@ -14966,13 +14969,13 @@
     return `
       <div class="sc-ledgers">
         <section class="pl-sec sc-group${sc.doEarned ? ' is-up' : ''}" aria-labelledby="${prefix}-dos-h">
-          <div class="pl-sec-head"><${hTag} id="${prefix}-dos-h">Daily do's</${hTag}><span class="pl-sec-count tabular" aria-label="Plus ${sc.doEarned}% earned">+${sc.doEarned}</span></div>
+          <div class="pl-sec-head"><${hTag} id="${prefix}-dos-h">${prefix === 'sc' ? 'Habits to build' : "Daily do's"}</${hTag}><span class="pl-sec-count tabular" aria-label="Plus ${sc.doEarned}% earned">+${sc.doEarned}</span></div>
           <div class="pl-rows sc-habits">
             ${DAILY_DOS.map((d) => scHabitRowHtml('do', d, rec.dos?.[d.id] || 'none', attr, prefix, showSub)).join('')}
           </div>
         </section>
         <section class="pl-sec sc-group${sc.dontLost ? ' is-down' : ''}" aria-labelledby="${prefix}-donts-h">
-          <div class="pl-sec-head"><${hTag} id="${prefix}-donts-h">Daily don'ts</${hTag}><span class="pl-sec-count tabular" aria-label="${sc.dontLost ? `Minus ${sc.dontLost}% lost` : 'Nothing lost'}">${sc.dontLost ? `\u2212${sc.dontLost}` : 'All kept'}</span></div>
+          <div class="pl-sec-head"><${hTag} id="${prefix}-donts-h">${prefix === 'sc' ? 'Habits to avoid' : "Daily don'ts"}</${hTag}><span class="pl-sec-count tabular" aria-label="${sc.dontLost ? `Minus ${sc.dontLost}% lost` : 'Nothing lost'}">${sc.dontLost ? `\u2212${sc.dontLost}` : 'All kept'}</span></div>
           <div class="pl-rows sc-habits">
             ${DAILY_DONTS.map((dn) => scHabitRowHtml('dont', dn, rec.donts?.[dn.id] || 'intact', attr, prefix, false)).join('')}
           </div>
@@ -15010,6 +15013,7 @@
     const rec = getDayRecord(iso);
     const recorded = scDayRecorded(iso);
     const tone = scTone(sc.total);
+    const guideOpen = root.querySelector('.sc-guide')?.open;
 
     // Last 7 days, oldest first.
     const days = [];
@@ -15043,18 +15047,22 @@
         </div>
       </div>
 
+      <details class="sc-guide"${guideOpen ? ' open' : ''}>
+        <summary id="sc-guide-toggle">How to score</summary>
+        <p>Each day starts at 50%. Choose Partial or Done to earn 5 or 10 points. A minor slip costs 5 points and a full slip costs 10. Choose Skip or Kept to undo a change. Edits save automatically for the selected day.</p>
+      </details>
+
       <section class="sc-hero tone-${tone}${recorded ? '' : ' is-empty'}${rec.closedAt ? ' is-closed' : ''}" aria-labelledby="sc-hero-k">
         <div class="sc-hero-main">
           <div class="sc-hero-figs">
-            <div class="sc-fig">
+            <div class="sc-fig" style="--score:${sc.total}%">
               <p class="sr-only" id="sc-hero-k">${isToday ? "Today's score" : `Score for ${esc(plShortDate(iso))}`}</p>
-              <p class="sc-total tabular">${sc.total}<span class="sc-pct">%</span>${recorded ? '' : ' <span class="sc-start">starting value</span>'}</p>
-              <span class="sc-rule" aria-hidden="true"></span>
+              <p class="sc-total tabular"><span>${sc.total}<span class="sc-pct">%</span></span>${recorded ? '' : ' <span class="sc-start">starting value</span>'}</p>
             </div>
             <dl class="sc-sum">
-              <div><dt>to start</dt><dd>50%</dd></div>
-              <div${sc.doEarned ? ' class="is-up"' : ''}><dt>do's</dt><dd>+${sc.doEarned}</dd></div>
-              <div${sc.dontLost ? ' class="is-down"' : ''}><dt>don'ts</dt><dd>\u2212${sc.dontLost}</dd></div>
+              <div><dt>Start</dt><dd>50%</dd></div>
+              <div${sc.doEarned ? ' class="is-up"' : ''}><dt>Earned</dt><dd>${w4Signed(sc.doEarned)}</dd></div>
+              <div${sc.dontLost ? ' class="is-down"' : ''}><dt>Lost</dt><dd>${sc.dontLost ? `\u2212${sc.dontLost}` : 0}</dd></div>
             </dl>
             ${vsPrev === null || !recorded ? '' : `<p class="sc-change tabular">${vsPrev === 0 ? `Level with ${esc(prevWord)}` : `${Math.abs(vsPrev)} ${vsPrev > 0 ? 'above' : 'below'} ${esc(prevWord)}`}</p>`}
           </div>
@@ -15066,8 +15074,8 @@
         </div>
         <div class="sc-weekbox">
           <div class="pl-sec-head">
-            <h2 id="sc-week-h">Last 7 days</h2>
-            <span class="pl-sec-meta tabular">${avg === null ? 'No entries yet' : `Average ${avg}% over ${recDays.length} recorded day${recDays.length === 1 ? '' : 's'}`}</span>
+            <h2 id="sc-week-h">Choose a day</h2>
+            <span class="pl-sec-meta tabular">${avg === null ? 'No entries yet' : `${avg}% avg \u00b7 ${recDays.length} of 7 days`}</span>
           </div>
           <div class="sc-week" role="group" aria-label="Choose a day to view or edit">
             ${days
@@ -18167,6 +18175,8 @@
     updateDockBadges();
     updatePushHudState();
 
+    const prayerHud = document.getElementById('btn-prayer-hud');
+    if (prayerHud) prayerHud.hidden = state.activeTab === 'score';
     const capWrap = document.getElementById('capture-bar-wrap');
     if (capWrap) {
       capWrap.hidden = state.activeTab !== 'planning' && state.activeTab !== 'tasks';

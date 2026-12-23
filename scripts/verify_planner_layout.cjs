@@ -146,7 +146,7 @@ const SEL = {
   allDateRow: '[data-all-group]', // one group per date in the All dates overview
   goToday: '[data-act="go-today"], .active-date-btn[data-plan-date="all"]',
   upcoming: '#pl-coming [data-plan-date="{date}"], .horizon-day-cell[data-plan-date="{date}"]',
-  nextPrayer: '.pl-prayer-link, .pl-prayer-line, #btn-prayer-hud', // on a laptop the rail names the next prayer on every screen
+  nextPrayer: '.pl-prayer-link, .pl-prayer-line, #btn-prayer-hud', // on a laptop Planning shows the next prayer in the rail
   planTools: '[data-act="open-plan-tools"]',
   // Day body
   readyCard: '#pl-ready, .day-outcomes-card:has([data-goto-tasks-filter="ready"])',
@@ -419,6 +419,7 @@ function buildFixtures() {
     holds22: { state: state([...backlog, ...holds]), holds: holds.map((h) => h.id), expect: { day: 1, earlier: 20, tuesday: 2, active: 25, done: 0 } },
     populated: {
       state: state(populated, {
+        [TODAY]: { date: TODAY, dos: { wake: 'full', work: 'full', fitness: 'full', socializing: 'half' }, donts: {}, updatedAt: NOW - HOUR },
         [day(-1)]: { date: day(-1), dos: { wake: 'full' }, donts: { series: 'slip' }, updatedAt: NOW - 20 * HOUR },
         [day(-2)]: { date: day(-2), dos: { wake: 'half' }, donts: {}, updatedAt: NOW - 44 * HOUR }
       }),
@@ -1564,6 +1565,23 @@ flow('tasks-title-stays', 'Choosing what shows as next from Tasks keeps the Task
   const title = await t.ev("(() => { const h = document.querySelector('.tk-title'); return h && h.getClientRects().length ? h.textContent.trim() : ''; })()");
   t.check(title === 'Tasks' && await t.has('taskDone'), `after the choice the title reads "${title}"`);
 }, { vps: ['phone', 'desktop'] });
+
+flow('score-check-in', 'Score hides prayer times, explains choices and follows the selected day', 'populated', async (t, fx, vp) => {
+  const prayerVisible = () => t.ev("document.getElementById('btn-prayer-hud').getClientRects().length > 0");
+  await t.tab('score');
+  t.check(!(await prayerVisible()), 'prayer countdown on Score');
+  await t.click('#sc-guide-toggle');
+  t.check(await t.ev("document.querySelector('.sc-guide p').getClientRects().length > 0"), 'guide did not open');
+  await t.click('#sc-guide-toggle');
+  const ring = () => t.ev("document.querySelector('.sc-fig').style.getPropertyValue('--score')");
+  t.check(await ring() === '85%', 'today ring');
+  await t.click(`[data-score-date="${day(-1)}"]`);
+  t.check(await ring() === '50%', 'previous ring');
+  await t.click('#btn-score-today');
+  t.check(await ring() === '85%', 'back to today');
+  await t.tab('planning');
+  if (vp === 'desktop') t.check(await prayerVisible(), 'Planning lost its countdown');
+}, { vps: ['desktop', 'phone', 'narrow', 'zoom'] });
 
 flow('prayer-sun-zone', 'The sun on the Prayers curve follows the chosen city, not this device', 'populated', async (t) => {
   await t.tab('prayers');

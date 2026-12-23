@@ -49,7 +49,7 @@ Run `node scripts/verify_planner_focus.cjs` and `node scripts/verify_planner_foc
 
 Open Delegation and choose Follow-ups to review a staff report. Check a transfer from Today or Tasks. Check the recipient and edit a follow-up before sharing. Only "I sent it" records contact. A staff report still needs a decision. Reopen changed evidence before verifying.
 
-Prayer reminder preferences are separate from delivery on this device. Check setup in Prayers. The untouched Score starts at 50%. Close the day without moving unfinished work or pin up to three priorities for tomorrow. Resume an interrupted close before starting a new one.
+Prayer reminder preferences are separate from delivery on this device. Check setup in Prayers. The next prayer stays off the Score screen. Choose a day to view or edit its habits. The ring starts at 50% and reflects changes immediately. Open How to score for the point values. Close the day without moving unfinished work or pin up to three priorities for tomorrow. Resume an interrupted close before starting a new one.
 
 The strict layout and daily checks cover the people, evidence, prayer and overnight paths with synthetic data.
 
