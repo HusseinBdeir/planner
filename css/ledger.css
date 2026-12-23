@@ -6,8 +6,8 @@
    Rules of the look
    1. Ivory page, espresso ink, white sheets. Gold is spent once per screen, on the thing to act on.
    2. Green means kept or verified. Brick means lost or late. Nothing else is coloured.
-   3. The double gold rule is an accountant's closing line. It sits under the wordmark, under a day that
-      has been closed, and as the horizon in Prayers. Never use it as decoration.
+   3. The double gold rule is an accountant's closing line. It sits under a closed day and forms
+      the horizon in Prayers. Never use it as decoration. The wordmark uses the split P from the app icon.
    4. Figures and titles are Archivo, wide. Everything read as a sentence is Plus Jakarta Sans.
    5. A resting state is quiet. Only a choice someone made is filled.
    ============================================================================ */
@@ -178,8 +178,15 @@ body { font-family: var(--pl-text); font-size: 15px; line-height: 1.45; color: v
 @supports (-webkit-touch-callout: none) {
   html.ios-standalone .hud-ribbon { background: var(--pl-masthead); }
 }
-.hud-word { display: block; color: var(--pl-ink); line-height: 0; }
-.hud-word svg { display: block; height: 25px; width: auto; }
+.hud-word, .auth-gate-word {
+  display: flex;
+  align-items: center;
+  gap: .35em;
+  color: var(--pl-ink);
+  font: 700 24px/1 var(--pl-text);
+  letter-spacing: -.042em;
+}
+.hud-word svg, .auth-gate-word svg { flex: none; height: calc(1em + 1px); width: auto; }
 .hud-icon-btn, #btn-push-toggle, #btn-push-toggle:hover { color: var(--pl-ink-2); }
 .hud-icon-btn:hover { background: var(--pl-primary-soft); color: var(--pl-ink); }
 .hud-notif-btn.has-unread-notifs { color: var(--pl-ink-2); }
@@ -568,8 +575,7 @@ select.np-input, select.roster-field, select.del-composer-select { padding-right
 .auth-gate { background: var(--pl-canvas); }
 .auth-gate-card { background: var(--pl-paper); border-radius: 22px; box-shadow: 0 0 0 1px var(--pl-rule), var(--pl-shadow); }
 .auth-gate-brand { padding: 30px 12px 4px; background: none; }
-.auth-gate-word { display: block; width: 176px; margin: 0 auto 22px; color: var(--pl-ink); line-height: 0; }
-.auth-gate-word svg { display: block; width: 100%; height: auto; }
+.auth-gate-word { justify-content: center; width: 176px; margin: 0 auto 22px; font-size: 30px; }
 .auth-gate-title { font-family: var(--pl-display); font-weight: 700; font-stretch: 110%; font-size: 24px; letter-spacing: -0.02em; color: var(--pl-ink); }
 .auth-gate-sub { font-size: 13px; font-weight: 500; letter-spacing: 0; text-transform: none; color: var(--pl-muted); }
 .auth-gate-form { padding-top: 16px; }
@@ -616,7 +622,7 @@ html[data-theme] .pl-week-day.is-drop-over { background: var(--pl-urgent-bg); bo
    ============================================================================ */
 @media (max-width: 743px) {
   .hud-ribbon { padding-left: 16px; padding-right: 8px; }
-  .hud-word svg { height: 22px; }
+  .hud-word { font-size: 21px; }
   .planning-head { padding: 4px 16px 0; }
   .capture-bar-wrap { padding: 6px 16px 4px; }
   .capture-input-shell, .capture-input-shell:focus-within { min-height: 48px; padding-top: 2px; padding-bottom: 2px; }
@@ -751,7 +757,7 @@ html[data-theme] .pl-week-day.is-drop-over { background: var(--pl-urgent-bg); bo
     padding: max(30px, env(safe-area-inset-top, 0px)) 14px 16px; background: var(--pl-rail); border-bottom: 0; border-right: 1px solid var(--pl-rule);
   }
   .hud-left { padding: 0 10px 26px; }
-  .hud-word svg { height: 27px; }
+  .hud-word { font-size: 26px; }
   .hud-score-pill { display: none; }
   .hud-desktop-nav { display: grid; align-self: stretch; align-content: start; gap: 2px; }
   .hud-nav-btn { justify-content: flex-start; gap: 12px; min-height: 44px; padding: 0 12px; border-radius: var(--pl-r-sm); font-size: 14.5px; font-weight: 600; color: var(--pl-ink-2); }
