@@ -427,7 +427,7 @@ html[data-theme="dark"] .pl-fit-pill.is-on, html[data-theme="dark"] .pl-fit-pill
 .sc-day.is-on .sc-day-bar i { background: var(--pl-on-primary); }
 .sc-day:hover:not(.is-on) { background: var(--pl-tray); box-shadow: inset 0 0 0 1px var(--pl-rule-strong); }
 #view-score .sc-ledgers { column-gap: 18px; }
-#view-score .sc-group { background: var(--pl-paper); border: 1px solid var(--pl-rule); border-radius: 18px; }
+#view-score .sc-group { background: var(--pl-paper); outline: 1px solid var(--pl-rule); border-radius: 18px; }
 #view-score .sc-group .pl-sec-head { padding: 16px; margin: 0; border-bottom: 1px solid var(--pl-rule); align-items: center; }
 #view-score .pl-sec-count { border-radius: 12px; padding: 4px 10px; background: var(--pl-tray); font-size: 14px; }
 #view-score .is-up .pl-sec-count { background: var(--pl-ready-bg); }
