@@ -1715,10 +1715,11 @@ async function touchScore(t, x, y, dx = 0, dy = 0) {
 
 flow('score-resize', 'Rotation and resizing keep the selected date visible without changing history', 'populated', async (t) => {
   await t.tab('score');
-  const checkStorage = await watchScoreStorage(t);
+  const scores = () => t.ev("JSON.parse(localStorage.getItem('theo_command_state_v1')).dailyScores || {}");
   await t.ev(`document.querySelector('${selectedScore}').focus({preventScroll:true})`);
   const resize = (width, height) => t.S('Emulation.setDeviceMetricsOverride', { width, height, deviceScaleFactor: 2, mobile: true });
   for (const offset of [0, -20]) {
+    const checkStorage = await watchScoreStorage(t);
     if (offset) for (const key of ['PageUp', 'PageUp', 'PageUp', 'ArrowRight']) await t.key(key);
     for (const [width, height] of [[844, 390], [390, 844], [844, 390], [1440, 900]]) {
       await resize(width, height);
@@ -1731,13 +1732,16 @@ flow('score-resize', 'Rotation and resizing keep the selected date visible witho
     }
     await sleep(600);
     await checkScoreFocus(t, day(offset));
+    await checkStorage();
+    // The existing sync handler re-saves the current and legacy ledgers.
+    // Check the actual scores across that event separately from browsing.
+    const preSync = await scores();
     await t.ev("window.dispatchEvent(new StorageEvent('storage', { key: 'theo_command_state_v1', storageArea: localStorage }))");
     await sleep(350);
     await checkScoreFocus(t, day(offset));
     t.check(!await t.has('.sc-week[aria-busy]'), 'history still busy after resize');
-    await checkStorage();
+    t.check(J(await scores()) === J(preSync), 'a sync refresh after resize changed saved scores');
   }
-  const scores = () => t.ev("JSON.parse(localStorage.getItem('theo_command_state_v1')).dailyScores || {}");
   const before = await scores();
   await t.click('[data-set-habit="do:wake:full"]');
   const after = await scores();
