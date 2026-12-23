@@ -7625,12 +7625,12 @@
       if (cdEl) cdEl.textContent = `in ${cd}`;
       // Prayer badges are an exception signal: shown only when a prayer is imminent or just entered.
       if (dockPrayerBadge) {
-        dockPrayerBadge.hidden = !isImminent;
+        dockPrayerBadge.hidden = state.activeTab === 'score' || !isImminent;
         dockPrayerBadge.textContent = nxt.time24;
         dockPrayerBadge.className = 'dock-pill emerald tabular';
       }
       if (topPrayerBadge) {
-        topPrayerBadge.hidden = !isImminent;
+        topPrayerBadge.hidden = state.activeTab === 'score' || !isImminent;
         topPrayerBadge.textContent = `${nxt.label} ${nxt.time24}`;
         topPrayerBadge.className = 'hud-nav-badge emerald tabular';
       }

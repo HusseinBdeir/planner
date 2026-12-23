@@ -25,8 +25,9 @@ const os = require('os');
 const path = require('path');
 const vm = require('vm');
 const H = require('./verify_planner_layout.cjs');
+const dailyViews = { ...H.VIEWPORTS, narrow: { width: 360, height: 800, mobile: true }, laptop: { width: 1180, height: 820, mobile: false } };
 
-const { APP_ROOT, STRICT, wanted, flag, arg, NOW, HOUR, TODAY, TOMORROW, day, VIEWPORTS, SEL, q, plan, hold, sleep, J, Pending } = H;
+const { APP_ROOT, STRICT, wanted, flag, arg, NOW, HOUR, TODAY, TOMORROW, day, SEL, q, plan, hold, sleep, J, Pending } = H;
 const OUT = path.resolve(arg('--out') || path.join(os.tmpdir(), 'planner46d-daily'));
 const at = (iso, hhmm) => Date.parse(`${iso}T${hhmm}:00+02:00`); // Beirut is UTC+2 in December
 
@@ -580,6 +581,23 @@ check('close-interrupted', 'A close that is left or reloaded half-way keeps its 
   await t.key('Escape');
   t.check(await t.gone('sheet'), 'Escape must leave the close');
   t.check((await t.proj()) === before && (await closedAt(t)) === 0, `leaving the close half-way moved plans or closed the day: e_1 ${moved(await t.reminders(), 'e_1')}, e_2 ${moved(await t.reminders(), 'e_2')}, closed ${(await closedAt(t)) > 0}`);
+  await t.tab('score');
+  for (const theme of ['dark', 'light']) {
+    t.check(await t.ev(`(() => {
+      document.documentElement.setAttribute('data-theme', '${theme}');
+      const card = document.querySelector('#view-score .sc-hero-main');
+      const button = card.querySelector('.sc-close-btn.is-resume');
+      const ring = card.querySelector('.sc-fig').getBoundingClientRect();
+      const box = card.getBoundingClientRect();
+      const btn = button.getBoundingClientRect();
+      return btn.width > 0 && btn.left >= box.left && btn.right <= box.right && btn.top >= ring.bottom &&
+        btn.bottom <= box.bottom && button.scrollWidth <= button.clientWidth + 1 &&
+        [...button.children].every(child => {
+          const r = child.getBoundingClientRect();
+          return r.left >= btn.left && r.right <= btn.right && r.top >= btn.top && r.bottom <= btn.bottom;
+        });
+    })()`), theme + ' resume button and count should fit inside Score below the ring');
+  }
   await resumeClose(t);
   await t.reload();
   t.check((await t.proj()) === before && (await closedAt(t)) === 0, `reloading during the close moved plans or closed the day: e_1 ${moved(await t.reminders(), 'e_1')}, e_2 ${moved(await t.reminders(), 'e_2')}`);
@@ -590,7 +608,7 @@ check('close-interrupted', 'A close that is left or reloaded half-way keeps its 
   t.check(now.find((r) => r.id === 'e_1').planDate === TOMORROW, `after an interrupted close was redone, the plan sent to tomorrow is on ${moved(now, 'e_1')}`);
   t.check(now.find(r => r.id === 'e_2').horizon === 'week' || now.find(r => r.id === 'e_2').planDate > TOMORROW, 'the saved Week choice was lost');
   await formatUnchanged(t);
-}, { fixture: 'evening', now: EVENING });
+}, { fixture: 'evening', now: EVENING, vps: ['phone', 'desktop', 'laptop', 'narrow'] });
 
 check('close-midnight', 'Scores entered before and after midnight in a resumed December 19 close belong to December 19. Its priority belongs to December 20.', async (t, fx) => {
   const before = await t.proj();
@@ -860,7 +878,7 @@ async function main() {
       for (const [c, vp] of inBrowser) {
         const run = { id: `daily:${c.id}@${vp}`, requirement: c.req, fixture: c.fixture, fails: [], pending: [] };
         const fx = FIXTURES[c.fixture];
-        const t = await H.openPage(browser.cdp, browser.base, { viewport: VIEWPORTS[vp], fixtureState: fx, now: c.now || NOW, ...(c.page || {}) });
+        const t = await H.openPage(browser.cdp, browser.base, { viewport: dailyViews[vp], fixtureState: fx, now: c.now || NOW, ...(c.page || {}) });
         t.check = (ok, msg) => { if (!ok) run.fails.push(msg); return Boolean(ok); };
         t.soft = async (key, vars) => { const ok = await t.appear(key, vars, 600); if (!ok) run.pending.push(key); return ok; };
         try {

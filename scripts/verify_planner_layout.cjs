@@ -1570,6 +1570,7 @@ flow('score-check-in', 'Score hides prayer times, explains choices and follows t
   const prayerVisible = () => t.ev("document.getElementById('btn-prayer-hud').getClientRects().length > 0");
   await t.tab('score');
   t.check(!(await prayerVisible()), 'prayer countdown on Score');
+  t.check(await t.ev("['top-badge-prayers', 'dock-badge-prayers'].every(id => document.getElementById(id).hidden)"), 'prayer time badge on Score');
   await t.click('#sc-guide-toggle');
   t.check(await t.ev("document.querySelector('.sc-guide p').getClientRects().length > 0"), 'guide did not open');
   await t.click('#sc-guide-toggle');
