@@ -80,6 +80,7 @@ const VIEWPORTS = { desktop: { width: 1440, height: 786, mobile: false }, phone:
 const FLOW_VIEWPORTS = {
   ...VIEWPORTS,
   narrow: { width: 360, height: 800, mobile: true },
+  laptop: { width: 1180, height: 820, mobile: false },
   zoom: { width: 720, height: 393, deviceScaleFactor: 2, mobile: false }
 };
 const THEMES = ['light', 'dark'];
@@ -728,12 +729,35 @@ async function launch(label, { serve = startStatic, localOnly = false } = {}) {
   let proc = null;
   let cdp = null;
   const close = async () => {
-    try { cdp?.ws.close(); } catch {}
-    try { proc?.kill(); } catch {}
-    try { srv?.close(); } catch {}
-    await sleep(300);
-    fs.rmSync(userDataDir, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 });
-    try { seat?.leaveSync(); } catch {}
+    try {
+      if (proc?.pid && proc.exitCode === null && proc.signalCode === null) {
+        // Let Chromium flush its databases. The CDP socket can disappear before the reply.
+        const exited = new Promise((resolve) => proc.once('exit', () => resolve(true)));
+        const waitForExit = (ms) => Promise.race([exited, new Promise((resolve) => setTimeout(resolve, ms, false).unref())]);
+        if (cdp?.ws.readyState === WebSocket.OPEN) {
+          cdp.send('Browser.close').catch(() => {});
+          await waitForExit(10000);
+        }
+        if (proc.exitCode === null && proc.signalCode === null) {
+          proc.kill();
+          assert.ok(await waitForExit(15000), `isolated browser ${proc.pid} did not exit, kept ${userDataDir}`);
+        }
+      }
+      // Windows may keep the Affiliation Database locked briefly even after exit.
+      for (let attempt = 0; ; attempt++) {
+        try {
+          await fs.promises.rm(userDataDir, { recursive: true, force: true });
+          break;
+        } catch (err) {
+          if (attempt >= 10 || !['EBUSY', 'EPERM', 'EACCES', 'ENOTEMPTY'].includes(err.code)) throw err;
+          await sleep(200 * (attempt + 1));
+        }
+      }
+    } finally {
+      try { cdp?.ws.close(); } catch {}
+      try { srv?.close(); } catch {}
+      try { seat?.leaveSync(); } catch {}
+    }
   };
   try {
     const cdpPort = await freePort();
@@ -761,7 +785,7 @@ async function launch(label, { serve = startStatic, localOnly = false } = {}) {
   }
 }
 
-const VK = { Enter: 13, Escape: 27, Tab: 9, ' ': 32 };
+const VK = { Enter: 13, Escape: 27, Tab: 9, ' ': 32, PageUp: 33, PageDown: 34, End: 35, Home: 36, ArrowLeft: 37, ArrowRight: 39 };
 
 // One fresh browser context per page: seeded storage, fixed clock and time zone, network fenced in.
 async function openPage(cdp, base, { viewport, theme = 'light', fixtureState, url = '', permission = 'default', permissionResult = 'denied', now = NOW }) {
@@ -1065,7 +1089,14 @@ function probe(s) {
     controls += 1;
     for (const a of el.attributes) if (a.name.startsWith('data-')) dataAttrs.add(a.name);
     if (!labels[k]) labels[k] = (el.getAttribute('aria-label') || txt(el) || el.getAttribute('placeholder') || '').slice(0, 60);
-    if (r.right > vw + 1 || r.left < -1) offscreen.add(k);
+    // History buffers dates outside the visible strip. Only exempt unselected cells
+    // whose entire width is reachable by scrolling an in-bounds native scroller.
+    const strip = el.matches('.sc-day[data-score-date][aria-pressed="false"]') && el.closest('#view-score .sc-week');
+    const track = strip && strip.getBoundingClientRect();
+    const reachable = strip && /^(auto|scroll)$/.test(getComputedStyle(strip).overflowX) &&
+      track.left >= -1 && track.right <= vw + 1 && r.width <= strip.clientWidth &&
+      r.left + strip.scrollLeft >= track.left - 1 && r.right + strip.scrollLeft <= track.left + strip.scrollWidth + 1;
+    if ((r.right > vw + 1 || r.left < -1) && !reachable) offscreen.add(k);
     if (Math.min(r.width, r.height) < 44 && !padded(el, r)) {
       smallTargets += 1;
       small.add(k);
@@ -1570,6 +1601,13 @@ flow('score-check-in', 'Score hides prayer times, explains choices and follows t
   const prayerVisible = () => t.ev("document.getElementById('btn-prayer-hud').getClientRects().length > 0");
   await t.tab('score');
   t.check(!(await prayerVisible()), 'prayer countdown on Score');
+  t.check(await t.ev(`(() => {
+    const rows = __t.all('#view-score .sc-habit');
+    const icons = rows.map(row => row.querySelector('svg'));
+    return rows.length === 10 && rows.every(row => __t.shown(row.querySelector('.sc-habit-name'))) &&
+      icons.every(icon => __t.shown(icon) && icon.getBBox().width > 0 && icon.getBBox().height > 0) &&
+      new Set(icons.map(icon => icon.innerHTML)).size === 10;
+  })()`), 'expected ten visible habit labels with distinct inline icons');
   t.check(await t.ev("['top-badge-prayers', 'dock-badge-prayers'].every(id => document.getElementById(id).hidden)"), 'prayer time badge on Score');
   await t.click('#sc-guide-toggle');
   t.check(await t.ev("document.querySelector('.sc-guide p').getClientRects().length > 0"), 'guide did not open');
@@ -1583,6 +1621,175 @@ flow('score-check-in', 'Score hides prayer times, explains choices and follows t
   await t.tab('planning');
   if (vp === 'desktop') t.check(await prayerVisible(), 'Planning lost its countdown');
 }, { vps: ['desktop', 'phone', 'narrow', 'zoom'] });
+
+// Beirut Dohor is 11:36 in the Dec 19 reference. Exercise the live 20-minute badge window.
+flow('score-imminent', 'Imminent prayer badges disappear only on Score and return on Planning', 'populated', async (t, fx, vp) => {
+  const badge = vp === 'desktop' ? '#top-badge-prayers' : '#dock-badge-prayers';
+  const imminent = () => t.ev(`__t.shown(document.querySelector(${J(badge)})) && __t.txt(document.querySelector(${J(badge)})).includes('11:36')`);
+  t.check(await imminent(), 'Planning must first show 11:36 on ' + badge);
+  await t.tab('score');
+  t.check(!await t.has('#btn-prayer-hud, #dock-badge-prayers, #top-badge-prayers'), 'imminent prayer time visible on Score');
+  t.check(await t.ev("['top-badge-prayers','dock-badge-prayers'].every(id => document.getElementById(id).hidden)"), 'both Score badges must be hidden');
+  await t.tab('planning');
+  t.check(await imminent(), '11:36 was not restored on ' + badge);
+  if (vp === 'desktop') t.check(await t.has('#btn-prayer-hud.imminent'), 'Planning lost the imminent countdown');
+}, { page: { now: NOW + 86 * 60000 } });
+
+// Observe the actual writes as well as the resulting ledger. A transient write
+// followed by a rollback must also fail. Each flow owns a fresh browser context.
+async function watchScoreStorage(t) {
+  await t.ev(`(() => {
+    const original = localStorage.getItem('theo_command_state_v1');
+    const writes = [];
+    for (const op of ['setItem', 'removeItem', 'clear']) {
+      const run = Storage.prototype[op];
+      Storage.prototype[op] = function (...args) {
+        if (this === localStorage && (op === 'clear' || /theo_command_state_v1|score|close_draft/.test(args[0]))) writes.push(op + ' ' + args[0]);
+        return run.apply(this, args);
+      };
+    }
+    window.__scoreWrites = () => ({ writes, unchanged: localStorage.getItem('theo_command_state_v1') === original });
+  })()`);
+  return async () => {
+    const { writes, unchanged } = await t.ev('__scoreWrites()');
+    t.check(unchanged && !writes.length, 'browsing changed the ledger or wrote to storage: ' + J(writes));
+  };
+}
+
+const selectedScore = '.sc-week .sc-day[aria-pressed="true"]';
+const scoreDate = async (t) => (await t.attrs(selectedScore, ['data-score-date']))[0];
+async function checkScoreFocus(t, date) {
+  const info = await t.ev(`(() => {
+    const cells = __t.all('${selectedScore}');
+    const b = cells[0], r = b?.getBoundingClientRect(), s = b?.closest('.sc-week').getBoundingClientRect();
+    return { dates: cells.map(el => el.dataset.scoreDate), focused: document.activeElement === b,
+      visible: !!b && r.left >= s.left - 1 && r.right <= s.right + 1 && s.left >= -1 && s.right <= innerWidth + 1 };
+  })()`);
+  t.check(info.visible && info.focused && J(info.dates) === J([date]), `expected focus on visible ${date}, got ${J(info)}`);
+}
+
+flow('score-history', 'The day strip extends past its first seven days, including gaps, and stops at today', 'populated', async (t) => {
+  await t.tab('score');
+  const strip = '.sc-week .sc-day[data-score-date]';
+  const prev = 'button[data-score-step="-1"]';
+  const next = 'button[data-score-step="1"]';
+  const dates = () => t.attrs(strip, ['data-score-date']);
+  const selected = () => t.attrs(strip + ':is([aria-pressed="true"],[aria-selected="true"],.is-on)', ['data-score-date']);
+  const disabled = () => t.has(next + ':is(:disabled,[aria-disabled="true"])');
+  const checkStorage = await watchScoreStorage(t);
+  t.check(await disabled(), 'next day must be present and disabled at today');
+  t.check(!(await dates()).some((iso) => iso > TODAY), 'strip offers a future day');
+  await t.click(`[data-score-date="${day(-6)}"]`);
+  const span = await dates();
+  if (!t.check(await t.has(prev), `cannot step back to ${day(-7)} from ${await selected()}: no previous button, strip has ${span.length} dates (${span[0]} to ${span.at(-1)})`)) return;
+  await t.click(prev);
+  const older = day(-7);
+  await t.until(async () => J(await selected()) === J([older]));
+  t.check(J(await selected()) === J([older]), `stepping past the original week selected ${await selected()}, expected ${older}`);
+  await checkScoreFocus(t, older);
+  const cell = `${strip}[data-score-date="${older}"]`;
+  const text = await t.text(cell) || '';
+  t.check(/\bSat/i.test(text) && /\b12\b/.test(text) && !/\d\s*%/.test(text), `unrecorded Saturday Dec 12 reads "${text}"`);
+  t.check(await t.has(next) && !(await disabled()), 'next day unavailable in history');
+  await t.click(next);
+  t.check(J(await selected()) === J([day(-6)]), 'next must move exactly one calendar day across a gap');
+  await t.click('#btn-score-today');
+  t.check(J(await selected()) === J([TODAY]) && await disabled(), 'Today must return to the end of the strip');
+  await checkStorage();
+}, { vps: ['narrow', 'laptop'] });
+
+async function touchScore(t, x, y, dx = 0, dy = 0) {
+  const touch = (type, n) => t.S('Input.dispatchTouchEvent', {
+    type, touchPoints: type === 'touchEnd' ? [] : [{ x: x + dx * n / 6, y: y + dy * n / 6 }]
+  });
+  await touch('touchStart', 0);
+  if (dx || dy) {
+    for (let i = 1; i <= 6; i++) {
+      await touch('touchMove', i);
+      await sleep(35);
+    }
+    await sleep(100);
+  }
+  await touch('touchEnd');
+}
+
+flow('score-keys', 'Keyboard navigation keeps focus, stops at today and survives leaving Score and coming back', 'populated', async (t) => {
+  await t.tab('score');
+  const checkStorage = await watchScoreStorage(t);
+  await t.ev(`document.querySelector('${selectedScore}').focus({preventScroll:true})`);
+  for (const [key, offset] of [['ArrowRight', 0], ['ArrowLeft', -1], ['PageUp', -8], ['ArrowRight', -7], ['PageDown', 0]]) {
+    await t.key(key);
+    await checkScoreFocus(t, day(offset));
+  }
+  // A burst across the original buffer must neither lose steps nor grow the DOM indefinitely.
+  for (let i = 0; i < 5; i++) {
+    for (const type of ['keyDown', 'keyUp']) await t.S('Input.dispatchKeyEvent', { type, key: 'PageUp', code: 'PageUp', windowsVirtualKeyCode: VK.PageUp });
+  }
+  await sleep(350);
+  await checkScoreFocus(t, day(-35));
+  const buffered = await t.count('.sc-week .sc-day');
+  await t.key('PageUp');
+  await checkScoreFocus(t, day(-42));
+  t.check(await t.count('.sc-week .sc-day') <= buffered, 'strip keeps growing as older history loads');
+  await t.tab('tasks');
+  await t.tab('score');
+  t.check(await scoreDate(t) === day(-42), 'switching tabs changed the day being inspected');
+  await t.ev(`document.querySelector('${selectedScore}').focus({preventScroll:true})`);
+  await t.key('End');
+  await checkScoreFocus(t, TODAY);
+  await checkStorage();
+}, { vps: ['laptop'] });
+
+flow('score-gesture', 'A tap keeps its position, horizontal gestures settle once without stale edits, and vertical scroll stays free', 'populated', async (t, fx, vp) => {
+  const phone = vp === 'narrow';
+  if (phone) await t.S('Emulation.setTouchEmulationEnabled', { enabled: true, maxTouchPoints: 1 });
+  else await t.S('Emulation.setEmulatedMedia', { features: [{ name: 'prefers-reduced-motion', value: 'reduce' }] });
+  await t.tab('score');
+  const checkStorage = await watchScoreStorage(t);
+  const stageY = () => t.ev("document.getElementById('cmd-stage').scrollTop");
+  const startY = await stageY();
+  const prev = `.sc-day[data-score-date="${day(-1)}"]`;
+  const r = await t.rect(prev);
+  const x = r.x + r.w / 2, y = r.y + r.h / 2;
+  if (phone) await touchScore(t, x, y);
+  else for (const type of ['mousePressed', 'mouseReleased']) await t.S('Input.dispatchMouseEvent', { type, x, y, button: 'left', clickCount: 1 });
+  await t.until(async () => await scoreDate(t) === day(-1));
+  await checkScoreFocus(t, day(-1));
+  t.check(Math.abs((await t.rect(prev)).x - r.x) <= 2, 'tapped date jumped horizontally');
+  const box = await t.rect('.sc-week');
+  const left = box.x + box.w * 0.24, mid = box.y + box.h / 2;
+  const distance = Math.round(box.w * 0.48);
+  // Hit the habit while the old day is still displayed. Track the calendar cell
+  // under the selected slot before the strip is redrawn for the settled day.
+  await t.ev(`(() => {
+    const strip = document.querySelector('.sc-week');
+    const b = strip.querySelector('[aria-pressed="true"]').getBoundingClientRect();
+    window.__scoreGesture = { attempted: false };
+    strip.addEventListener('scroll', () => {
+      const cell = document.elementFromPoint(b.left + b.width / 2, b.top + b.height / 2)?.closest('[data-score-date]');
+      if (cell) __scoreGesture.target = cell.dataset.scoreDate;
+      if (!__scoreGesture.attempted) {
+        __scoreGesture.attempted = true;
+        document.querySelector('[data-set-habit="do:skills:full"]').click();
+      }
+    });
+  })()`);
+  if (phone) await touchScore(t, left, mid, distance);
+  else await t.S('Input.dispatchMouseEvent', { type: 'mouseWheel', x: left, y: mid, deltaX: -distance, deltaY: 0 });
+  await t.until(async () => (await scoreDate(t)) < day(-1) && !await t.has('.sc-week[aria-busy="true"]'), 4000);
+  const settled = await scoreDate(t);
+  const gesture = await t.ev('__scoreGesture');
+  t.check(gesture.attempted && settled < day(-1) && settled === gesture.target, `gesture landed on ${settled}, expected earlier date under pointer: ${J(gesture)}`);
+  await sleep(400);
+  await checkScoreFocus(t, settled);
+  t.check(Math.abs(await stageY() - startY) <= 2, 'horizontal navigation moved the page vertically');
+  if (phone) {
+    await touchScore(t, left, mid, 0, -100);
+    t.check(await t.until(async () => await stageY() > startY + 10), 'a vertical swipe over history did not scroll the page');
+    t.check(await scoreDate(t) === settled, 'vertical scrolling changed the selected date');
+  }
+  await checkStorage();
+}, { vps: ['narrow', 'laptop'] });
 
 flow('prayer-sun-zone', 'The sun on the Prayers curve follows the chosen city, not this device', 'populated', async (t) => {
   await t.tab('prayers');
@@ -3131,7 +3338,7 @@ async function main() {
       }
     }
   } finally {
-    await browser.close();
+    await browser.close().catch((err) => defects.push({ where: 'isolated browser cleanup', problem: err.message }));
   }
 
   const src = staticInventory();
@@ -3176,7 +3383,7 @@ async function main() {
   if (runs.length) console.log(`Layout targets missed: ${findings.length} (${Object.entries(byView).map(([k, n]) => `${k} ${n}`).join(', ') || 'none'})${Object.entries(byRule).map(([k, n]) => `\n  ${n} x ${k}`).join('')}`);
   if (flows.length) console.log(`Flows: ${count('PASS')} pass, ${count('FAIL')} fail, ${count('PENDING')} pending`);
   console.log(`App:         ${APP_ROOT} (build ${swVer}, ${commit})\nScreenshots: ${fs.readdirSync(shotsDir).length} in ${shotsDir}\nInventory:   ${file}`);
-  if (defects.length) throw new Error(`results saved, but the app has ${defects.length} defect(s):\n${defects.map((d) => `  ${d.where}: ${d.problem}`).join('\n')}`);
+  if (defects.length) throw new Error(`results saved, but the run has ${defects.length} defect(s):\n${defects.map((d) => `  ${d.where}: ${d.problem}`).join('\n')}`);
   if (STRICT && (gated.length || count('FAIL') || count('PENDING'))) throw new Error(`--strict: ${gated.length} layout target(s) missed${STRICT_VIEWS.length ? ` in ${STRICT_VIEWS.join(', ')}` : ''}, ${count('FAIL')} flow(s) failed, ${count('PENDING')} pending`);
   console.log(`verify_planner_layout: ${SMOKE ? 'SMOKE FIXTURE PASSED' : `DONE (${runs.length} views, ${flows.length} flow runs${STRICT ? ', strict' : ''})`}`);
 }

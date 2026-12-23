@@ -46,11 +46,13 @@ Use Move with keyboard or touch, or drag in Week on desktop. Check suggested slo
 
 Run `node scripts/verify_planner_focus.cjs` and `node scripts/verify_planner_focus_ui.cjs` alongside the fit and release checks.
 
-## Delegation, reminders and evening close
+## Delegation, reminders and daily review
 
 Open Delegation and choose Follow-ups to review a staff report. Check a transfer from Today or Tasks. Check the recipient and edit a follow-up before sharing. Only "I sent it" records contact. A staff report still needs a decision. Reopen changed evidence before verifying.
 
-Prayer reminder preferences are separate from delivery on this device. Check setup in Prayers. The next prayer stays off the Score screen. Choose a day to view or edit its habits. The ring starts at 50% and reflects changes immediately. Open How to score for the point values. Close the day without moving unfinished work or pin up to three priorities for tomorrow. Resume an interrupted close before starting a new one.
+Prayer reminder preferences are separate from delivery on this device. Check setup in Prayers. The next prayer stays off the Score screen. Swipe or scroll the Score history strip, tap a date, or use the arrow keys to choose a day. Today returns to the current date. The average covers that date and the six preceding calendar days. Only saved or closed days count, including 0% and saved 50% scores. Browsing leaves untouched days empty. Habit changes save immediately on the selected date. Open How to score for point values.
+
+Review today opens Daily review. Continue review shows the date and saved choices for an interrupted review, including yesterday’s. Review again reopens a closed day. Only Close the day applies the selected plan moves and priorities.
 
 The strict layout and daily checks cover the people, evidence, prayer and overnight paths with synthetic data.
 

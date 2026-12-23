@@ -4234,8 +4234,8 @@
             const isEveningClose = Boolean(payload.openEveningClose);
             reg.showNotification(payload.title || 'Planner', {
               body: payload.body || '',
-              icon: './icon-192.png?v=46.0.7',
-              badge: './icon-192.png?v=46.0.7',
+              icon: './icon-192.png?v=46.1.0',
+              badge: './icon-192.png?v=46.1.0',
               tag: payload.tag || 'theo-cmd-notif',
               renotify: false,
               requireInteraction: Boolean(payload.requireInteraction),
@@ -4480,8 +4480,8 @@
           const sc = computeDayScore(iso);
           routineAlerts.push({
             notif: {
-              title: `${eveningMode === 'maghrib' ? '🌙' : '🛡️'} Evening Close & 100% Score (${sc.total}%)`,
-              body: "Tap for 60s Evening Close: log today's Score & lock Tomorrow's Top 3.",
+              title: `${eveningMode === 'maghrib' ? '🌙' : '🛡️'} Daily review (${sc.total}%)`,
+              body: "Review your score, unfinished plans and tomorrow's priorities.",
               tag: `cmd-evening-${iso}`,
               tab: 'score',
               openEveningClose: true,
@@ -7672,7 +7672,7 @@
       el.hidden = !closeDue;
       el.textContent = '';
       el.classList.add('is-dot');
-      el.setAttribute('aria-label', closeDue ? 'Evening close is open' : '');
+      el.setAttribute('aria-label', closeDue ? 'Daily review is open' : '');
     }
   }
 
@@ -8312,16 +8312,16 @@
     'bell-off': '<path d="M8.2 4.9A5.5 5.5 0 0 1 17.5 9v3.2l1.2 2M6.5 9v3.2L4.8 15a.7.7 0 0 0 .6 1.1H16"/><path d="M10 19a2 2 0 0 0 4 0M3.5 3.5l17 17"/>',
     pin: '<path d="M12 21s6.5-5.6 6.5-11a6.5 6.5 0 0 0-13 0c0 5.4 6.5 11 6.5 11z"/><circle cx="12" cy="10" r="2.4"/>',
     device: '<rect x="7" y="3" width="10" height="18" rx="2.5"/><path d="M11 17.5h2"/>',
-    'h-wake': '<path d="M3 18.5h18M6.5 18.5a5.5 5.5 0 0 1 11 0M12 9V4M9.5 6.3L12 3.8l2.5 2.5M4.2 11.6l1.5 1.1M19.8 11.6l-1.5 1.1"/>',
-    'h-work': '<rect x="3.5" y="8" width="17" height="11.5" rx="2"/><path d="M9 8V6a1.5 1.5 0 0 1 1.5-1.5h3A1.5 1.5 0 0 1 15 6v2M3.5 13h17"/>',
-    'h-skills': '<path d="M12 7C10 5.5 7.2 5 3.5 5v13c3.7 0 6.5.5 8.5 2 2-1.5 4.8-2 8.5-2V5c-3.7 0-6.5.5-8.5 2zM12 7v13"/>',
-    'h-fitness': '<path d="M7 7.5v9M4 10v4M17 7.5v9M20 10v4M7 12h10"/>',
-    'h-socializing': '<path d="M4 5.5h11v7.5H8.5L5.5 15.5V13H4zM17.5 9H20v7.5h-1.5V19l-3-2.5H11"/>',
-    'h-videogames': '<path d="M7.5 8h9a4.5 4.5 0 0 1 4.4 5.4l-.5 2.6a2.2 2.2 0 0 1-3.9.9L15.2 15H8.8l-1.3 1.9a2.2 2.2 0 0 1-3.9-.9l-.5-2.6A4.5 4.5 0 0 1 7.5 8zM8.5 10.3v2.8M7.1 11.7h2.8M15 11h.01M17 12.6h.01"/>',
-    'h-series': '<rect x="3.5" y="7.5" width="17" height="11.5" rx="2"/><path d="M8.5 3.5l3.5 4 3.5-4"/>',
-    'h-music': '<path d="M4.5 15.5V13a7.5 7.5 0 0 1 15 0v2.5"/><rect x="3.5" y="14" width="4" height="6" rx="1.6"/><rect x="16.5" y="14" width="4" height="6" rx="1.6"/>',
-    'h-socialmedia': '<rect x="7" y="3" width="10" height="18" rx="2.5"/><path d="M11 17.5h2"/>',
-    'h-adult18': '<path d="M4 4l16 16M10.3 6.2A9.6 9.6 0 0 1 12 6c4 0 7.3 2.7 9 6a13.4 13.4 0 0 1-2.4 3.2M6.6 7.8A13.3 13.3 0 0 0 3 12c1.7 3.3 5 6 9 6 1.4 0 2.7-.3 3.8-.9M10 10.1a2.7 2.7 0 0 0 3.8 3.8"/>'
+    'h-wake': '<g fill="currentColor" fill-rule="evenodd" stroke="none"><path d="M5 16a7 7 0 0 1 14 0zM2 18h20v2H2z"/><path d="M11 2h2v5h-2zM3 6l1.5-1.5L8 8 6.5 9.5zM16 8l3.5-3.5L21 6l-3.5 3.5zM1 12h3v2H1zM20 12h3v2h-3z"/></g>',
+    'h-work': '<g fill="currentColor" fill-rule="evenodd" stroke="none"><path d="M2 13l8 2v2h4v-2l8-2v6q0 2-2 2H4q-2 0-2-2z"/><path d="M2 11V8q0-2 2-2h4V3h8v3h4q2 0 2 2v3l-10 2.5zM10 6h4V5h-4z"/></g>',
+    'h-skills': '<g fill="currentColor" fill-rule="evenodd" stroke="none"><path d="M2 4Q8 4 11 7v14Q8 18 2 18z"/><path d="M13 7q3-3 9-3v14q-6 0-9 3z"/></g>',
+    'h-fitness': '<g fill="currentColor" fill-rule="evenodd" stroke="none"><path d="M4 5h4v14H4zM16 5h4v14h-4zM9 10h6v4H9z"/><path d="M1 8h2v8H1zM21 8h2v8h-2z"/></g>',
+    'h-socializing': '<g fill="currentColor" fill-rule="evenodd" stroke="none"><path d="M1 20a7 7 0 0 1 14 0zM4 7a4 4 0 1 0 8 0 4 4 0 1 0-8 0"/><path d="M14 14q8-3 9 6h-6q0-3-3-6M14 8a3.5 3.5 0 1 0 7 0 3.5 3.5 0 1 0-7 0"/></g>',
+    'h-videogames': '<g fill="currentColor" fill-rule="evenodd" stroke="none"><path d="M7 6h10q4 0 5 6l1 5q0 6-7-1H8q-7 7-7 1l1-5q1-6 5-6M6 8v2H4v2h2v2h2v-2h2v-2H8V8zM14 11h2.4v2.4H14zM17 8h2.4v2.4H17z"/></g>',
+    'h-series': '<g fill="currentColor" fill-rule="evenodd" stroke="none"><path d="M2 4h20v14H2zM10 7v8l6-4z"/><path d="M6 20h12v2H6z"/></g>',
+    'h-music': '<g fill="currentColor" fill-rule="evenodd" stroke="none"><path d="M7 7h2v10a4 3.5 0 1 1-2-3zM18 5h2v10a4 3.5 0 1 1-2-3z"/><path d="M7 5l13-3v5L7 10z"/></g>',
+    'h-socialmedia': '<g fill="currentColor" fill-rule="evenodd" stroke="none"><path d="M2 3h16v12H9l-5 4v-4H2zM5 8v2h2V8zM9 8v2h2V8zM13 8v2h2V8z"/><path d="M20 9h2v10h-2v3l-4-3h-6v-2h10z"/></g>',
+    'h-adult18': '<g fill="currentColor" fill-rule="evenodd" stroke="none"><path d="M12 1a11 11 0 1 0 0 22 11 11 0 1 0 0-22M4 9l4-2v10H6v-7l-2 1zM10 7h6v10h-6zM12 9v2h2V9zM12 13v2h2v-2zM17 11h1.5V9H20v2h1.5v1.5H20v2h-1.5v-2H17z"/></g>'
   };
 
   function plIcon(name, cls = '') {
@@ -8903,7 +8903,7 @@
           }
           ${
             s === 'evening' && isToday
-              ? `<div class="pl-close-row">${ecCloseButtonHtml('pl-btn secondary', 'Evening close', `from ${plEveningCloseTime(iso)}`)}</div>`
+              ? `<div class="pl-close-row">${ecCloseButtonHtml('pl-btn secondary', `from ${plEveningCloseTime(iso)}`)}</div>`
               : ''
           }
         </section>
@@ -9328,7 +9328,7 @@
           <button type="button" class="pl-fit-pill" data-act="fit-time" data-min="15">15 min</button>
           <button type="button" class="pl-fit-pill is-rec" data-act="fit-time" data-min="30">30 min</button>
           <button type="button" class="pl-fit-pill" data-act="fit-choose" aria-expanded="${Boolean(state.plFitCustom)}">Choose</button>
-          <button type="button" class="pl-btn ghost sm" data-open-evening-close="1">I'm done</button>
+          <button type="button" class="pl-btn ghost sm" data-open-evening-close="1">${esc(ecAction().label)} ${esc(ecAction().hint || '')}</button>
         </div>
         ${custom}
       </div>
@@ -10972,7 +10972,7 @@
       plMenuItem({ icon: 'clock', label: 'Plan a constrained window', hint: 'Assistant', attrs: { 'data-act': 'ai-assist' } }),
       '<div class="pl-menu-sep" role="separator"></div>',
       plMenuItem({ icon: 'calendar', label: 'All dates', hint: String(model.total), attrs: { 'data-plan-date': 'all' } }),
-      plMenuItem({ icon: 'moon', label: 'Evening close', attrs: { 'data-open-evening-close': '1' } }),
+      plMenuItem({ icon: 'check', ...ecAction(), attrs: { 'data-open-evening-close': '1' } }),
       plMenuItem({ icon: 'clock', label: 'Planning hours and buffers', attrs: { 'data-act': 'fit-prefs' } }),
       plMenuItem({ icon: 'people', label: 'Delegate a task', attrs: { id: 'btn-goto-delegation-studio' } }),
       plMenuItem({ icon: 'form', label: 'Full plan form', attrs: { 'data-open-new-plan': '1' } }),
@@ -13515,7 +13515,7 @@
     },
     promises: {
       name: 'Unresolved promises at close',
-      example: 'At Evening close, lists shared assignments still waiting, including reports that need your review.'
+      example: 'At daily review, lists shared assignments still waiting, including reports that need your review.'
     },
     park: {
       name: 'Park a series after two deferrals',
@@ -14998,13 +14998,114 @@
   /* ============================================================================
      TAB 4: SCORE (DAILY 100-POINT PERSONAL DISCIPLINE LEDGER)
      ============================================================================ */
-  function renderScoreView() {
+  function scRange(first, last) {
+    const a = plIsoDateObj(first);
+    const b = plIsoDateObj(last);
+    const crossYear = a.getFullYear() !== b.getFullYear();
+    const start = PL_MON[a.getMonth()] + ' ' + a.getDate() + (crossYear ? ', ' + a.getFullYear() : '');
+    const end = (a.getMonth() !== b.getMonth() ? PL_MON[b.getMonth()] + ' ' : '') + b.getDate();
+    return start + '–' + end + (crossYear || b.getFullYear() !== plIsoDateObj(todayIso()).getFullYear() ? ', ' + b.getFullYear() : '');
+  }
+
+  function scSelect(iso) {
+    if (iso > todayIso() || iso < '1000-01-07') return;
+    state.scoreDate = iso;
+    state.scoreTodaySeen = todayIso();
+    renderScoreView(true);
+  }
+
+  let scUnbindStrip;
+
+  // Anchor navigation to a visible slot. Rebuild the bounded buffer only after a gesture settles.
+  function scBindStrip(root, anchor, focus) {
+    const strip = root.querySelector('.sc-week');
+    const selected = strip.querySelector('.is-on');
+    const offset = () => selected.getBoundingClientRect().left - strip.getBoundingClientRect().left;
+    let origin, slot, timer, touch;
+    function align(x) {
+      const max = strip.clientWidth - selected.offsetWidth;
+      strip.scrollLeft += offset() - Math.max(0, Math.min(x ?? max, max));
+      origin = strip.scrollLeft;
+      slot = offset();
+    }
+    align(anchor);
+    if (focus) selected.focus({ preventScroll: true });
+    function settle() {
+      if (!strip.isConnected || touch || !strip.clientWidth || state.activeTab !== 'score') return;
+      const step = strip.children[1].getBoundingClientRect().left - strip.children[0].getBoundingClientRect().left;
+      const delta = Math.round((strip.scrollLeft - origin) / step);
+      strip.removeAttribute('aria-busy');
+      if (!delta) return;
+      const target = shiftIsoDate(selected.dataset.scoreDate, delta);
+      scSelect(target > todayIso() ? todayIso() : target);
+    }
+    function schedule() {
+      if (Math.abs(strip.scrollLeft - origin) < 1 && !strip.hasAttribute('aria-busy')) return;
+      strip.setAttribute('aria-busy', 'true');
+      clearTimeout(timer);
+      timer = setTimeout(settle, 150);
+    }
+    strip.addEventListener('scroll', schedule, { passive: true });
+    strip.addEventListener('touchstart', (e) => {
+      touch = e.touches.length === 1 ? e.touches[0] : null;
+    }, { passive: true });
+    function finishTouch(e) {
+      const start = touch;
+      touch = null;
+      const end = e.changedTouches[0];
+      // If a tap selected an earlier date with today already visible, the strip
+      // has no room left to scroll forward. A left swipe can still advance.
+      if (start && end && e.type === 'touchend' && selected.nextElementSibling &&
+          origin >= strip.scrollWidth - strip.clientWidth - 1 && !strip.hasAttribute('aria-busy') &&
+          start.clientX - end.clientX > Math.max(32, Math.abs(start.clientY - end.clientY) * 1.5)) {
+        scSelect(selected.nextElementSibling.dataset.scoreDate);
+        return;
+      }
+      schedule();
+    }
+    strip.addEventListener('touchend', finishTouch, { passive: true });
+    strip.addEventListener('touchcancel', finishTouch, { passive: true });
+    // A tap released during a fling must not toggle a habit on the previous date.
+    const guard = (e) => {
+      if ((strip.hasAttribute('aria-busy') || Math.abs(strip.scrollLeft - origin) >= 1) && e.target.closest('[data-set-habit], .sc-more, .sc-close-btn')) {
+        e.stopImmediatePropagation();
+        e.preventDefault();
+      }
+    };
+    root.addEventListener('click', guard, true);
+    strip.addEventListener('click', (e) => {
+      if (strip.hasAttribute('aria-busy')) {
+        e.stopImmediatePropagation();
+        e.preventDefault();
+      }
+    }, true);
+    strip.onkeydown = (e) => {
+      if (e.altKey || e.metaKey || e.ctrlKey) return;
+      const delta = { ArrowLeft: -1, ArrowRight: 1, PageUp: -7, PageDown: 7 }[e.key];
+      if (!delta && e.key !== 'End' && e.key !== 'Home') return;
+      e.preventDefault();
+      const target = delta ? shiftIsoDate(state.scoreDate, delta) : e.key === 'End' ? todayIso() : strip.firstElementChild.dataset.scoreDate;
+      scSelect(target > todayIso() ? todayIso() : target);
+    };
+    const resize = new ResizeObserver(() => {
+      if (!strip.isConnected) return resize.disconnect();
+      if (!strip.hasAttribute('aria-busy')) align(slot);
+    });
+    resize.observe(strip);
+    return () => {
+      root.removeEventListener('click', guard, true);
+      resize.disconnect();
+      clearTimeout(timer);
+    };
+  }
+
+  function renderScoreView(navigate = false) {
     const root = document.getElementById('view-score');
     if (!root) return;
     const focusKey = w4FocusKey(root);
 
     const today = todayIso();
-    if (!/^\d{4}-\d{2}-\d{2}$/.test(String(state.scoreDate || ''))) state.scoreDate = today;
+    if (state.scoreDate > today || !/^\d{4}-\d{2}-\d{2}$/.test(String(state.scoreDate || ''))) state.scoreDate = today;
     // After midnight the screen follows the new day, unless another day was chosen on purpose.
     if (state.scoreTodaySeen && state.scoreTodaySeen !== today && state.scoreDate === state.scoreTodaySeen) state.scoreDate = today;
     state.scoreTodaySeen = today;
@@ -15016,19 +15117,24 @@
     const tone = scTone(sc.total);
     const guideOpen = root.querySelector('.sc-guide')?.open;
 
-    // Last 7 days, oldest first.
+    const previous = root.querySelector('.sc-week');
+    const cell = previous?.querySelector('[data-score-date="' + iso + '"]');
+    const anchor = cell && cell.getBoundingClientRect().left - previous.getBoundingClientRect().left;
+    scUnbindStrip?.();
+    const first = shiftIsoDate(iso, -6);
     const days = [];
-    for (let i = 6; i >= 0; i--) {
-      const d = shiftIsoDate(today, -i);
+    for (let i = -28; i <= 14; i++) {
+      const d = shiftIsoDate(iso, i);
+      if (d > today) break;
       days.push({ iso: d, total: computeDayScore(d).total, recorded: scDayRecorded(d) });
     }
-    const recDays = days.filter((d) => d.recorded);
+    const recDays = days.filter(d => d.iso >= first && d.iso <= iso && d.recorded);
     const avg = recDays.length ? Math.round(recDays.reduce((s, d) => s + d.total, 0) / recDays.length) : null;
 
     const prevIso = shiftIsoDate(iso, -1);
     const vsPrev = scDayRecorded(prevIso) ? sc.total - computeDayScore(prevIso).total : null;
     const prevWord = prevIso === shiftIsoDate(today, -1) ? 'yesterday' : plShortDate(prevIso);
-    const dayTitle = isToday ? `Today, ${plShortDate(iso)}` : plShortDate(iso);
+    const dayTitle = isToday ? `Today, ${plShortDate(iso)}` : plShortDate(iso) + (iso.slice(0, 4) === today.slice(0, 4) ? '' : ' ' + iso.slice(0, 4));
     const closedTxt = rec.closedAt
       ? `Closed at ${plClock(rec.closedAt)}`
       : isToday
@@ -15043,7 +15149,6 @@
           <p class="tk-sub">${esc(dayTitle)} · ${esc(closedTxt)}</p>
         </div>
         <div class="sc-head-acts">
-          ${isToday ? '' : '<button type="button" class="pl-btn secondary sm" id="btn-score-today">Back to today</button>'}
           <button type="button" class="pl-row-more sc-more" data-act="sc-menu" aria-haspopup="menu" aria-expanded="false" aria-label="More score actions">${plIcon('more')}</button>
         </div>
       </div>
@@ -15069,37 +15174,37 @@
           </div>
           ${
             isToday
-              ? ecCloseButtonHtml(`pl-btn ${rec.closedAt ? 'secondary' : 'primary'} sc-close-btn`, rec.closedAt ? 'Review close' : 'Evening close')
+              ? ecCloseButtonHtml(`pl-btn ${rec.closedAt ? 'secondary' : 'primary'} sc-close-btn`)
               : ''
           }
         </div>
         <div class="sc-weekbox">
-          <div class="pl-sec-head">
-            <h2 id="sc-week-h">Choose a day</h2>
-            <span class="pl-sec-meta tabular">${avg === null ? 'No entries yet' : `${avg}% avg \u00b7 ${recDays.length} of 7 days`}</span>
+          <div class="sc-tools">
+            <h2 id="sc-week-h">Score history</h2>
+            <button type="button" data-score-step="-1" aria-label="Previous day">${plIcon('left')}</button>
+            <button type="button" id="btn-score-today"${isToday ? ' disabled' : ''}>Today</button>
+            <button type="button" data-score-step="1" aria-label="Next day"${isToday ? ' disabled' : ''}>${plIcon('right')}</button>
           </div>
+          <p class="pl-sec-meta tabular" role="status">${scRange(first, iso)} · ${avg === null ? 'No scores recorded' : `${avg}% average · ${recDays.length} recorded day${recDays.length === 1 ? '' : 's'}`}</p>
           <div class="sc-week" role="group" aria-label="Choose a day to view or edit">
-            ${days
-              .map((d) => {
-                const on = d.iso === iso;
-                const name = d.iso === today ? 'Today' : PL_DOW[plIsoDateObj(d.iso).getDay()];
-                const full = d.iso === today ? 'Today' : plShortDate(d.iso);
-                return `
-                  <button type="button" class="sc-day tone-${scTone(d.total)}${on ? ' is-on' : ''}${d.recorded ? '' : ' is-empty'}" data-score-date="${d.iso}" aria-pressed="${on}" aria-label="${esc(full)}: ${d.recorded ? `${d.total}%` : 'no entry'}">
-                    <span class="sc-day-val tabular">${d.recorded ? `${d.total}<small>%</small>` : '\u2013'}</span>
-                    <span class="sc-day-bar"><i style="height:${d.recorded ? Math.max(3, d.total) : 0}%"></i></span>
-                    <span class="sc-day-name">${esc(name)}</span>
-                  </button>
-                `;
-              })
-              .join('')}
+            ${days.map((d) => {
+              const on = d.iso === iso;
+              const date = plIsoDateObj(d.iso);
+              return `
+                <button type="button" class="sc-day tone-${scTone(d.total)}${on ? ' is-on' : ''}${d.recorded ? '' : ' is-empty'}" data-score-date="${d.iso}" tabindex="${on ? 0 : -1}" aria-pressed="${on}" aria-label="${esc(plShortDate(d.iso))} ${date.getFullYear()}${d.iso === today ? ', today' : ''}, ${d.recorded ? `${d.total}%` : 'no entry'}">
+                  <span class="sc-day-val tabular">${d.recorded ? `${d.total}<small>%</small>` : '–'}</span>
+                  <span class="sc-day-bar"><i style="height:${d.recorded ? Math.max(3, d.total) : 0}%"></i></span>
+                  <span class="sc-day-name">${PL_DOW[date.getDay()]} ${date.getDate()}</span>
+                </button>`;
+            }).join('')}
           </div>
         </div>
       </section>
 
       ${scHabitListsHtml(rec, 'data-set-habit', 'sc', sc, true)}
     `;
-    w4Refocus(root, focusKey);
+    scUnbindStrip = scBindStrip(root, anchor, navigate);
+    if (!navigate) w4Refocus(root, focusKey);
   }
 
   function scMenuHtml() {
@@ -15107,7 +15212,7 @@
     const iso = state.scoreDate || today;
     const parts = [];
     if (iso === today) {
-      parts.push(plMenuItem({ icon: 'moon', label: 'Evening close', attrs: { 'data-open-evening-close': '1' } }));
+      parts.push(plMenuItem({ icon: 'check', ...ecAction(), attrs: { 'data-open-evening-close': '1' } }));
     } else {
       parts.push(plMenuItem({ icon: 'calendar', label: 'Back to today', attrs: { 'data-act': 'sc-today' } }));
     }
@@ -16068,6 +16173,7 @@
   }
 
   function closeActiveSheet(opts = {}) {
+    const leavingReview = state.openSheetKind === 'evening_close' && state.ecDraft != null;
     const backdrop = document.getElementById('sheet-backdrop');
     const wasOpen = Boolean(backdrop && !backdrop.hidden);
     if (wasOpen) {
@@ -16099,7 +16205,8 @@
     state.newPlanForm = null;
     document.getElementById('sheet-dialog')?.classList.remove('is-composer-sheet');
     if (backdrop) backdrop.hidden = true;
-    if (pendingBackgroundRender && !isFormControlFocused()) {
+    // The saved choices change the entry button even when no habit was edited.
+    if (leavingReview || (pendingBackgroundRender && !isFormControlFocused())) {
       pendingBackgroundRender = false;
       renderAll();
     }
@@ -17281,10 +17388,7 @@
     try {
       const raw = JSON.parse(localStorage.getItem(EC_DRAFT_KEY) || 'null');
       if (!raw || raw.v !== 1 || raw.owner !== plFitOwnerTag() || !raw.choices || typeof raw.choices !== 'object') return null;
-      if (raw.day !== day) {
-        if (String(raw.day || '') < day) localStorage.removeItem(EC_DRAFT_KEY); // an older evening is never resumed
-        return null;
-      }
+      if (raw.day !== day) return null;
       const choices = {};
       for (const [id, c] of Object.entries(raw.choices)) if (['tomorrow', 'week', 'unpin'].includes(c)) choices[id] = c;
       return { choices, seen: { ...(raw.seen || {}) } };
@@ -17292,22 +17396,33 @@
       return null;
     }
   }
-  // A saved, unfinished close for the evening that is open now (the previous day until Fajr).
+  // A choice belongs to its original calendar day, including after midnight.
+  // Inspecting the entry point must not mutate local storage.
   function ecPendingDraft() {
-    const day = plCloseDay();
-    const d = ecLoadDraft(day);
-    return d && Object.keys(d.choices).length ? { day, count: Object.keys(d.choices).length } : null;
+    const today = todayIso();
+    for (const day of [today, shiftIsoDate(today, -1)]) {
+      const d = ecLoadDraft(day);
+      const count = d && Object.keys(d.choices).length;
+      if (count) return { day, count };
+    }
+    return null;
   }
 
-  // The Evening close entry point. An interrupted close says so and names its evening.
-  function ecCloseButtonHtml(cls, label, hint = '') {
-    const p = ecPendingDraft();
-    if (p) {
-      const when = p.day === todayIso() ? `${p.count} choice${p.count === 1 ? '' : 's'} kept` : plShortDate(p.day);
-      return `<button type="button" class="${cls} is-resume" data-open-evening-close="1">${plIcon('moon')}<span>Resume evening close</span><span class="pl-btn-hint tabular">${esc(when)}</span></button>`;
-    }
-    return `<button type="button" class="${cls}" data-open-evening-close="1">${plIcon('moon')}<span>${esc(label)}</span>${hint ? `<span class="pl-btn-hint tabular">${esc(hint)}</span>` : ''}</button>`;
+  function ecAction() {
+    const draft = ecPendingDraft();
+    if (draft) return {
+      label: 'Continue review',
+      hint: `${plShortDate(draft.day)} · ${draft.count} saved choice${draft.count === 1 ? '' : 's'}`
+    };
+    return { label: getDayRecord(todayIso()).closedAt ? 'Review again' : 'Review today' };
   }
+
+  function ecCloseButtonHtml(cls, timing = '') {
+    const { label, hint } = ecAction();
+    const detail = hint || timing;
+    return `<button type="button" id="btn-${cls.includes('sc-close-btn') ? 'score' : 'planning'}-review" class="${cls}${hint ? ' is-resume' : ''}" data-open-evening-close="1">${plIcon('check')}<span>${label}</span>${detail ? `<span class="pl-btn-hint tabular">${esc(detail)}</span>` : ''}</button>`;
+  }
+
   function ecClearDraft() {
     try {
       localStorage.removeItem(EC_DRAFT_KEY);
@@ -17467,7 +17582,7 @@
     }
     // Unpin and week moves first, so tomorrow pins see the freed places.
     picked.sort((a, b) => Number(a[1] === 'tomorrow') - Number(b[1] === 'tomorrow'));
-    if (picked.length) plRecordUndo(picked.map(([r]) => r), 'Evening close');
+    if (picked.length) plRecordUndo(picked.map(([r]) => r), 'Daily review');
     const nowTs = Date.now();
     const applied = [];
     const done = { tomorrow: 0, week: 0, unpin: 0 };
@@ -17513,8 +17628,8 @@
     rec.updatedAt = nowTs;
     state.dailyScores[today] = normalizeDayScoreRecord(rec, today);
     // Undo puts back the moved plans (unless edited since) and the earlier close time; score choices stay.
-    if (!picked.length) state.lastBulkTriageUndo = { label: 'Evening close', at: nowTs, items: [], after: {} };
-    else state.lastBulkTriageUndo.label = 'Evening close';
+    if (!picked.length) state.lastBulkTriageUndo = { label: 'Daily review', at: nowTs, items: [], after: {} };
+    else state.lastBulkTriageUndo.label = 'Daily review';
     state.lastBulkTriageUndo.close = { day: today, prev: prevClosedAt, stamp: nowTs };
     const sc = computeDayScore(today);
     const pinnedCount = getTomorrowPinnedOutcomes(tomorrow).length;
@@ -17545,7 +17660,7 @@
     const keepScroll = body.scrollTop;
 
     const now = Date.now();
-    const today = ecDay(); // the evening this close is for (the previous day until Fajr)
+    const today = ecDay(); // keep the date of a resumed review
     const afterMidnight = today !== todayIso();
     const tomorrow = shiftIsoDate(today, 1);
     const weekIso = shiftIsoDate(today, 3);
@@ -17607,7 +17722,7 @@
 
     titleWrap.innerHTML = `
       <div class="pl-sheet-title">
-        <h2 class="pl-sheet-h" id="sheet-heading">Evening close</h2>
+        <h2 class="pl-sheet-h" id="sheet-heading">Daily review</h2>
         <p class="pl-sheet-sub">${esc(plShortDate(today))} · ${closedTimeStr ? `Closed at <span class="tabular">${esc(closedTimeStr)}</span>` : afterMidnight ? 'Finishing after midnight' : 'About a minute'}</p>
       </div>
     `;
@@ -17739,14 +17854,14 @@
     w4Refocus(body, focusKey);
   }
 
-  function openEveningCloseSheet() {
+  function openEveningCloseSheet(requestedDay = plCloseDay()) {
     plCloseMenu(false);
     plRunRoutines('close');
     state.openClusterSheetId = '';
     state.openTaskWorkbenchId = '';
     state.openSheetKind = 'evening_close';
     // Resume an interrupted close for the same owner and evening; otherwise start from the saved plans.
-    const day = plCloseDay();
+    const day = ecPendingDraft()?.day || requestedDay;
     const saved = ecLoadDraft(day);
     state.ecDraft = { day, choices: saved ? saved.choices : {}, seen: saved ? saved.seen : {}, committing: false, resumed: Boolean(saved && Object.keys(saved.choices).length) };
     const dialog = document.getElementById('sheet-dialog');
@@ -17910,8 +18025,8 @@
         title: `Daily 100% Discipline Scorecard & Briefs`,
         sub: `${String(prefs.morningHour).padStart(2, '0')}:00 Morning Brief + ${
           prefs.eveningMode === 'fixed'
-            ? `${String(prefs.eveningHour).padStart(2, '0')}:00 Evening Close`
-            : `Maghrib + ${prefs.eveningMaghribOffsetMin}m Evening Close`
+            ? `${String(prefs.eveningHour).padStart(2, '0')}:00 daily review`
+            : `Maghrib + ${prefs.eveningMaghribOffsetMin}m daily review`
         }`,
         enabled: prefs.enabled && prefs.score
       }
@@ -17970,7 +18085,7 @@
             <div style="display:flex;align-items:center;gap:6px;flex-shrink:0;flex-wrap:wrap">
               ${
                 ch.id === 'score'
-                  ? `<button type="button" class="mini-chip active" data-open-evening-close="1">Evening close</button>`
+                  ? `<button type="button" class="mini-chip active" data-open-evening-close="1">${esc(ecAction().label)} ${esc(ecAction().hint || '')}</button>`
                   : ''
               }
               <button type="button" class="mini-chip ${ch.enabled ? 'active' : ''}" data-notif-toggle="${ch.id}" aria-pressed="${ch.enabled ? 'true' : 'false'}">
@@ -18201,6 +18316,10 @@
       b.classList.toggle('active', b.getAttribute('data-tab') === state.activeTab);
     }
 
+    if (state.activeTab !== 'score' && scUnbindStrip) {
+      scUnbindStrip();
+      scUnbindStrip = null;
+    }
     if (state.activeTab === 'planning') renderPlanningView();
     else if (state.activeTab === 'tasks') renderTasksView();
     else if (state.activeTab === 'delegated') renderDelegatedView();
@@ -19761,7 +19880,7 @@
       if (handlePrayerControlClick(e)) return;
 
       if (e.target.closest('[data-open-evening-close]')) {
-        openEveningCloseSheet();
+        openEveningCloseSheet(todayIso());
         return;
       }
 
@@ -20346,14 +20465,9 @@
         return;
       }
       const sd = e.target.closest('[data-score-date]');
-      if (sd) {
-        state.scoreDate = sd.getAttribute('data-score-date');
-        renderScoreView();
-        return;
-      }
-      if (e.target.closest('#btn-score-today')) {
-        state.scoreDate = todayIso();
-        renderScoreView();
+      const step = e.target.closest('[data-score-step]');
+      if (sd || step || e.target.closest('#btn-score-today')) {
+        scSelect(sd ? sd.dataset.scoreDate : step ? shiftIsoDate(state.scoreDate, Number(step.dataset.scoreStep)) : todayIso());
         return;
       }
       if (e.target.closest('#btn-score-reset')) {
@@ -20781,7 +20895,7 @@
         return;
       }
       if (e.target.closest('[data-open-evening-close]')) {
-        openEveningCloseSheet();
+        openEveningCloseSheet(todayIso());
         return;
       }
       const ecModeBtn = e.target.closest('[data-ec-mode]');
@@ -20824,9 +20938,10 @@
         return;
       }
       if (e.target.closest('[data-ec-open-score]')) {
+        const reviewedDay = ecDay();
         closeActiveSheet();
         state.activeTab = 'score';
-        state.scoreDate = todayIso();
+        state.scoreDate = reviewedDay;
         renderAll();
         return;
       }
@@ -21514,7 +21629,7 @@
         }
       });
       navigator.serviceWorker
-        .register('./sw.js?v=46.0.7', { updateViaCache: 'none' })
+        .register('./sw.js?v=46.1.0', { updateViaCache: 'none' })
         .then(async (reg) => {
           reg.update().catch(() => {});
           if (reg.waiting) reg.waiting.postMessage({ type: 'SKIP_WAITING' });

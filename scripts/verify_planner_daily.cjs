@@ -36,6 +36,7 @@ Object.assign(SEL, {
   scoreDay: '[data-score-date="{date}"]',
   scoreHero: '.sc-hero',
   scoreTotal: '.sc-hero .sc-total',
+  scoreAverage: '.sc-weekbox .pl-sec-meta',
   scoreDayOn: '[data-score-date].is-on, [data-score-date][aria-pressed="true"], [data-score-date].active, [data-score-date][aria-selected="true"]',
   habit: '[data-set-habit="{g}:{id}:{v}"]',
   scoreMenu: '[data-act="sc-menu"]',
@@ -45,7 +46,8 @@ Object.assign(SEL, {
   prayerToggle: '[data-prayer-toggle="{id}"]',
   prayerSetup: '[data-act="pr-device"]',
   prayerDevice: '#pr-device',
-  closeOpen: '.sc-hero [data-open-evening-close]',
+  closeOpen: '.sc-hero .sc-close-btn[data-open-evening-close]',
+  closeMenu: '[role="menu"] [data-open-evening-close]',
   closeScoreSummary: '#sheet-dialog .ec-score',
   closeScoreDetails: '#sheet-dialog [data-w4-drawer="ec-score"] > summary',
   closeHabit: '[data-ec-habit="{g}:{id}:{v}"]',
@@ -185,11 +187,29 @@ const addMin = (hhmm, n) => { const m = Number(hhmm.slice(0, 2)) * 60 + Number(h
 const DAYS = { [day(-1)]: 'oneDoOneSlip', [day(-2)]: 'halfDo', [day(-3)]: 'oldNames', [day(-4)]: 'everything', [day(-5)]: 'nothing' };
 const scores = (extra = {}) => ({ ...Object.fromEntries(Object.entries(DAYS).map(([iso, name]) => [iso, { date: iso, updatedAt: NOW - 20 * HOUR, ...SCORE_CASES[name][0] }])), ...extra });
 const ledger = (reminders, dailyScores) => ({ reminders, deletedIds: [], dailyScores, teamRoster: H.ROSTER, updatedAt: NOW });
+const historyNow = at('2026-12-23', '10:00');
+const savedScore = (date, rec) => ({ date, updatedAt: at(date, '09:00'), ...rec });
+const seventy = { dos: { wake: 'full', work: 'full' } };
 const reported = {
   category: 'people', isDelegated: true, assigneeId: 'tm_1', assigneeName: 'Karim',
   staffUpdatedAt: new Date(NOW - HOUR).toISOString(), staffNote: 'Old delivery slip', ownerStatusAt: NOW - 2 * HOUR
 };
 const FIXTURES = {
+  history: {
+    ...ledger([], {
+      '2026-12-17': savedScore('2026-12-17', seventy),
+      '2026-12-22': savedScore('2026-12-22', { dos: { ...seventy.dos, skills: 'full', fitness: 'full' } }),
+      '2026-12-23': savedScore('2026-12-23', SCORE_CASES.everything[0])
+    }),
+    updatedAt: historyNow
+  },
+  gaps: ledger([], {
+    [day(-6)]: { date: day(-6), updatedAt: 0 },
+    [day(-5)]: savedScore(day(-5), SCORE_CASES.nothing[0]),
+    [day(-4)]: savedScore(day(-4), SCORE_CASES.oneDoOneSlip[0]),
+    [day(-3)]: { date: day(-3), updatedAt: 0, closedAt: at(day(-3), '19:00') },
+    [day(-2)]: savedScore(day(-2), seventy)
+  }),
   reports: ledger([
     plan('verified', 'Confirm shipment', day(-1), { ...reported, taskToken: 'same-owner', delegationStatus: 'verified', completed: true, completedAt: NOW - 60000 }),
     plan('repeat', 'Check pallets', TODAY, { ...reported, taskToken: 'repeat-owner', delegationStatus: 'done', recur: 'daily', hasAlarm: true, dueAt: NOW - HOUR })
@@ -262,8 +282,25 @@ const WEEK_CHOICE = /week/i;
 const COMPLETE_CLOSE = /complete (evening )?close|^close (the )?day|finish close/i;
 const openClose = async (t) => {
   await t.go('?tab=score&close=1');
-  if (!(await t.appear('sheet', {}, 4000))) throw new Pending('Evening Close sheet (from ?tab=score&close=1)');
+  if (!(await t.appear('sheet', {}, 4000))) throw new Pending('Daily review sheet (from ?tab=score&close=1)');
+  await reviewSheet(t);
 };
+async function reviewSheet(t) {
+  await t.need('closeComplete');
+  t.check(await t.text('#sheet-heading') === 'Daily review', 'the sheet title must be Daily review');
+  t.check(/^Close the day(?: again)?$/i.test(await t.text('closeComplete')), 'only Close the day should commit the review');
+  t.check(/saves? as you tap/i.test(await t.text('closeScoreSummary')) && /nothing moves until you close the day/i.test(await t.text('sheet')),
+    'explain immediate habit saves and deferred plan moves in the review');
+}
+async function reviewAction(t, label, count = 0, key = 'closeOpen') {
+  const text = await t.text(key) || '';
+  const name = (await t.attrs(key, ['aria-label']))[0] || text;
+  for (const copy of new Set([text, name])) {
+    t.check(copy.startsWith(label), `${key}: expected "${label}", got "${copy}"`);
+    if (count) t.check(/\b(?:19 Dec|Dec 19)\b/i.test(copy) && copy.includes(`${count} saved choice${count === 1 ? '' : 's'}`),
+      `${key}: expected Dec 19 and ${count} saved choices in "${copy}"`);
+  }
+}
 const planOf = (fx, id) => fx.reminders.find((r) => r.id === id);
 const closedAt = async (t, iso = TODAY) => Number(((await stored(t)).dailyScores[iso] || {}).closedAt || 0);
 
@@ -376,6 +413,129 @@ for (const id of ['verified', 'repeat']) {
   }, { fixture: 'reports' });
 }
 
+// Independent December examples. Read only the summary, never a percentage from a nearby day.
+async function expectWeek(t, first, last, avg, count) {
+  const date = '2026-12-' + last;
+  const selected = await t.attrs('scoreDayOn', ['data-score-date']);
+  t.check(J(selected) === J([date]), `expected only ${date} selected, got ${J(selected)}`);
+  const text = (await t.text('scoreAverage') || '').replace(/[–—−]/g, '-');
+  const range = new RegExp(`\\b(?:Dec(?:ember)? ${first} *- *(?:Dec(?:ember)? )?${last}|${first}(?: Dec(?:ember)?)? *- *${last} Dec(?:ember)?)\\b`, 'i');
+  t.check(range.test(text), `${date}: expected Dec ${first}-${last} in "${text}"`);
+  if (!count) {
+    t.check(/no scores recorded/i.test(text) && !text.includes('%'), `${date}: expected No scores recorded, got "${text}"`);
+    return;
+  }
+  const pct = text.match(/(\d+(?:\.\d+)?)\s*%/);
+  const sample = new RegExp(`\\b${count} recorded day${count === 1 ? '' : 's'}\\b`, 'i');
+  t.check(pct && Number(pct[1]) === avg && /\b(?:avg|average)\b/i.test(text) && sample.test(text),
+    `${date}: expected ${avg}% average over ${count} recorded day(s), got "${text}"`);
+}
+
+check('score-history', 'Dec 17, 22 and 23 score 70, 90 and 100. Selecting Dec 22 changes 87% to 80%, then back to 87%', async (t) => {
+  await t.tab('score');
+  const before = (await stored(t)).dailyScores;
+  await expectWeek(t, 17, 23, 87, 3);
+  await t.click('scoreDay', { date: '2026-12-22' });
+  t.check(/\b90\s*%/.test(await t.text('scoreTotal')), 'Dec 22 must show 90%');
+  t.check(await t.ev("document.querySelector('.sc-fig').style.getPropertyValue('--score') === '90%'") &&
+    /\+40\b/.test(await t.text('.sc-sum')) && !await t.has('.sc-change'), 'Dec 22 must show +40, a 90% ring and no comparison against the gap');
+  await expectWeek(t, 16, 22, 80, 2);
+  await t.click('#btn-score-today');
+  await expectWeek(t, 17, 23, 87, 3);
+  t.check(J((await stored(t)).dailyScores) === J(before), 'browsing the example changed stored scores');
+}, { fixture: 'history', now: historyNow, vps: ['narrow', 'laptop'] });
+
+check('score-gaps', 'Skip absent and untouched days, count zero, a saved 50% and a closed-only day, and round 42.5% up', async (t) => {
+  await t.tab('score');
+  const before = (await stored(t)).dailyScores;
+  await expectWeek(t, 13, 19, 43, 4);
+  for (const [end, avg, count] of [[16, 33, 3], [15, 25, 2], [14, 0, 1], [13, null, 0]]) {
+    await t.click('scoreDay', { date: '2026-12-' + end });
+    await expectWeek(t, end - 6, end, avg, count);
+  }
+  t.check(J((await stored(t)).dailyScores) === J(before), 'selecting gaps changed the ledger');
+}, { fixture: 'gaps' });
+
+check('score-history-edit', 'Editing Dec 22 changes only that day and refreshes both overlapping averages', async (t) => {
+  await t.tab('score');
+  const date = '2026-12-22';
+  await t.click('scoreDay', { date });
+  const before = (await stored(t)).dailyScores;
+  await t.click('habit', { g: 'dont', id: 'series', v: 'slip' });
+  const after = (await stored(t)).dailyScores;
+  const changed = [...new Set([...Object.keys(before), ...Object.keys(after)])].filter((d) => J(before[d]) !== J(after[d]));
+  t.check(J(changed) === J([date]) && after[date]?.donts?.series === 'slip' && total(after[date]) === 80,
+    `expected only Dec 22 to change to 80%, changed ${J(changed)}, stored ${total(after[date])}%`);
+  t.check(/\b80\s*%/.test(await t.text('scoreTotal')), 'edited Dec 22 must show 80%');
+  await expectWeek(t, 16, 22, 75, 2);
+  await t.click('#btn-score-today');
+  await expectWeek(t, 17, 23, 83, 3);
+  // Edit the adjacent gap immediately, then switch back to the first edited day.
+  await t.click('scoreDay', { date: '2026-12-21' });
+  await t.click('habit', { g: 'do', id: 'work', v: 'half' });
+  const adjacent = (await stored(t)).dailyScores;
+  const { '2026-12-21': inserted, ...others } = adjacent;
+  t.check(inserted?.dos?.work === 'half' && total(inserted) === 55 && J(others) === J(after), 'second edit must create only Dec 21 at 55%');
+  await expectWeek(t, 15, 21, 63, 2);
+  await t.click('scoreDay', { date });
+  await expectWeek(t, 16, 22, 68, 3);
+  t.check(await t.has('[data-set-habit="dont:series:slip"]:is([aria-pressed="true"],[aria-checked="true"])'),
+    'Dec 22 lost its deduction after editing Dec 21');
+  t.check(/25 above/i.test(await t.text('.sc-change')), 'Dec 22 must now compare with Dec 21');
+  t.check(/\+40\b/.test(await t.text('.sc-sum')) && /[-\u2212]10\b/.test(await t.text('.sc-sum')), 'Dec 22 must show both +40 and -10');
+  await t.reload();
+  await t.tab('score');
+  await expectWeek(t, 17, 23, 76, 4);
+  t.check(J((await stored(t)).dailyScores) === J(adjacent), 'reloading lost sequential edits');
+  await formatUnchanged(t);
+}, { fixture: 'history', now: historyNow });
+
+check('score-history-refresh', 'A newer local ledger recomputes history without switching the selected day', async (t) => {
+  await t.tab('score');
+  await t.click('scoreDay', { date: '2026-12-22' });
+  // Simulate another tab saving 60% for Dec 21 in the same isolated context.
+  await t.ev(`(() => {
+    const key = 'theo_command_state_v1', oldValue = localStorage.getItem(key);
+    const ledger = JSON.parse(oldValue);
+    const date = '2026-12-21';
+    ledger.updatedAt = Date.now();
+    ledger.dailyScores[date] = { date, dos: { wake: 'full' }, updatedAt: ledger.updatedAt };
+    const newValue = JSON.stringify(ledger);
+    localStorage.setItem(key, newValue);
+    window.dispatchEvent(new StorageEvent('storage', { key, oldValue, newValue, storageArea: localStorage }));
+  })()`);
+  await t.until(async () => /73%/.test(await t.text('scoreAverage')));
+  await expectWeek(t, 16, 22, 73, 3);
+  t.check(/30 above/i.test(await t.text('.sc-change')), 'the comparison did not refresh with the average');
+}, { fixture: 'history', now: historyNow });
+
+// Explicit Beirut dates and instants. The two DST weekends have different UTC offsets at noon.
+for (const [name, now, today, prior, range, back, offset] of [
+  ['year', '2027-01-01T00:30:00+02:00', '2027-01-01', '2026-12-31', 'Dec 26, 2026–Jan 1, 2027', 'Dec 25–31, 2026', 0],
+  ['spring', '2026-03-29T01:30:00+03:00', '2026-03-29', '2026-03-28', 'Mar 23–29', 'Mar 22–28', -60],
+  ['fall', '2026-10-25T00:30:00+02:00', '2026-10-25', '2026-10-24', 'Oct 19–25', 'Oct 18–24', 60]
+]) {
+  const id = 'score-boundary-' + name;
+  const instant = Date.parse(now);
+  FIXTURES[id] = { ...ledger([], {
+    [prior]: { date: prior, updatedAt: instant - 6 * HOUR, ...seventy },
+    [today]: { date: today, updatedAt: instant - 60000, ...SCORE_CASES.everything[0] }
+  }), updatedAt: instant };
+  check(id, `Local day navigation across ${name} keeps consecutive dates and the correct seven-day range`, async (t) => {
+    await t.tab('score');
+    t.check(await t.ev(`new Date('${today}T12:00').getTimezoneOffset() - new Date('${prior}T12:00').getTimezoneOffset()`) === offset,
+      'fixture did not cross the expected Beirut offset boundary');
+    const before = (await stored(t)).dailyScores;
+    for (const [step, iso, span, avg, count] of [[0, today, range, 85, 2], [-1, prior, back, 70, 1], [1, today, range, 85, 2]]) {
+      if (step) await t.click(`[data-score-step="${step}"]`);
+      const text = await t.text('scoreAverage') || '';
+      t.check(J(await t.attrs('scoreDayOn', ['data-score-date'])) === J([iso]), 'expected only ' + iso + ' selected');
+      t.check(text.includes(span) && text.includes(avg + '%') && text.includes(count + ' recorded day'), `${iso}: expected ${span}, ${avg}% over ${count}, got "${text}"`);
+    }
+    t.check(J((await stored(t)).dailyScores) === J(before), 'boundary navigation changed stored scores');
+  }, { fixture: id, now: instant });
+}
+
 check('score-baseline', 'An untouched 50% is a starting value, then a real recorded 50% survives reload', async (t) => {
   const before = (await stored(t)).dailyScores;
   await t.tab('score');
@@ -475,17 +635,33 @@ check('score-reset', 'Reset asks first; cancelling keeps every day as it was; co
   await t.until(async () => J((await stored(t)).dailyScores) !== before);
   const now = (await stored(t)).dailyScores;
   t.check(total(now[TODAY]) === 50, `after a confirmed reset today reads ${total(now[TODAY])}%, expected 50%`);
+  await expectWeek(t, 13, 19, 50, 6);
   for (const iso of Object.keys(DAYS)) t.check(J(now[iso]) === J(JSON.parse(before)[iso]), `resetting today also changed ${iso}`);
   await formatUnchanged(t);
 }, { fixture: 'scored' });
+
+async function crossMidnight(t, next) {
+  await t.ev(`(() => { __t.jumpTo(${at(next, '00:00') + 20000}); window.dispatchEvent(new Event('focus')); document.dispatchEvent(new Event('visibilitychange')); })()`);
+  await t.until(async () => (await t.attrs('scoreDayOn', ['data-score-date']))[0] === next, 3000);
+}
+
+check('score-history-midnight', 'At Beirut midnight the 70% drops out and the untouched new day does not dilute the average', async (t) => {
+  await t.tab('score');
+  const before = (await stored(t)).dailyScores;
+  await expectWeek(t, 17, 23, 87, 3);
+  await crossMidnight(t, '2026-12-24');
+  await expectWeek(t, 18, 24, 95, 2);
+  t.check(J((await stored(t)).dailyScores) === J(before), 'midnight created or changed scores');
+  await t.click('habit', { g: 'do', id: 'wake', v: 'full' });
+  await expectWeek(t, 18, 24, 83, 3);
+}, { fixture: 'history', now: at('2026-12-23', '23:58') });
 
 check('score-rollover', 'After midnight Score shows the new day, and a choice is saved on the day the screen names', async (t) => {
   await t.tab('score');
   const selected = async () => (await t.attrs('scoreDayOn', ['data-score-date']))[0] || '';
   t.check((await selected()) === TODAY, `before midnight the selected day is "${await selected()}"`);
   const before = (await stored(t)).dailyScores;
-  await t.ev(`(() => { __t.jumpTo(${at(TOMORROW, '00:00') + 20000}); window.dispatchEvent(new Event('focus')); document.dispatchEvent(new Event('visibilitychange')); })()`);
-  await t.until(async () => (await selected()) === TOMORROW, 3000);
+  await crossMidnight(t, TOMORROW);
   const shown = await selected();
   t.check(shown === TOMORROW, `after midnight the selected day is still "${shown}", expected ${TOMORROW}`);
   await t.click('habit', { g: 'do', id: 'skills', v: 'full' });
@@ -504,6 +680,50 @@ async function decide(t, fx) {
   await choose(t, 'closeTomorrow', TOMORROW_CHOICE, planOf(fx, 'e_1'));
   await choose(t, 'closeWeek', WEEK_CHOICE, planOf(fx, 'e_2'));
 }
+
+check('close-entry', 'Score and its menu open the dated Daily review without closing or moving plans. Past dates offer no mismatched review', async (t, fx) => {
+  const before = await t.proj();
+  await t.tab('score');
+  await t.click('scoreDay', { date: day(-1) });
+  t.check(!await t.has('closeOpen'), 'a past score exposes today’s review');
+  await t.click('scoreMenu');
+  await t.need('menu');
+  t.check(!await t.has('closeMenu'), 'the historical menu exposes today’s review');
+  await t.key('Escape');
+  await t.gone('menu');
+  await t.click('#btn-score-today');
+  await reviewAction(t, 'Review today');
+  await t.click('closeOpen');
+  await reviewSheet(t);
+  t.check(!await closedAt(t) && await t.proj() === before, 'Review today closed or moved plans');
+  await t.closeSheet();
+  await t.click('scoreMenu');
+  await reviewAction(t, 'Review today', 0, 'closeMenu');
+  await t.click('closeMenu');
+  await reviewSheet(t);
+  t.check(/19 Dec|Dec 19/.test(await t.text('#sheet-title-wrap')), 'review must identify Dec 19');
+  t.check(!await closedAt(t) && await t.proj() === before, 'opening from the menu closed or moved plans');
+  await choose(t, 'closeTomorrow', TOMORROW_CHOICE, planOf(fx, 'e_1'));
+  await t.closeSheet();
+  await reviewAction(t, 'Continue review', 1);
+  await t.click('scoreMenu');
+  await reviewAction(t, 'Continue review', 1, 'closeMenu');
+  await t.key('Escape');
+  await t.gone('menu');
+  await t.click('closeOpen');
+  await reviewSheet(t);
+  await closeScore(t, 'wake', 'full');
+  t.check((await stored(t)).dailyScores[TODAY]?.dos?.wake === 'full', 'habit must save before closing');
+  t.check(!await closedAt(t) && await t.proj() === before, 'resuming a draft closed or moved plans');
+  await t.click('closeComplete');
+  await t.need('undo');
+  await reviewAction(t, 'Review again');
+  await t.click('undo');
+  t.check(await t.until(async () => !await closedAt(t) && await t.proj() === before), 'Undo did not restore the day and plans');
+  t.check(total((await stored(t)).dailyScores[TODAY]) === 60, 'Undo must preserve the saved habit');
+  await reviewAction(t, 'Review today');
+  await expectWeek(t, 13, 19, 52, 6);
+}, { fixture: 'evening', now: EVENING, vps: ['phone', 'laptop'] });
 const moved = (list, id) => { const r = list.find((x) => x.id === id); return `${r.planDate}/${r.horizon || ''}`; };
 
 check('close-preview', 'Evening Close previews tomorrow and moves nothing until it is confirmed; then each choice is applied once, undecided plans stay, and a receipt is shown', async (t, fx) => {
@@ -543,6 +763,12 @@ check('close-repeat', 'Closing again, or tapping Complete twice, moves nothing a
   const list = await t.reminders();
   t.check(list.find((r) => r.id === 'e_1').planDate === TOMORROW, `after a double tap on Complete the plan sent to tomorrow is on ${moved(list, 'e_1')}`);
   if (await t.has('sheet')) await t.closeSheet();
+  await t.tab('score');
+  await reviewAction(t, 'Review again');
+  await t.click('closeOpen');
+  await reviewSheet(t);
+  t.check(await t.proj() === once && await closedAt(t) > 0, 'Review again changed plans or reopened the closed day');
+  await t.closeSheet();
   await openClose(t);
   await t.tap('closeComplete', COMPLETE_CLOSE);
   await sleep(600);
@@ -560,11 +786,10 @@ async function checkDraft(t) {
 }
 
 async function resumeClose(t) {
-  const resume = /resume.*(?:close|yesterday)|(?:close|yesterday).*resume/i;
-  if (!await t.sees('', resume)) await t.tab('score');
-  if (await t.sees('', resume)) await t.tap('', resume);
-  else await t.tap('closeOpen', /evening close/i);
-  await t.need('closeComplete');
+  if (!await t.has('closeOpen')) await t.tab('score');
+  await reviewAction(t, 'Continue review', 2);
+  await t.click('closeOpen');
+  await reviewSheet(t);
   await checkDraft(t);
 }
 
@@ -886,6 +1111,7 @@ async function main() {
   }
 
   const inBrowser = todo.filter(([c]) => !c.node);
+  let cleanupError;
   if (inBrowser.length) {
     const browser = await H.launch('planner-daily');
     try {
@@ -912,7 +1138,7 @@ async function main() {
         report(run);
       }
     } finally {
-      await browser.close();
+      await browser.close().catch((err) => { cleanupError = err; });
     }
   }
 
@@ -924,8 +1150,9 @@ async function main() {
     if (git('status', '--porcelain', '--', 'index.html', 'js', 'css', 'sw.js', 'manifest.json')) commit += '+uncommitted';
   } catch {}
   const file = path.join(OUT, 'daily.json');
-  fs.writeFileSync(file, JSON.stringify({ suite: 'daily', app: APP_ROOT, commit, generatedAt: new Date().toISOString(), reference: 'pre-redesign build 9109fe6', summary: { pass: count('PASS'), fail: count('FAIL'), pending: count('PENDING') }, results }, null, 1));
+  fs.writeFileSync(file, JSON.stringify({ suite: 'daily', app: APP_ROOT, commit, generatedAt: new Date().toISOString(), reference: 'pre-redesign build 9109fe6', summary: { pass: count('PASS'), fail: count('FAIL'), pending: count('PENDING') }, results, cleanupError: cleanupError?.message }, null, 1));
   console.log(`Daily checks: ${count('PASS')} pass, ${count('FAIL')} fail, ${count('PENDING')} pending\nApp:     ${APP_ROOT} (${commit})\nResults: ${file}`);
+  if (cleanupError) throw cleanupError;
   if (STRICT && (count('FAIL') || count('PENDING'))) throw new Error(`--strict: ${count('FAIL')} failed, ${count('PENDING')} pending`);
   console.log(`verify_planner_daily: DONE (${results.length} checks${STRICT ? ', strict' : ''})`);
 }

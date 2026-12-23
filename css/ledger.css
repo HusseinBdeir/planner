@@ -965,3 +965,27 @@ html[data-theme] .pl-week-day.is-drop-over { background: var(--pl-urgent-bg); bo
     }
   }
 }
+
+/* Score history. The local range stays in view as the dates scroll. */
+.sc-weekbox { grid-template-rows: auto auto minmax(100px, 1fr); gap: 7px; padding-block: 10px 14px; }
+.sc-tools { display: flex; gap: 4px; align-items: center; }
+.sc-tools h2 { margin: 0 auto 0 0; font: 700 17px/1.2 var(--pl-display); }
+.sc-tools button { display: grid; place-items: center; min-width: 44px; min-height: 44px; padding: 0 8px; background: var(--pl-tray); color: var(--pl-ink); border-radius: 12px; font: 600 14px var(--pl-text); cursor: pointer; }
+.sc-tools button:disabled { opacity: .55; cursor: default; }
+.sc-weekbox .pl-sec-meta { margin: 0; white-space: normal; line-height: 1.4; font-size: 14px; }
+.sc-week { display: flex; overflow-x: auto; overflow-y: hidden; gap: 6px; min-width: 0; min-height: 100px; overscroll-behavior-x: contain; scroll-snap-type: x mandatory; scrollbar-width: thin; scroll-behavior: auto; }
+.sc-week .sc-day { flex: 0 0 max(48px, (100% - 36px)/7); scroll-snap-align: start; }
+.sc-week .sc-day-name { font-size: 12px; white-space: nowrap; }
+.sc-week .sc-day:focus-visible { outline-offset: -4px; outline: 2px solid currentColor; }
+#view-score .sc-habit > svg.pl-i, .ec-score .sc-habit > svg.pl-i { display: block; width: 23px; height: 23px; flex: none; color: var(--pl-ink-2); }
+.sc-hero .sc-close-btn.is-resume { width: 100%; }
+@media (max-width: 980px) {
+  .sc-weekbox { gap: 5px; padding-block: 8px 10px; }
+  .sc-weekbox .pl-sec-meta { font-size: 13px; }
+  .sc-week .sc-day { flex-basis: max(48px, (100% - 24px)/5); }
+  .sc-tools h2 { font-size: 15px; }
+  .sc-week .sc-day-name { font-size: 11px; }
+}
+@media (prefers-reduced-motion: reduce) {
+  .sc-week *, .sc-tools * { transition: none; animation: none; }
+}

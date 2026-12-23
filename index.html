@@ -10,13 +10,13 @@
   <meta name="apple-mobile-web-app-title" content="Planner">
   <meta name="description" content="Planner for Executive Planning, Delegation, Tasks, Score, and Shia Prayer Times.">
   <title>Planner</title>
-  <link rel="manifest" href="manifest.json?v=46.0.7">
-  <link rel="icon" type="image/svg+xml" href="icon.svg?v=46.0.7">
-  <link rel="apple-touch-icon" href="icon-180.png?v=46.0.7">
+  <link rel="manifest" href="manifest.json?v=46.1.0">
+  <link rel="icon" type="image/svg+xml" href="icon.svg?v=46.1.0">
+  <link rel="apple-touch-icon" href="icon-180.png?v=46.1.0">
   <link rel="preload" href="assets/fonts/archivo-latin.woff2" as="font" type="font/woff2" crossorigin>
   <link rel="preload" href="assets/fonts/plus-jakarta-sans-latin.woff2" as="font" type="font/woff2" crossorigin>
-  <link rel="stylesheet" href="css/command.css?v=46.0.7">
-  <link rel="stylesheet" href="css/ledger.css?v=46.0.7">
+  <link rel="stylesheet" href="css/command.css?v=46.1.0">
+  <link rel="stylesheet" href="css/ledger.css?v=46.1.0">
   <script id="pre">
     (() => {
       // The browser may offer installation before the full app has started.
@@ -58,13 +58,13 @@
   </script>
 </head>
 <body>
+  <div class="pwa-status-bar-surface" aria-hidden="true"></div>
   <svg width="0" height="0" aria-hidden="true" style="position:absolute">
     <symbol id="planner-mark" viewBox="35 30 47 60">
       <path fill="currentColor" d="M35 90V37Q35 30 42 30H52V83Q52 90 45 90ZM59 30A23 23 0 0 1 81.6 48.5L59 57.8Z"/>
       <path fill="var(--pl-brass)" d="M59 62.2L82 52.8A23 23 0 0 1 59 76Z"/>
     </symbol>
   </svg>
-  <div class="pwa-status-bar-surface" aria-hidden="true"></div>
   <!-- FIRST-TIME AUTHENTICATOR GATE (blocks Owner Planner until Authenticator verifies this browser) -->
   <div class="auth-gate" id="planner-auth-gate" role="dialog" aria-modal="true" aria-labelledby="planner-auth-gate-title" hidden>
     <div class="auth-gate-card">
@@ -73,7 +73,7 @@
           <svg viewBox="0 0 47 60" aria-hidden="true"><use href="#planner-mark"/></svg>Planner
         </span>
         <h1 class="auth-gate-title" id="planner-auth-gate-title">Verify Planner</h1>
-        <div class="auth-gate-sub">Executive Workspace &middot; <span dir="ltr" data-product-build="46.0.7">v3.0.5</span></div>
+        <div class="auth-gate-sub">Executive Workspace &middot; <span dir="ltr" data-product-build="46.1.0">v3.1.0</span></div>
       </div>
       <form class="auth-gate-form" id="planner-gate-form" autocomplete="off">
         <label class="auth-gate-desc" for="planner-gate-code-input">Enter your 6-digit Authenticator code</label>
@@ -328,14 +328,14 @@
   <!-- Floating menu for Plan tools and row actions (bottom sheet on phones) -->
   <div class="pl-popover" id="pl-popover" hidden></div>
 
-  <script src="js/endpoints.js?v=46.0.7"></script>
-  <script src="js/planner_engine.js?v=46.0.7"></script>
-  <script src="js/planning/snapshot.js?v=46.0.7"></script>
-  <script src="js/planning/proposal.js?v=46.0.7"></script>
-  <script src="js/planning/focus.js?v=46.0.7"></script>
-  <script src="js/planning/automation.js?v=46.0.7"></script>
-  <script src="js/planning/recovery.js?v=46.0.7"></script>
-  <script src="js/planning/assistant.js?v=46.0.7"></script>
-  <script src="js/app.js?v=46.0.7"></script>
+  <script src="js/endpoints.js?v=46.1.0"></script>
+  <script src="js/planner_engine.js?v=46.1.0"></script>
+  <script src="js/planning/snapshot.js?v=46.1.0"></script>
+  <script src="js/planning/proposal.js?v=46.1.0"></script>
+  <script src="js/planning/focus.js?v=46.1.0"></script>
+  <script src="js/planning/automation.js?v=46.1.0"></script>
+  <script src="js/planning/recovery.js?v=46.1.0"></script>
+  <script src="js/planning/assistant.js?v=46.1.0"></script>
+  <script src="js/app.js?v=46.1.0"></script>
 </body>
 </html>
