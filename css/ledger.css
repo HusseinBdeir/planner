@@ -554,7 +554,7 @@ html[data-theme="dark"] .pl-fit-pill.is-on, html[data-theme="dark"] .pl-fit-pill
 .pr-table thead th { background: var(--pl-tray); color: var(--pl-ink-2); font-size: 13px; }
 .pr-table tr.is-today th:first-child { box-shadow: none; }
 .pr-table tr.is-today { background: var(--pl-brass-tint); }
-.pr-table .is-anchor { color: var(--pl-muted); }
+.pr-table .is-anchor { color: var(--pl-muted); font-weight: 500; }
 @media (min-width: 1024px) { .pr-table .pr-doy { display: none; } }
 .pr-table td:not(.is-anchor) { font-weight: 600; }
 .pr-switch.is-on .pr-switch-track { background: var(--pl-ready); }

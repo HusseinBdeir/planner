@@ -766,6 +766,16 @@ check('prayers-offsets', 'Offset edits move only that prayer, by the minute, wit
   await formatUnchanged(t);
 }, { fixture: 'daily' });
 
+check('prayers-ready', 'A subscribed device with permission shows active reminder labels', async (t) => {
+  const sub = { endpoint: 'https://push.invalid/fixture', keys: { auth: 'fixture', p256dh: 'fixture' } };
+  await t.ev(`localStorage.setItem('theo_command_push_v1', ${J(J(sub))})`);
+  await t.reload();
+  await t.tab('prayers');
+  t.check(await t.ev("Array.from(document.querySelectorAll('.pr-alert.is-on'), el => el.textContent.trim()).join(',') === 'On,On,On'"),
+    'all three selected prayers should read On when the device is ready');
+  t.check(/alert on/i.test(await t.text('.pr-hero')), 'next prayer should confirm delivery is enabled');
+}, { fixture: 'daily', page: { permission: 'granted' } });
+
 check('prayers-permission', 'Saved Fajr preference is distinct from device setup while permission remains unrequested', async (t) => {
   const fajr = { id: 'fajr' };
   const ref = TODAY_REF();
