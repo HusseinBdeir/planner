@@ -774,6 +774,7 @@ check('prayers-permission', 'Saved Fajr preference is distinct from device setup
   const selected = async () => (await t.attrs('prayerToggle', ['aria-pressed'], fajr))[0];
   t.check(await selected() === 'true', 'the default Fajr preference should be on');
   const line = await t.text('prayerSetup');
+  t.check((await t.text('prayerToggle', fajr)).trim() === 'Saved', 'an unarmed device must show Saved instead of On');
   t.check(/fajr/i.test((await viewText(t)).slice(0, 260)) && /reminder saved.*enable on this device/i.test(line) &&
     !/alert on|will ring|receiving alerts/i.test(await viewText(t)), 'next Fajr must describe the saved preference and setup action: ' + line);
   await t.click('prayerSetup');
@@ -781,6 +782,7 @@ check('prayers-permission', 'Saved Fajr preference is distinct from device setup
   t.check(/this device/i.test(status) && /not set up|not enabled|not receiving|not allowed|permission/i.test(status) &&
     /enable/i.test(await t.text('#btn-prayer-sub-device')), 'one tap must reveal device status and setup: ' + status);
   await t.click('prayerToggle', fajr);
+  t.check((await t.text('prayerToggle', fajr)).trim() === 'Muted', 'a muted prayer must visibly say Muted');
   t.check(await selected() === 'false' && (await stored(t)).prayerConfig.notifyFajr === false &&
     /fajr.*muted/i.test((await viewText(t)).slice(0, 300)), 'mute must persist and update the next Fajr status');
   await t.click('prayerToggle', fajr);
@@ -820,6 +822,8 @@ check('prayers-settings', 'Method and place change the times exactly as before; 
   const text = await viewText(t);
   t.check(text.includes(najaf.fajr) && text.includes(najaf.dhuhr) && text.includes(najaf.maghrib), `for Najaf the schedule must read ${najaf.fajr}, ${najaf.dhuhr}, ${najaf.maghrib}`);
   // Notifications are blocked on this device (stand-in): the preference stays on, and the view says the device cannot receive.
+  t.check(await t.ev("Array.from(document.querySelectorAll('.pr-alert.is-on'), el => el.textContent.trim()).join(',') === 'Saved,Saved,Saved'"),
+    'blocked delivery must not look active on any prayer row');
   t.check(cfg.enabled !== false, 'blocking notifications on the device must not switch the alert preference off');
   t.check(/reminder saved.*blocked on this device/i.test(await t.text('prayerSetup')) && await t.ev('__t.perm.asks === 0'),
     'denied permission must be labelled as blocked without another permission request');

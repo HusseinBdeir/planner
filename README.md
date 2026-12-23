@@ -11,6 +11,7 @@ Standalone 5-pillar planning, delegation, prayer schedule, and daily scorecard P
 
 Planner belongs to the iSabi family. `css/ledger.css` owns colour, type and the frame of every screen, in light and dark. Its first comment holds the rules. `css/command.css` sits in the lower layer `planner-base` and keeps layout and state mechanics, so change a colour, size or radius in `css/ledger.css` only.
 
+- On Prayers, the highlighted row is next today. Open the row for its time window and adjustment. The bell changes the reminder preference. Saved means the device still needs setup, On means the device is ready, and Muted means the reminder is off.
 - One gold action per screen. Green means kept or verified, brick means lost or late. A choice nobody made stays unfilled.
 - The header and sign-in pair the split P from the app icon with Planner in Plus Jakarta Sans Bold. The double gold rule marks a closed day and the horizon in Prayers.
 - From 1120 px wide the navigation is a rail on the left and all five screens start on the same left edge.

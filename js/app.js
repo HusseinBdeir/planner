@@ -8306,6 +8306,7 @@
     alert: '<path d="M12 4l9 16H3z"/><path d="M12 10v4M12 17h.01"/>',
     verify: '<path d="M12 3l7 3v5c0 4.5-3 7.8-7 9-4-1.2-7-4.5-7-9V6z"/><path d="M8.5 12l2.5 2.5 4.5-5"/>',
     mic: '<rect x="9" y="3" width="6" height="11" rx="3"/><path d="M5 11a7 7 0 0 0 14 0M12 18v3"/>',
+    sunrise: '<path d="M2 18h20M5 21h14M6 15a6 6 0 0 1 12 0M12 7V2m-3 3 3-3 3 3M3 9l2 2m16-2-2 2"/>',
     sun: '<circle cx="12" cy="12" r="4"/><path d="M12 2v2M12 20v2M4.9 4.9l1.4 1.4M17.7 17.7l1.4 1.4M2 12h2M20 12h2M4.9 19.1l1.4-1.4M17.7 6.3l1.4-1.4"/>',
     bell: '<path d="M12 3.5a5.5 5.5 0 0 0-5.5 5.5v3.2L4.8 15a.7.7 0 0 0 .6 1.1h13.2a.7.7 0 0 0 .6-1.1l-1.7-2.8V9A5.5 5.5 0 0 0 12 3.5z"/><path d="M10 19a2 2 0 0 0 4 0"/>',
     'bell-off': '<path d="M8.2 4.9A5.5 5.5 0 0 1 17.5 9v3.2l1.2 2M6.5 9v3.2L4.8 15a.7.7 0 0 0 .6 1.1H16"/><path d="M10 19a2 2 0 0 0 4 0M3.5 3.5l17 17"/>',
@@ -15267,6 +15268,12 @@
     ];
     return `
       <svg class="pr-sky" data-now="${esc(localNow)}" viewBox="0 0 ${W} 300" role="img" aria-label="${nxt && nxt.isTomorrow ? 'Tomorrow: ' : ''}Fajr ${esc(today.fajr.time24)}, sunrise ${esc(today.sunrise.time24)}, Dohor ${esc(today.dhuhr.time24)}, sunset ${esc(today.sunset.time24)}, Maghrib ${esc(today.maghrib.time24)}">
+        <g class="pr-sky-city" aria-hidden="true">
+          <path d="M0 200v-10l42-6 25 4 47-12 25 4 71-17 38 9 51-5 65 12 43-9 43 9 58-16 32 4 40-14 40 16 46-3 57 18 37-4v20Z"/>
+          <path d="M193 200v-9h27v-8h15v8h21v-15h10v-6h9v18h28v-4h17v-16h9v-5q0-9 14-15 14 6 14 15v5h6v-10q0-17 24-26l3-9 3 9q24 9 24 26v10h6v-5q0-9 14-15 14 6 14 15v5h9v16h17v5h18v-17h16v13h14v6h31v9Z"/>
+          <path id="pr-minaret" d="M307 198v-51l-3-6h3v-13l-2-4h3l3-19 3 19h3l-2 4v13h3l-3 6v51Z"/>
+          <use href="#pr-minaret" x="158"/>
+        </g>
         <rect class="pr-sky-h" x="0" y="${HZ - 1}" width="${W}" height="1.5"/><rect class="pr-sky-h" x="0" y="${HZ + 4}" width="${W}" height="1.5"/>
         <path class="pr-sky-path" d="${line(from, rise)}"/><path class="pr-sky-path" d="${line(set, to)}"/>
         <path class="pr-sky-day" d="${line(rise, set)}"/>
@@ -15310,13 +15317,14 @@
         : dev.armed
           ? { tone: 'ready', icon: 'bell', text: `Alert on, ${preTxt(cfg.preRemindMin).toLowerCase()}` }
           : dev.tone === 'urgent'
-            ? { tone: 'urgent', icon: 'bell-off', text: 'Reminder saved · blocked on this device', setup: true }
-            : { tone: 'hold', icon: 'bell', text: 'Reminder saved · enable on this device', setup: true };
+            ? { tone: 'urgent', icon: 'bell-off', setup: true }
+            : { tone: 'hold', icon: 'bell', setup: true };
 
     const rowsHtml = slots
       .map((p) => {
         const isNext = nxt && nxt.id === p.id && !nxt.isTomorrow;
         const on = cfg.enabled && p.enabled;
+        const alertLabel = !on ? 'Muted' : dev.armed ? 'On' : 'Saved';
         const open = w4IsOpen(`pr-row-${p.id}`);
         const adj = Number(p.offsetMin || 0);
         const adjTxt = adj === 0 ? 'No adjustment' : `${adj > 0 ? '+' : '-'}${Math.abs(adj)} min`;
@@ -15324,12 +15332,12 @@
           <div class="pr-row${isNext ? ' is-next' : ''}${open ? ' is-open' : ''}" data-prayer-id="${esc(p.id)}">
             <div class="pr-line">
               <button type="button" class="pr-main" data-act="pr-row" data-prayer-row="${esc(p.id)}" aria-expanded="${open}" aria-controls="pr-detail-${esc(p.id)}">
-                <span class="pr-name">${esc(p.label)}${isNext ? '<span class="pr-tag">Next</span>' : ''}</span>
+                <span class="pr-name">${plIcon(p.id === 'fajr' ? 'sunrise' : p.id === 'dhuhr' ? 'sun' : 'moon')}${esc(p.label)}${isNext ? '<span class="pr-tag">Next</span>' : ''}</span>
                 <span class="pr-ar" lang="ar" dir="rtl">${esc(p.arabic)}</span>
                 <span class="pr-time tabular" dir="ltr">${esc(p.time24)}</span>
                 ${plIcon('chevron', 'pr-chev')}
               </button>
-              <button type="button" class="pr-alert${on ? ' is-on' : ''}" data-prayer-toggle="${esc(p.id)}" aria-pressed="${on}" aria-label="${esc(p.label)} alert">${plIcon(on ? 'bell' : 'bell-off')}<span>${on ? 'On' : 'Muted'}</span></button>
+              <button type="button" class="pr-alert${on ? ' is-on' : ''}" data-prayer-toggle="${esc(p.id)}" aria-pressed="${on}" aria-label="${esc(p.label)} alert preference, ${alertLabel}">${plIcon(on ? 'bell' : 'bell-off')}<span>${alertLabel}</span></button>
             </div>
             <div class="pr-detail" id="pr-detail-${esc(p.id)}"${open ? '' : ' hidden'}>
               <dl class="pl-evidence">
@@ -15385,15 +15393,17 @@
             ? `<p class="pr-next">
                 <span class="pr-next-name">${esc(nxt.label)}</span>
                 <span class="pr-ar pr-next-ar" lang="ar" dir="rtl">${esc(nxt.arabic)}</span>
-                <span class="pr-next-time tabular" dir="ltr">${esc(nxt.time24)}</span>
               </p>
-              <p class="pr-cd tabular">In ${esc(cd)}</p>`
+              <p class="pr-when">
+                <span class="pr-next-time tabular" dir="ltr">${esc(nxt.time24)}</span>
+                <span class="pr-cd tabular">${plIcon('clock', 'sm')}In ${esc(cd)}</span>
+              </p>`
             : '<p class="pr-next"><span class="pr-next-name">Calculating</span></p>'
         }
         <div class="pr-states">
           ${
             heroAlert.setup
-              ? `<button type="button" class="pr-state pr-state-btn tone-${heroAlert.tone}" data-act="pr-device" aria-expanded="${w4IsOpen('pr-alerts')}" aria-controls="pr-device">${plIcon(heroAlert.icon, 'sm')}<span>${esc(heroAlert.text)}</span>${plIcon('chevron', 'sm')}</button>`
+              ? `<button type="button" class="pr-state pr-state-btn tone-${heroAlert.tone}" data-act="pr-device" aria-expanded="${w4IsOpen('pr-alerts')}" aria-controls="pr-device">${plIcon(heroAlert.icon, 'sm')}<span><span>Reminder saved</span> <strong>${heroAlert.tone === 'urgent' ? 'Blocked on this device' : 'Enable on this device'}</strong></span>${plIcon('chevron', 'sm')}</button>`
               : `<span class="pr-state tone-${heroAlert.tone}">${plIcon(heroAlert.icon, 'sm')}<span>${esc(heroAlert.text)}</span></span>
           <span class="pr-state tone-${dev.tone}">${plIcon('device', 'sm')}<span>${esc(dev.text)}</span></span>`
           }
@@ -15404,7 +15414,7 @@
 
       <div class="pr-lower">
       <section class="pl-sec pr-today" aria-labelledby="pr-today-h">
-        <div class="pl-sec-head"><h2 id="pr-today-h">Today</h2><span class="pl-sec-meta">Tap a prayer for its window and adjustment</span></div>
+        <div class="pl-sec-head"><h2 id="pr-today-h">Today</h2><span class="pl-sec-meta">Select a prayer to view or adjust its time</span></div>
         <div class="pl-rows pr-rows">${rowsHtml}</div>
         <p class="pr-anchors">
           <span>Sunrise <span class="pr-ar" lang="ar" dir="rtl">${PR_ANCHOR_AR.sunrise}</span> <span class="tabular" dir="ltr">${esc(today.sunrise.time24)}</span></span>
@@ -15451,7 +15461,7 @@
       </div>
 
       <details class="pl-drawer pr-drawer" data-w4-drawer="pr-alerts"${w4IsOpen('pr-alerts') ? ' open' : ''}>
-        <summary><span class="pr-sum"><span>Alert settings</span><span class="pr-sum-meta">${cfg.enabled ? `On · ${esc(preTxt(cfg.preRemindMin))}` : 'Paused'} · ${esc(dev.armed ? 'This device ready' : 'This device not set up')}</span></span>${plIcon('chevron', 'pl-drawer-chev')}</summary>
+        <summary><span class="pr-sum"><span>Alert settings</span><span class="pr-sum-meta">${cfg.enabled ? esc(preTxt(cfg.preRemindMin)) : 'Paused'} · ${esc(dev.armed ? 'This device ready' : 'This device not set up')}</span></span>${plIcon('chevron', 'pl-drawer-chev')}</summary>
         <div class="pr-set">
           <p class="pr-set-note">Preferences apply to all your devices. A device rings only once it is enabled below.</p>
           <div class="pr-set-row">
