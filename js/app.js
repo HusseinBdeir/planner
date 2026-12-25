@@ -2463,7 +2463,7 @@
       }
       return list.map((it, idx) => {
         const patch = state.draft.multiEdits[idx];
-        return patch ? { ...it, ...patch } : it;
+        return patch ? { ...it, ...patch, daySlot: slotForChosenDate(it, patch.planDate) } : it;
       });
     };
 
@@ -16809,7 +16809,7 @@
       clusterId: chosenCluster,
       horizon,
       // A scheduled reminder sets the slot. Otherwise let the engine parse the final title.
-      daySlot: explicitTiming.hasAlarm && explicitTiming.planDate && !explicitTiming.isHold
+      daySlot: explicitTiming.hasAlarm && explicitTiming.planDate
         ? plCurrentSlot(explicitTiming.targetAt, explicitTiming.planDate)
         : f.daySlot,
       estMin: Number(f.estMin || 20),

@@ -2082,15 +2082,17 @@ flow('capture-parsed', '"Call Karim tomorrow after Dohor" keeps the time anchor 
 });
 
 flow('capture-sheet', 'New plans use the final title, current time or chosen reminder without a window field', 'backlog22', async (t, fx, vp) => {
-  const save = async (title, slot, { another, preset } = {}) => {
+  const save = async (title, slot, { another, preset, weekly } = {}) => {
     const before = await t.reminders();
     await t.type('newPlanTitle', title);
-    if (preset) await t.click('[data-np-preset-time="18:00"]');
+    if (preset) await t.click('[data-np-preset-time="' + preset + '"]');
+    if (weekly) await t.ev("document.querySelector('#np-recur').value = 'weekly'");
     await t.click(another ? '#btn-np-add-another' : '#btn-np-submit-save');
     await t.waitFor(`__t.reminders().length > ${before.length}`, 'new plan saved');
     const rows = newOnes(before, await t.reminders());
     t.check(rows.length === 1 && rows[0].daySlot === slot, title + ' expected ' + slot + ', got ' + rows.map(r => r.daySlot));
-    if (preset) t.check(rows[0]?.hasAlarm, '18:00 must keep its alarm');
+    if (preset || weekly) t.check(rows[0]?.hasAlarm, title + ' must keep its alarm');
+    if (weekly) t.check(rows[0]?.recur === 'weekly', 'Weekly must keep its recurrence');
     if (!another) t.check(await t.gone('newPlanTitle'), 'Save must close New plan');
   };
   const openBlank = async () => {
@@ -2105,7 +2107,14 @@ flow('capture-sheet', 'New plans use the final title, current time or chosen rem
   await openBlank();
   await save('Call Karim after Maghrib', 'evening');
   await openBlank();
-  await save('Inspect the site', 'evening', { preset: true });
+  await save('Inspect the site', 'evening', { preset: '18:00' });
+  await openBlank();
+  await save('Pay supplier invoice', 'evening', { preset: '18:00' });
+  await openBlank();
+  await t.click('[data-np-when="tomorrow"]');
+  await save('Track container shipment', 'morning', { preset: '09:00' });
+  await openBlank();
+  await save('Pay rent', 'morning', { weekly: true });
   await t.type('captureInput', 'Review drawings after Dohor');
   await t.click('#btn-draft-details');
   await save('Review drawings after Dohor', 'afternoon', { another: true });
@@ -2140,6 +2149,21 @@ for (const late of [false, true]) {
     t.check(r?.planDate === TODAY && r.daySlot === 'evening', 'Keep today must preserve after Maghrib');
   }, { vps: ['phone'], page: { now: NOW + (late ? 10.5 : 5) * HOUR } });
 }
+
+flow('capture-multi-today', 'Moving a deferred draft back to Today restores its typed timing', 'overload', async t => {
+  const before = await t.reminders();
+  await t.type('captureInput', 'Call Karim after Maghrib, then check cement stock');
+  await t.click('[data-act="ai-edit-multi"][data-idx="0"]');
+  await t.need('#ai-md-date');
+  t.check(await t.value('#ai-md-date') === TOMORROW, 'A full day should suggest tomorrow');
+  await t.ev(`document.querySelector('#ai-md-date').value = '${TODAY}'`);
+  await t.click('[data-act="ai-save-multi"]');
+  await t.click('#capture-submit-btn');
+  await t.waitFor(`__t.reminders().length >= ${before.length + 2}`, 'Both plans saved');
+  const rows = newOnes(before, await t.reminders());
+  t.check(rows.some(r => r.planDate === TODAY && r.daySlot === 'evening'), 'Moved draft must preserve after Maghrib');
+  t.check(rows.some(r => r.planDate === TOMORROW && r.daySlot === 'morning'), 'The other draft should stay deferred');
+}, { vps: ['phone'], page: { now: NOW + 5 * HOUR } });
 
 flow('capture-multi-edit', 'Editing one draft keeps the parsed slots without a window field', 'backlog22', async (t, fx, vp) => {
   const before = await t.reminders();
