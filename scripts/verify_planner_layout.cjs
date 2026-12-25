@@ -2112,6 +2112,35 @@ flow('capture-sheet', 'New plans use the final title, current time or chosen rem
   await save('Review reports after Maghrib', 'evening');
 }, { vps: ['phone'], page: { now: NOW + 5 * HOUR } });
 
+for (const late of [false, true]) {
+  flow(late ? 'capture-late' : 'capture-full', 'Choosing Today discards the suggested tomorrow morning slot', late ? 'backlog22' : 'overload', async t => {
+    const saveToday = async (title, slot, repeat = false) => {
+      const before = await t.reminders();
+      await t.ev('document.activeElement.blur()');
+      await t.key('n');
+      await t.type('newPlanTitle', title);
+      if (repeat) await t.ev("document.querySelector('#np-recur').value = 'daily'");
+      await t.click('#btn-np-submit-save');
+      await t.waitFor(`__t.reminders().length > ${before.length}`, 'Today plan saved');
+      const [r] = newOnes(before, await t.reminders());
+      t.check(r?.planDate === TODAY && r.daySlot === slot, title + ' expected today ' + slot + ', got ' + r?.planDate + ' ' + r?.daySlot);
+      if (repeat) t.check(r?.hasAlarm && r.recur === 'daily', 'Daily must keep its default morning alarm');
+      await t.gone('newPlanTitle');
+    };
+    await saveToday('Check cement stock', late ? 'evening' : 'afternoon');
+    if (late) return;
+    await saveToday('Call Karim after Maghrib', 'evening');
+    await saveToday('Inspect the site', 'morning', true);
+    const before = await t.reminders();
+    await t.type('captureInput', 'Review drawings after Maghrib');
+    await t.click('[data-keep-today]');
+    await t.click('#capture-submit-btn');
+    await t.waitFor(`__t.reminders().length > ${before.length}`, 'Keep today saved');
+    const [r] = newOnes(before, await t.reminders());
+    t.check(r?.planDate === TODAY && r.daySlot === 'evening', 'Keep today must preserve after Maghrib');
+  }, { vps: ['phone'], page: { now: NOW + (late ? 10.5 : 5) * HOUR } });
+}
+
 flow('capture-multi-edit', 'Editing one draft keeps the parsed slots without a window field', 'backlog22', async (t, fx, vp) => {
   const before = await t.reminders();
   await t.type('captureInput', 'Call Karim tomorrow after Dohor, then dinner with family tonight, then check cement stock tomorrow morning');

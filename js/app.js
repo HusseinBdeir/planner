@@ -2602,6 +2602,23 @@
     return { check, choice: member ? member.id : pick === '__new__' && check.assigned ? '__new__' : 'unassigned', p: q };
   }
 
+  // A deferral suggests tomorrow morning. If the user keeps today, recover the
+  // original timing without applying the same capacity rule a second time.
+  function slotForChosenDate(item, iso) {
+    if (!item.autoDeferredReason || iso !== todayIso() || item.planDate === iso) return item.daySlot;
+    const raw = item.raw || item.title || '';
+    const timing = window.PlannerEngine.parseTemporalSignals(raw, {
+      nowMs: Date.now(),
+      timeZone: state.prayerConfig?.timeZone || 'Asia/Beirut',
+      prayerTimesByIso: buildAppPrayerTimesMap(8)
+    });
+    if (timing.explicitDaySlot || !plAiPrefs().learningEnabled) return timing.daySlot;
+    const route = window.PlannerEngine.routeDomainAndPerson(raw, {
+      teamRoster: state.teamRoster, learnedRouting: state.learnedRouting
+    });
+    return route.learnedDaySlot || timing.daySlot;
+  }
+
   function applySingleDraftOverrides(item, overrides = {}) {
     if (!item) return item;
     const baseIso = todayIso();
@@ -2635,7 +2652,8 @@
     }
 
     const whenOv = overrides.whenOverride ?? state.draft.whenOverride ?? '';
-    if (whenOv === 'today') {
+    if (whenOv === 'today' || (!whenOv && state.draft.keepTodayOverride && item.autoDeferredReason)) {
+      item.daySlot = slotForChosenDate(item, baseIso);
       item.planDate = baseIso;
       item.horizon = 'today';
       item.timingLabel = 'Today';
@@ -2658,11 +2676,6 @@
       item.matureAt = 0;
       item.isHold = false;
       item.timingLabel = 'Someday';
-      item.autoDeferredReason = '';
-    } else if (state.draft.keepTodayOverride && item.autoDeferredReason) {
-      item.planDate = baseIso;
-      item.horizon = 'today';
-      item.timingLabel = 'Today';
       item.autoDeferredReason = '';
     }
     return item;
@@ -5987,7 +6000,7 @@
           : rosterUniqueByName(basePlan.assigneeName)?.id || '',
         planDate: timing.planDate || '',
         horizon: timing.planDate ? horizonFromIso(timing.planDate) : opts.horizon || timing.horizon || 'today',
-        daySlot: opts.daySlot || basePlan.daySlot || 'morning',
+        daySlot: opts.daySlot || slotForChosenDate(basePlan, timing.planDate) || 'morning',
         estMin: opts.estMin || basePlan.estMin || 20,
         hasAlarm: Boolean(timing.hasAlarm),
         dueAt: Number(timing.targetAt || 0),
@@ -16795,8 +16808,8 @@
       keepRawTitle: true,
       clusterId: chosenCluster,
       horizon,
-      // An explicit reminder sets the slot. Otherwise let the engine parse the final title.
-      daySlot: f.planTime && explicitTiming.hasAlarm && explicitTiming.planDate
+      // A scheduled reminder sets the slot. Otherwise let the engine parse the final title.
+      daySlot: explicitTiming.hasAlarm && explicitTiming.planDate && !explicitTiming.isHold
         ? plCurrentSlot(explicitTiming.targetAt, explicitTiming.planDate)
         : f.daySlot,
       estMin: Number(f.estMin || 20),
