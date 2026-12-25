@@ -2093,13 +2093,18 @@ flow('capture-sheet', 'New plans use the final title, current time or chosen rem
     if (preset) t.check(rows[0]?.hasAlarm, '18:00 must keep its alarm');
     if (!another) t.check(await t.gone('newPlanTitle'), 'Save must close New plan');
   };
-  await t.click('#btn-draft-details');
+  const openBlank = async () => {
+    await t.ev('document.activeElement.blur()');
+    await t.key('n');
+    await t.need('newPlanTitle');
+  };
+  await openBlank();
   await t.need('#np-plan-date');
   await t.shoot(path.join(OUT, 'details-' + vp + '.png'));
   await save('Check cement stock', 'afternoon');
-  await t.click('#btn-draft-details');
+  await openBlank();
   await save('Call Karim after Maghrib', 'evening');
-  await t.click('#btn-draft-details');
+  await openBlank();
   await save('Inspect the site', 'evening', { preset: true });
   await t.type('captureInput', 'Review drawings after Dohor');
   await t.click('#btn-draft-details');
