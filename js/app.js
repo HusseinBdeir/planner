@@ -14157,14 +14157,6 @@
             <input type="date" id="ai-md-date" class="pl-input tabular" value="${esc(item.planDate || '')}">
           </div>
           <div class="pl-field">
-            <label for="ai-md-slot">Window</label>
-            <select id="ai-md-slot" class="pl-input">
-              <option value="morning"${item.daySlot === 'morning' ? ' selected' : ''}>Morning</option>
-              <option value="afternoon"${item.daySlot === 'afternoon' ? ' selected' : ''}>Afternoon</option>
-              <option value="evening"${item.daySlot === 'evening' ? ' selected' : ''}>Evening</option>
-            </select>
-          </div>
-          <div class="pl-field">
             <label for="ai-md-est">Minutes</label>
             <input type="number" id="ai-md-est" class="pl-input tabular" min="5" max="240" value="${esc(String(item.estMin || 20))}">
           </div>
@@ -14571,7 +14563,6 @@
         const title = document.getElementById('ai-md-title')?.value?.trim() || '';
         const buId = document.getElementById('ai-md-bu')?.value || '';
         const planDate = document.getElementById('ai-md-date')?.value || '';
-        const daySlot = document.getElementById('ai-md-slot')?.value || 'morning';
         const rawEst = Number(document.getElementById('ai-md-est')?.value || 20);
         if (!title) {
           showToast('Enter a plan title.');
@@ -14587,7 +14578,6 @@
           buId,
           planDate,
           horizon: planDate ? horizonFromIso(planDate) : 'backlog',
-          daySlot: ['morning', 'afternoon', 'evening'].includes(daySlot) ? daySlot : 'morning',
           estMin: Number.isFinite(rawEst) ? Math.max(5, Math.min(240, Math.round(rawEst))) : 20,
           ...(planDate ? {} : { hasAlarm: false, dueAt: 0, matureAt: 0, isHold: false })
         };
@@ -16662,7 +16652,6 @@
     const initAssignee = prefillOpts.assigneeName || state.draft.assigneeName || enginePreview?.assigneeName || '';
     const initNotes = prefillOpts.notes || state.draft.notes || '';
     const initPlanTime = prefillOpts.planTime || '';
-    const initDaySlot = prefillOpts.daySlot || enginePreview?.daySlot || 'morning';
     const initEstMin = Number(prefillOpts.estMin || state.draft.estMinOverride || enginePreview?.estMin || 20);
 
     state.newPlanForm = {
@@ -16670,7 +16659,7 @@
       whenMode,
       planDate,
       planTime: initPlanTime,
-      daySlot: initDaySlot,
+      daySlot: prefillOpts.daySlot || '',
       estMin: initEstMin,
       showTimePicker: Boolean(initPlanTime),
       holdChoice,
@@ -16806,7 +16795,10 @@
       keepRawTitle: true,
       clusterId: chosenCluster,
       horizon,
-      daySlot: f.daySlot || 'morning',
+      // An explicit reminder sets the slot. Otherwise let the engine parse the final title.
+      daySlot: f.planTime && explicitTiming.hasAlarm && explicitTiming.planDate
+        ? plCurrentSlot(explicitTiming.targetAt, explicitTiming.planDate)
+        : f.daySlot,
       estMin: Number(f.estMin || 20),
       explicitTiming,
       priority: f.priority || 'p3',
@@ -16822,6 +16814,7 @@
       state.newPlanForm = {
         ...f,
         title: '',
+        daySlot: '',
         planTime: '',
         showTimePicker: false,
         notes: '',

@@ -2081,6 +2081,51 @@ flow('capture-parsed', '"Call Karim tomorrow after Dohor" keeps the time anchor 
   }
 });
 
+flow('capture-sheet', 'New plans use the final title, current time or chosen reminder without a window field', 'backlog22', async (t, fx, vp) => {
+  const save = async (title, slot, { another, preset } = {}) => {
+    const before = await t.reminders();
+    await t.type('newPlanTitle', title);
+    if (preset) await t.click('[data-np-preset-time="18:00"]');
+    await t.click(another ? '#btn-np-add-another' : '#btn-np-submit-save');
+    await t.waitFor(`__t.reminders().length > ${before.length}`, 'new plan saved');
+    const rows = newOnes(before, await t.reminders());
+    t.check(rows.length === 1 && rows[0].daySlot === slot, title + ' expected ' + slot + ', got ' + rows.map(r => r.daySlot));
+    if (preset) t.check(rows[0]?.hasAlarm, '18:00 must keep its alarm');
+    if (!another) t.check(await t.gone('newPlanTitle'), 'Save must close New plan');
+  };
+  await t.click('#btn-draft-details');
+  await t.need('#np-plan-date');
+  await t.shoot(path.join(OUT, 'details-' + vp + '.png'));
+  await save('Check cement stock', 'afternoon');
+  await t.click('#btn-draft-details');
+  await save('Call Karim after Maghrib', 'evening');
+  await t.click('#btn-draft-details');
+  await save('Inspect the site', 'evening', { preset: true });
+  await t.type('captureInput', 'Review drawings after Dohor');
+  await t.click('#btn-draft-details');
+  await save('Review drawings after Dohor', 'afternoon', { another: true });
+  await save('Review reports after Maghrib', 'evening');
+}, { vps: ['phone'], page: { now: NOW + 5 * HOUR } });
+
+flow('capture-multi-edit', 'Editing one draft keeps the parsed slots without a window field', 'backlog22', async (t, fx, vp) => {
+  const before = await t.reminders();
+  await t.type('captureInput', 'Call Karim tomorrow after Dohor, then dinner with family tonight, then check cement stock tomorrow morning');
+  await t.click('[data-act="ai-edit-multi"][data-idx="0"]');
+  await t.need('#ai-md-date');
+  t.check(!(await t.has('#ai-md-slot')), 'Multi-plan draft should omit the prayer window');
+  await t.type('#ai-md-title', 'Review drawings');
+  await t.shoot(path.join(OUT, 'multi-' + vp + '.png'));
+  await t.click('[data-act="ai-save-multi"]');
+  await t.need('previewRow');
+  t.check((await t.reminders()).length === before.length, 'Editing should not save');
+  await t.click('#capture-submit-btn');
+  await t.waitFor(`__t.reminders().length >= ${before.length + 3}`, 'three plans saved');
+  const rows = newOnes(before, await t.reminders());
+  for (const [title, slot] of [['review drawings', 'afternoon'], ['dinner', 'evening'], ['cement', 'morning']]) {
+    t.check(rows.some(r => r.title.toLowerCase().includes(title) && r.daySlot === slot), title + ' expected ' + slot + ', got ' + rows.map(r => r.title + '/' + r.daySlot));
+  }
+}, { vps: ['phone'] });
+
 flow('capture-multi', 'A multi-item capture previews every item, can be cancelled, and a double submit saves once', 'backlog22', async (t) => {
   const text = 'pay wtc cement $1,800 tomorrow morning, tell karim check mixer 4 today afternoon, dinner with family tonight';
   const before = await t.proj();
