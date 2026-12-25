@@ -4234,8 +4234,8 @@
             const isEveningClose = Boolean(payload.openEveningClose);
             reg.showNotification(payload.title || 'Planner', {
               body: payload.body || '',
-              icon: './icon-192.png?v=46.1.2',
-              badge: './icon-192.png?v=46.1.2',
+              icon: './icon-192.png?v=46.1.3',
+              badge: './icon-192.png?v=46.1.3',
               tag: payload.tag || 'theo-cmd-notif',
               renotify: false,
               requireInteraction: Boolean(payload.requireInteraction),
@@ -5917,7 +5917,7 @@
         horizon: basePlan.horizon || horizonFromIso(parsedIso)
       };
     } else if (opts.horizon && formIso && textDated && parsedIso !== formIso) {
-      // A date written in the text wins over a lens default such as Domains' "today".
+      // A date written in the text wins over a lens default such as Active's "today".
       timing = {
         targetAt: basePlan.dueAt || 0,
         matureAt: basePlan.matureAt || 0,
@@ -10305,7 +10305,9 @@
 
   function plDomainsHtml(model) {
     const allNonDeleted = state.reminders.filter((r) => r && !r.deleted);
-    const entries = PL_DOMAINS.map((dom) => ({
+    // Keep the fallback display-only. An unknown unit or category must never hide an open plan.
+    const other = { id: 'uncategorized', title: 'Uncategorized', match: (r) => !PL_DOMAINS.some((d) => d.match(r)) };
+    const entries = [...PL_DOMAINS, other].map((dom) => ({
       dom,
       items: model.active.filter(dom.match),
       freq: allNonDeleted.filter(dom.match).length
@@ -10313,7 +10315,7 @@
       .filter((e) => e.items.length > 0)
       .sort((a, b) => b.items.length - a.items.length || b.freq - a.freq);
     if (!entries.length) {
-      return '<div class="pl-empty"><h2>No active plans</h2><p>Plans you add are grouped by business unit here.</p></div>';
+      return '<div class="pl-empty"><h2>No active plans</h2><p>Open plans from all dates appear here.</p></div>';
     }
     const open = state.plOpenDomains || {};
     // Per area: the next unblocked action in the shared snapshot order, and how many plans wait on someone or something.
@@ -10339,7 +10341,7 @@
             plPriRank(a) - plPriRank(b)
         );
         return `
-          <details class="bu-plan-card pl-domain" data-domain="${dom.id}"${open[dom.id] ? ' open' : ''}>
+          <details class="bu-plan-card pl-domain" data-domain="${dom.id}"${(open[dom.id] ?? (dom === other)) ? ' open' : ''}>
             <summary>
               <span class="pl-domain-title">${esc(dom.title)}</span>
               <span class="pl-domain-meta tabular">${items.length} plan${items.length === 1 ? '' : 's'} · ${esc(plDur(mins))}${todayN ? ` · ${todayN} today` : ''}${earlierN ? ` · ${earlierN} earlier` : ''}${waitingN ? ` · ${waitingN} waiting` : ''}</span>
@@ -10347,11 +10349,11 @@
               <span class="pl-domain-next">${nextUp ? `Next: <span class="pl-domain-next-t">${esc(nextUp.title)}</span>` : 'Nothing to act on now'}</span>
             </summary>
             ${plRowsHtml(sorted, model.now, { showDate: true })}
-            <form class="pl-inline-form" data-inline-bu-form="${dom.id}">
+            ${dom === other ? '' : `<form class="pl-inline-form" data-inline-bu-form="${dom.id}">
               <label class="sr-only" for="pl-bu-input-${dom.id}">New plan for ${esc(dom.title)}</label>
               <input type="text" class="pl-inline-input" id="pl-bu-input-${dom.id}" enterkeyhint="done" placeholder="Add a plan to ${esc(dom.short)}" required>
               <button type="submit" class="pl-btn primary sm">Add</button>
-            </form>
+            </form>`}
           </details>
         `;
       })
@@ -10518,7 +10520,7 @@
       state.selectedPlanDate = '';
     }
     if (state.selectedPlanDate === 'all' && mode !== 'day') state.selectedPlanDate = '';
-    // Domains and Done are not tied to a date: drop a leftover selection so the header and new plans mean Today.
+    // Active and Done are not tied to a date: drop a leftover selection so the header and new plans mean Today.
     if (mode === 'domains' || mode === 'completed') state.selectedPlanDate = '';
     plRenderHead(model);
 
@@ -10546,7 +10548,7 @@
     const tabs = [
       ['day', 'Day', counts.today, `${counts.today} plan${counts.today === 1 ? '' : 's'} today, ready checks included`],
       ['week', 'Week', null, ''],
-      ['domains', 'Domains', counts.total, `${counts.total} open plan${counts.total === 1 ? '' : 's'} across all dates`],
+      ['domains', 'Active', counts.total, `${counts.total} open plan${counts.total === 1 ? '' : 's'} across all dates`],
       ['completed', 'Done', counts.done, `${counts.done} completed plan${counts.done === 1 ? '' : 's'}`]
     ];
     const tabsHtml = `
@@ -21679,7 +21681,7 @@
         }
       });
       navigator.serviceWorker
-        .register('./sw.js?v=46.1.2', { updateViaCache: 'none' })
+        .register('./sw.js?v=46.1.3', { updateViaCache: 'none' })
         .then(async (reg) => {
           reg.update().catch(() => {});
           if (reg.waiting) reg.waiting.postMessage({ type: 'SKIP_WAITING' });

@@ -1,6 +1,6 @@
 'use strict';
 // Planner layout and interaction verifier (redesign Waves 1 and 2, worker C).
-//   Layout: all eight views (Day, Week, Domains, Done, Tasks, Delegation, Score, Prayers) in both
+//   Layout: all eight views (Day, Week, Active, Done, Tasks, Delegation, Score, Prayers) in both
 //           themes at desktop and phone size, with screenshots, bounds checks and an inventory of
 //           actions, shortcuts, routes and counts.
 //   Flows:  the Wave 2 requirements (open on Today, 22-plan reconciliation, earlier-plan review,
@@ -407,7 +407,14 @@ function buildFixtures() {
   });
   const expectOf = (list) => { const c = tally(list); return { day: c.today, earlier: c.earlier, tuesday: c.tuesday, active: c.total, done: c.done }; };
   const state = (reminders, dailyScores = {}, roster = ROSTER) => ({ reminders, deletedIds: [], dailyScores, teamRoster: roster, updatedAt: NOW });
+  const unmatched = [
+    plan('no_group', 'Review the agenda', day(1), { buId: '', category: 'other' }),
+    plan('old_unit', 'Collect documents', day(2), { buId: 'retired' }),
+    done('closed', 'Closed plan', 2, { buId: 'retired' }),
+    plan('removed', 'Removed plan', TODAY, { buId: 'retired', deleted: true })
+  ];
   const fixtures = {
+    unmatched: { state: state(unmatched), holds: [], expect: expectOf(unmatched) },
     ...TODAY_FIXTURES,
     twins: { state: state(sameName, {}, twins), holds: [], expect: expectOf(sameName) },
     karims: { state: state(ownerRows, {}, karims), holds: [], expect: expectOf(ownerRows) },
@@ -2539,10 +2546,26 @@ flow('week', 'Week shows seven dated loads, the agenda for the chosen date and l
   t.check(await t.has('lensOn', { mode: 'week' }), 'choosing a day must keep the Week view open');
 });
 
-flow('domains', 'Domains shows workload by unit and adds a plan with that unit preselected', 'populated', async (t) => {
+flow('domains-unmatched', 'Active shows both unmatched plans and excludes completed and deleted plans', 'unmatched', async (t) => {
   await t.lens('domains');
-  t.check((await t.count('domainCard')) >= 3, `Domains shows ${await t.count('domainCard')} units`);
+  t.check(await t.ev(`/^Active\\s*2$/.test(document.querySelector('#pl-tab-domains').textContent.trim())`), 'Active tab must show two plans');
+  const rows = await t.ev(`[...document.querySelectorAll('.pl-domain[open] [data-row-id]')].map(r => r.dataset.rowId).sort()`);
+  t.check(rows.join() === 'no_group,old_unit', 'Expected exactly the two unmatched plans, got ' + rows);
+  t.check(await t.ev(`!document.querySelector('.pl-domain [data-inline-bu-form], #pl-body .pl-empty')`), 'No synthetic unit or empty state');
+  await t.shoot(path.join(OUT, 'active-' + (await t.ev('innerWidth')) + '.png'));
+});
+
+flow('domains-empty', 'Active shows zero only when no plans are open', 'scoreWeek', async (t) => {
+  await t.lens('domains');
+  t.check(await t.ev(`document.querySelector('#pl-tab-domains .pl-tab-n').textContent === '0' && document.querySelector('#pl-body .pl-empty h2')?.textContent === 'No active plans'`), 'Expected empty Active tab');
+});
+
+flow('domains', 'Active shows workload by unit and adds a plan with that unit preselected', 'populated', async (t) => {
+  await t.lens('domains');
+  t.check((await t.count('domainCard')) >= 3, `Active shows ${await t.count('domainCard')} units`);
   const before = await t.reminders();
+  const ids = await t.ev(`[...document.querySelectorAll('.pl-domain [data-row-id]')].map(r => r.dataset.rowId).sort()`);
+  t.check(ids.join() === before.filter(r => !r.completed && !r.deleted).map(r => r.id).sort().join(), 'Every active plan appears exactly once');
   const v = { bu: 'manufacturing' };
   if (!(await t.has('domainAdd', v)) && (await t.has('domainOpen', v))) await t.click('domainOpen', v);
   await t.need('domainAdd', v);

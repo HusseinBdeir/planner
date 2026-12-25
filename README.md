@@ -42,7 +42,7 @@ Run `node scripts/verify_planner_proposal.cjs` for scheduling and revision check
 
 Start from the next action or plan detail. Pause before switching tasks. The active focus checkpoint and saved Tasks views live on this device. Time spent never marks a task done. Extend an estimate to review any moves needed. If planning would take too long, use the manual move list. An edit after the preview requires another review.
 
-Use Move with keyboard or touch, or drag in Week on desktop. Check suggested slots and the resulting load. Domains shows the next action and waiting count.
+Use Move with keyboard or touch, or drag in Week on desktop. Check suggested slots and the resulting load. Active groups all open plans across dates and shows the next action and waiting count per group. Plans without a matching group appear under Uncategorized.
 
 Run `node scripts/verify_planner_focus.cjs` and `node scripts/verify_planner_focus_ui.cjs` alongside the fit and release checks.
 
