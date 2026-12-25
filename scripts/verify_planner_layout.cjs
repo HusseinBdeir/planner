@@ -2253,6 +2253,38 @@ flow('offline-drafts', 'Drafts survive going offline and background refreshes; a
   }
 }, { vps: ['phone'] });
 
+for (const theme of ['light', 'dark']) {
+  flow('planning-hover-' + theme, 'Count hints have room for text and leave the selected underline intact', 'backlog22', async (t) => {
+    for (const mode of ['day', 'domains', 'completed', 'week']) {
+      await t.S('Input.dispatchMouseEvent', { type: 'mouseMoved', x: 0, y: 0 });
+      await t.lens(mode);
+      const tab = 'document.getElementById(' + J('pl-tab-' + mode) + ')';
+      const restingColor = await t.ev(`getComputedStyle(${tab}).color`);
+      const point = await t.ev(`(() => {
+        const r = ${tab}.getBoundingClientRect();
+        return {x: r.left + r.width / 2, y: r.top + r.height / 2};
+      })()`);
+      await t.S('Input.dispatchMouseEvent', { type: 'mouseMoved', ...point });
+      await sleep(200);
+      const state = await t.ev(`(() => {
+        const button = ${tab}, hint = getComputedStyle(button, '::before');
+        const line = getComputedStyle(button, '::after');
+        return { hovered: button.matches(':hover'), tip: button.dataset.tip, content: hint.content,
+          height: parseFloat(hint.height), lineHeight: parseFloat(hint.lineHeight),
+          underline: line.height, countColor: button.firstElementChild && getComputedStyle(button.firstElementChild).color,
+          color: getComputedStyle(button).color };
+      })()`);
+      t.check(state.hovered && state.underline === '3px', mode + ' preserves selection on hover');
+      t.check(state.color !== restingColor, mode + ' hover changes the label color');
+      if (mode !== 'week') {
+        t.check(state.color === state.countColor, mode + ' count matches label');
+        t.check(state.tip && state.content.includes(state.tip) && state.height >= state.lineHeight, mode + ' hint fits the count description');
+      }
+      if (mode === 'domains') await t.shoot(path.join(OUT, 'domains-hover-' + theme + '.png'));
+    }
+  }, { vps: ['desktop'], page: { theme } });
+}
+
 flow('keyboard', 'n, Enter, Escape, Tab and Space work; focus is visible, stays inside an open sheet and returns to its opener', 'populated', async (t) => {
   const blur = () => t.ev('document.activeElement && document.activeElement.blur()');
   // Tab order: every stop is visible, named and shows a focus ring.

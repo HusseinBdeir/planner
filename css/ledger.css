@@ -561,7 +561,23 @@ html[data-theme="dark"] .pl-fit-pill.is-on, html[data-theme="dark"] .pl-fit-pill
 .pl-popover { background: var(--pl-sheet); }
 .toast-item, html[data-theme="dark"] .toast-item { background: var(--pl-toast); color: var(--pl-on-toast); }
 .toast-action { color: inherit; text-decoration: underline; text-decoration-color: var(--pl-brass); text-underline-offset: 3px; }
-#dock-badge-planning[data-tip]:hover::after, #top-badge-planning[data-tip]:hover::after, #view-planning .planning-mode-btn[data-tip]:hover::after { background: var(--pl-toast); color: var(--pl-on-toast); }
+#dock-badge-planning[data-tip]:hover::after, #top-badge-planning[data-tip]:hover::after { background: var(--pl-toast); color: var(--pl-on-toast); }
+
+/* Keep ::after for the selected underline, even while the count hint is open. */
+@media (hover: hover) {
+  #view-planning .pl-tabs .planning-mode-btn:hover,
+  #view-planning .pl-tabs .planning-mode-btn:hover .pl-tab-n { color: var(--pl-brass-text); }
+  #view-planning .planning-mode-btn[data-tip]:hover::before {
+    background: var(--pl-paper); color: var(--pl-ink-2);
+    border: 1px solid var(--pl-rule-strong); box-shadow: var(--pl-lift);
+    padding: 8px 12px; font-size: 14px; font-weight: 600; line-height: 1.45;
+    max-width: min(300px, 66vw);
+  }
+  #pl-tab-day:hover::before { left: 0; transform: none; }
+}
+@media (hover: hover) and (max-width: 743px) {
+  #pl-tab-completed:hover::before { left: auto; right: 0; transform: none; }
+}
 .ec-choice.ec-pin-btn.active { background: var(--pl-primary); color: var(--pl-on-primary); }
 .ec-choice.ec-pin-btn:hover:not(.active) { box-shadow: inset 0 0 0 1px var(--pl-brass); }
 .ai-textarea { background: var(--pl-paper); border-color: var(--pl-rule-strong); }

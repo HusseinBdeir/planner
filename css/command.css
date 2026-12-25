@@ -6853,7 +6853,7 @@ html[data-theme="dark"] .adv-chip-btn[aria-pressed="true"] { box-shadow: inset 0
 @media (hover: hover) {
   #dock-badge-planning[data-tip]:hover::after,
   #top-badge-planning[data-tip]:hover::after,
-  #view-planning .planning-mode-btn[data-tip]:hover::after {
+  #view-planning .planning-mode-btn[data-tip]:hover::before {
     content: attr(data-tip); position: absolute; z-index: 120; left: 50%; top: calc(100% + 8px); transform: translateX(-50%);
     width: max-content; max-width: 280px; padding: 6px 10px; border-radius: 8px; background: var(--pl-masthead); color: var(--pl-on-masthead);
     font-size: 12.5px; font-weight: 500; line-height: 1.35; text-align: left; white-space: normal; pointer-events: none; box-shadow: var(--pl-shadow);
