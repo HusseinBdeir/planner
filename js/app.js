@@ -1071,7 +1071,6 @@
       priority: '',
       clusterOverride: '',
       buOverride: '',
-      daySlotOverride: '',
       estMinOverride: 0,
       keepTodayOverride: false,
       customGroup: '',
@@ -2628,10 +2627,6 @@
     const priOv = overrides.priority ?? state.draft.priority;
     if (priOv) {
       item.priority = priOv;
-    }
-    const slotOv = overrides.daySlotOverride ?? state.draft.daySlotOverride;
-    if (slotOv && ['morning', 'afternoon', 'evening'].includes(slotOv)) {
-      item.daySlot = slotOv;
     }
     const estOv = overrides.estMinOverride ?? state.draft.estMinOverride;
     if (estOv && Number(estOv) > 0) {
@@ -4234,8 +4229,8 @@
             const isEveningClose = Boolean(payload.openEveningClose);
             reg.showNotification(payload.title || 'Planner', {
               body: payload.body || '',
-              icon: './icon-192.png?v=46.1.3',
-              badge: './icon-192.png?v=46.1.3',
+              icon: './icon-192.png?v=46.1.4',
+              badge: './icon-192.png?v=46.1.4',
               tag: payload.tag || 'theo-cmd-notif',
               renotify: false,
               requireInteraction: Boolean(payload.requireInteraction),
@@ -7874,13 +7869,6 @@
       : '';
     const clusterMeta = CLUSTERS.find((c) => c.id === it.category) || CLUSTERS[3];
     const buMeta = BHFIRMS_BUS.find((b) => b.id === it.buId);
-    const pSched = computeShiaPrayerTimesForDate(it.planDate || todayIso());
-    const slot = plSlotOf(it);
-    const slotText = {
-      morning: `Morning, after Fajr ${pSched.fajr.time24}`,
-      afternoon: `Afternoon, after Dohor ${pSched.dhuhr.time24}`,
-      evening: `Evening, after Maghrib ${pSched.maghrib.time24}`
-    }[slot];
     const steps = Array.isArray(it.checklist) ? it.checklist : [];
     const alarmAt = Number(it.dueAt || it.matureAt || 0);
     const pushOn = plDeviceAlertsReady();
@@ -7903,7 +7891,6 @@
         </div>
         <div class="adv-chip-row">
           ${chip('data-cycle-draft-when="1"', 'Date', esc(it.timingLabel || (it.planDate ? plDayLabel(it.planDate) : 'Someday')), Boolean(state.draft.whenOverride), 'Date')}
-          ${it.horizon !== 'backlog' ? chip('data-cycle-draft-slot="1"', 'Window', `<span class="tabular">${esc(slotText)}</span>`, Boolean(state.draft.daySlotOverride), 'Prayer window') : ''}
           ${chip('data-cycle-draft-est="1"', 'Length', `<span class="tabular">${esc(plDur(it.estMin || 20))}</span>`, Boolean(state.draft.estMinOverride), 'Length')}
           ${chip('data-cycle-draft-bu="1"', 'Unit', esc(buMeta ? buMeta.short : 'Personal'), Boolean(state.draft.buOverride), 'Business unit')}
           ${chip('data-cycle-draft-cluster="1"', 'Type', esc(clusterMeta.shortLabel), Boolean(state.draft.clusterOverride), 'Type')}
@@ -8943,7 +8930,7 @@
         <section class="pl-empty" id="pl-empty" aria-labelledby="pl-empty-h">
           <h2 id="pl-empty-h">Nothing planned yet</h2>
           <button type="button" class="pl-example" data-example-text="Call Karim tomorrow after Dohor">Call Karim tomorrow after Dohor</button>
-          <p>Write plans the way you say them. Date, prayer window and person appear for you to check before anything saves.</p>
+          <p>Write plans the way you say them. Date, length and person appear for you to check before anything saves.</p>
         </section>
       `;
     }
@@ -16263,8 +16250,6 @@
     if (tmEl) f.planTime = tmEl.value;
     const recEl = document.getElementById('np-recur');
     if (recEl) f.recur = recEl.value;
-    const slotEl = document.getElementById('np-day-slot');
-    if (slotEl) f.daySlot = slotEl.value;
     const estEl = document.getElementById('np-est-min');
     if (estEl) f.estMin = Number(estEl.value || 20);
     const priEl = document.getElementById('np-priority');
@@ -16356,19 +16341,9 @@
         `;
 
       scheduleDetailHtml = `
-        <div class="np-datetime-2col">
-          <div class="np-field-wrap">
-            <label class="np-sublabel" for="np-plan-date">Date</label>
-            <input type="date" id="np-plan-date" class="np-input" value="${esc(effectiveIso)}">
-          </div>
-          <div class="np-field-wrap">
-            <label class="np-sublabel" for="np-day-slot">Prayer Window</label>
-            <select id="np-day-slot" class="np-input">
-              <option value="morning" ${(!f.daySlot || f.daySlot === 'morning') ? 'selected' : ''}>Morning (Fajr - Dohor)</option>
-              <option value="afternoon" ${f.daySlot === 'afternoon' ? 'selected' : ''}>Afternoon (Dohor - Maghrib)</option>
-              <option value="evening" ${f.daySlot === 'evening' ? 'selected' : ''}>Evening (After Maghrib)</option>
-            </select>
-          </div>
+        <div class="np-field-wrap">
+          <label class="np-sublabel" for="np-plan-date">Date</label>
+          <input type="date" id="np-plan-date" class="np-input" value="${esc(effectiveIso)}">
         </div>
         <div class="np-datetime-2col">
           <div class="np-field-wrap">
@@ -16687,7 +16662,7 @@
     const initAssignee = prefillOpts.assigneeName || state.draft.assigneeName || enginePreview?.assigneeName || '';
     const initNotes = prefillOpts.notes || state.draft.notes || '';
     const initPlanTime = prefillOpts.planTime || '';
-    const initDaySlot = prefillOpts.daySlot || state.draft.daySlotOverride || enginePreview?.daySlot || 'morning';
+    const initDaySlot = prefillOpts.daySlot || enginePreview?.daySlot || 'morning';
     const initEstMin = Number(prefillOpts.estMin || state.draft.estMinOverride || enginePreview?.estMin || 20);
 
     state.newPlanForm = {
@@ -19379,14 +19354,6 @@
         renderLiveAdvisorDrawer();
         return;
       }
-      if (e.target.closest('[data-cycle-draft-slot]')) {
-        const order = ['morning', 'afternoon', 'evening'];
-        const curPlan = planDraftWithEngine(state.draft.text)?.items?.[0];
-        const cur = state.draft.daySlotOverride || curPlan?.daySlot || 'morning';
-        state.draft.daySlotOverride = order[(order.indexOf(cur) + 1) % order.length];
-        renderLiveAdvisorDrawer();
-        return;
-      }
       if (e.target.closest('[data-cycle-draft-est]')) {
         const order = [10, 20, 30, 45, 60];
         const curPlan = planDraftWithEngine(state.draft.text)?.items?.[0];
@@ -21681,7 +21648,7 @@
         }
       });
       navigator.serviceWorker
-        .register('./sw.js?v=46.1.3', { updateViaCache: 'none' })
+        .register('./sw.js?v=46.1.4', { updateViaCache: 'none' })
         .then(async (reg) => {
           reg.update().catch(() => {});
           if (reg.waiting) reg.waiting.postMessage({ type: 'SKIP_WAITING' });

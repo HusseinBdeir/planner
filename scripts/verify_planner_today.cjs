@@ -226,7 +226,7 @@ module.exports = function registerToday({ flow, plan, hold, day, NOW, HOUR, TODA
       'saved draft must not reappear or duplicate on reload');
   }, { vps: phones });
 
-  flow('today-ambiguous', 'Uncertain Sam is flagged before assignment and date, window, length and owner can be edited', 'ambiguous', async t => {
+  flow('today-ambiguous', 'Uncertain Sam is flagged before assignment and date, length and owner can be edited', 'ambiguous', async t => {
     const draft = 'Call Sam tomorrow after Dohor';
     await t.type('captureInput', draft);
     await t.need('capturePreview');
@@ -234,7 +234,8 @@ module.exports = function registerToday({ flow, plan, hold, day, NOW, HOUR, TODA
     t.check(/tomorrow|20 dec/i.test(preview) && /dohor|afternoon/i.test(preview), 'parsed timing missing: ' + preview);
     t.check(/\bSam\b/i.test(preview) && /uncertain|which|choose|unassigned|not sure|ambiguous|confirm|multiple/i.test(preview),
       'show uncertainty for Sam before assigning: ' + preview);
-    for (const key of ['chipSlot', '[data-cycle-draft-est]', 'chipDate']) {
+    t.check(!(await t.has('chipSlot')), 'Ambiguous plans should omit the prayer window');
+    for (const key of ['[data-cycle-draft-est]', 'chipDate']) {
       const label = await t.text(key);
       await t.click(key);
       t.check(label && await t.text(key) !== label, key + ' must change its value');

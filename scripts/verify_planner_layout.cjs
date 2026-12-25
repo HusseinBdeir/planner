@@ -1553,12 +1553,15 @@ flow('sheet-actions-fit', 'Every action at the foot of New plan and Plan details
   };
   await t.click('rowOpen', { id: 'p_today_2' });
   await t.need('detailSave');
+  await t.need('#wb-day-slot');
   await outside('Plan details');
   await t.closeSheet();
   await t.ev("(() => { const i = document.getElementById('capture-input'); i.focus(); i.value = 'Call Karim tomorrow'; i.dispatchEvent(new Event('input', { bubbles: true })); })()");
   await sleep(300);
   await t.ev("document.getElementById('btn-draft-details').click()");
   await t.need('newPlanTitle');
+  await t.need('#np-plan-date');
+  t.check(!(await t.has('#np-day-slot')), 'New plan should omit the prayer window');
   await outside('New plan');
   await t.closeSheet();
 }, { vps: ['phone', 'desktop', 'narrow'] });
@@ -2036,8 +2039,16 @@ flow('move-overbook', 'Move previews the new load and warns before overbooking a
   t.check((await t.proj()) === before, 'closing Move must leave the plan where it was');
 }, { vps: ['phone'] });
 
-flow('capture-enter', 'A plain title saves with one Enter, for today, with no alarm, and appears once', 'backlog22', async (t) => {
-  const made = await capture(t, 'Check cement stock');
+flow('capture-enter', 'A plain title saves with one Enter, for today, with no alarm, and appears once', 'backlog22', async (t, fx, vp) => {
+  const before = await t.reminders();
+  await t.type('captureInput', 'Check cement stock');
+  await t.need('chipDate');
+  t.check(!(await t.has('chipSlot')), 'A plain title should omit the prayer window');
+  await t.shoot(path.join(OUT, 'new-plan-' + vp + '.png'));
+  await t.key('Enter');
+  await t.waitFor(`__t.reminders().length > ${before.length}`, 'plain title to save', 4000);
+  await sleep(500);
+  const made = newOnes(before, await t.reminders());
   t.check(made.length === 1, `one Enter created ${made.length} plans, expected 1`);
   const r = made[0];
   if (!r) return;
@@ -2048,7 +2059,7 @@ flow('capture-enter', 'A plain title saves with one Enter, for today, with no al
   await t.shows({ today: 1, earlier: 20, tuesday: 2 }, 'after capture');
 });
 
-flow('capture-parsed', '"Call Karim tomorrow after Dohor" shows editable date, time anchor and person before saving; nothing is sent', 'populated', async (t) => {
+flow('capture-parsed', '"Call Karim tomorrow after Dohor" keeps the time anchor without a separate window control; nothing is sent', 'populated', async (t) => {
   const before = await t.proj();
   const beforeList = await t.reminders();
   await t.type('captureInput', 'Call Karim tomorrow after Dohor');
@@ -2056,7 +2067,8 @@ flow('capture-parsed', '"Call Karim tomorrow after Dohor" shows editable date, t
   const parsed = await t.until(async () => { const p = (await t.text('capturePreview')) || ''; return /karim/i.test(p) && /tomorrow|sun|20 dec/i.test(p) && /afternoon|dohor/i.test(p); }, 3000);
   t.check(parsed, `the preview reads "${await t.text('capturePreview')}", expected Karim, tomorrow and after Dohor`);
   t.check((await t.proj()) === before, 'parsing must not save anything');
-  for (const chip of ['chipDate', 'chipSlot', 'chipPerson']) await t.soft(chip); // each must be an editable control
+  t.check(!(await t.has('chipSlot')), 'Capture should omit the prayer window');
+  for (const chip of ['chipDate', 'chipPerson']) await t.soft(chip); // each must be an editable control
   await t.key('Enter');
   await sleep(700);
   const made = newOnes(beforeList, await t.reminders());

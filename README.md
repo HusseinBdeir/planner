@@ -28,7 +28,7 @@ A plan's ID identifies it during sync. Two plans can share a title even when the
 
 The Planning badge counts overdue alarms across dates. Open the badge to review those exact reminders. Dismiss or move an alarm independently of its plan date. Ready holds and staff reports still require explicit verification. The four-hour figure is a planning budget. Resume opens an unfinished checklist.
 
-Enter saves plain text. Check editable date, duration and owner details for interpreted requests. Resolve ambiguous people before assigning work.
+Enter saves plain text. Check editable date, duration and owner details for interpreted requests. Planner schedules new plans automatically and understands phrases like "after Dohor". To change the prayer window, edit the saved plan. Resolve ambiguous people before assigning work.
 
 Run `node scripts/verify_planner_layout.cjs --strict` and `node scripts/verify_planner_daily.cjs --strict` with unique external `--out` folders. For just the Today tests use `--only flow:today-` on the layout suite. Also run `node scripts/verify_planner_migration.cjs` and the pairing and Architect checks above. The archived baseline script records the earlier interface on d768254. Use its matching version from f0336b1 to reproduce the historical results.
 
